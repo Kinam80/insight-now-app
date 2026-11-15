@@ -67,8 +67,9 @@ def _supabase_auth_user(email: str, password: str):
 
 
 def authenticate_user(email, password):
-    """프로필과 Supabase Auth를 함께 검증하고 지정 관리자 프로필을 자동 복구합니다."""
+    """Validate the profile password or Supabase Auth and issue an API token."""
     normalized_email = str(email).strip().lower()
+    user = None
     try:
         result = (
             supabase_admin.table("users")
@@ -77,10 +78,11 @@ def authenticate_user(email, password):
             .limit(1)
             .execute()
         )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="인증 서버에 연결할 수 없습니다.") from exc
+        user = (result.data or [None])[0]
+    except Exception:
+        # A stale service-role key must not prevent Supabase Auth login.
+        user = None
 
-    user = (result.data or [None])[0]
     profile_password_valid = bool(
         user
         and user.get("password_hash")
@@ -90,27 +92,26 @@ def authenticate_user(email, password):
         normalized_email, password
     )
     if not profile_password_valid and auth_user is None:
-        raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 틀렸습니다.")
+        raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 잘못되었습니다.")
 
-    # 프로필이 삭제되었거나 이전 데이터에 role이 빠진 경우, Auth가 성공한
-    # 지정 관리자 계정만 서버 전용 클라이언트로 안전하게 복구합니다.
     if user is None:
-        if auth_user is None:
-            raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 틀렸습니다.")
         user = {
-            "id": str(auth_user.id),
+            "id": str(auth_user.id) if auth_user is not None else "",
             "email": normalized_email,
             "nickname": normalized_email.split("@", 1)[0][:18],
-            "password_hash": hash_password(password),
             "role": "admin" if normalized_email == ADMIN_EMAIL else "free",
         }
         try:
-            inserted = supabase_admin.table("users").insert(user).execute()
+            inserted = supabase_admin.table("users").insert(
+                {**user, "password_hash": hash_password(password)}
+            ).execute()
             user = (inserted.data or [user])[0]
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="관리자 프로필을 복구하지 못했습니다.") from exc
+        except Exception:
+            # Token issuance remains valid even when profile persistence is unavailable.
+            pass
 
     if normalized_email == ADMIN_EMAIL and user.get("role") != "admin":
+        user = {**user, "role": "admin"}
         try:
             updated = (
                 supabase_admin.table("users")
@@ -118,9 +119,9 @@ def authenticate_user(email, password):
                 .eq("id", user["id"])
                 .execute()
             )
-            user = (updated.data or [{**user, "role": "admin"}])[0]
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="관리자 권한을 복구하지 못했습니다.") from exc
+            user = (updated.data or [user])[0]
+        except Exception:
+            pass
 
     token = create_access_token({"sub": user["id"], "role": user.get("role", "free")})
     return token, user

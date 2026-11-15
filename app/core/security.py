@@ -3,6 +3,9 @@ from datetime import datetime, timedelta
 from jose import JWTError, jwt
 import bcrypt
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # 환경변수 로드 (Render 환경변수 우선 적용)
 JWT_SECRET = os.getenv("JWT_SECRET")
@@ -11,7 +14,7 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
 
 # 방어적 체크: 서버에 SECRET이 설정 안 되어 있으면 경고 출력
 if not JWT_SECRET:
-    print("❌ 경고: 환경변수 JWT_SECRET이 설정되지 않았습니다!")
+    print("WARNING: JWT_SECRET is not configured")
 
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
