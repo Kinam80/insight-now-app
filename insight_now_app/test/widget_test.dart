@@ -1,30 +1,33 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// 앱 스모크 테스트입니다.
+// (초기 커밋의 Flutter 기본 counter 테스트는 이 앱과 무관해 실패하고 있었습니다.)
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:insight_now_app/main.dart';
+import 'package:insight_now_app/screens/register_screen.dart';
+import 'package:insight_now_app/tabs/community_tab.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('회원가입 화면이 렌더링된다', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: RegisterScreen()));
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(find.text('인사이트나우 계정 만들기'), findsOneWidget);
+    expect(find.text('이메일'), findsOneWidget);
+    expect(find.text('닉네임'), findsOneWidget);
+    expect(find.text('비밀번호'), findsOneWidget);
+    expect(find.text('가입하고 시작하기'), findsOneWidget);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  testWidgets('입력값이 비어 있으면 안내 대화상자를 띄운다', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: RegisterScreen()));
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    await tester.tap(find.text('가입하고 시작하기'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('입력 확인'), findsOneWidget);
+    expect(find.text('이메일, 닉네임, 비밀번호를 모두 입력해주세요.'), findsOneWidget);
+  });
+
+  test('커뮤니티 탭(포인트 아케이드 포함)이 컴파일된다', () {
+    expect(CommunityTab, isNotNull);
   });
 }

@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -1616,14 +1617,24 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   String? _message;
   int? _lastNet;
   List<String> _slotBoard = List<String>.filled(9, '🍒');
+  List<int> _winningLine = const [];
+  int _slotPayout = 0;
   List<Map<String, dynamic>> _path = const [];
-  int _dropBucket = 0;
+  int _dropBucket = 4;
   String _dropLabel = '';
-  List<Map<String, dynamic>> _runnerEvents = const [];
-  bool _runnerGameOver = false;
+
+  // 동물 상자 러닝 배틀 — 서버 세션으로 한 상자씩 도전/정산합니다.
+  String? _runnerSession;
+  int _runnerOpened = 0;
+  int _runnerPayout = 0;
+  double? _runnerNextMultiplier;
+  bool _runnerBust = false;
+  bool _runnerSettling = false;
+  List<bool> _runnerBoxes = List<bool>.filled(5, false);
 
   Timer? _animationTimer;
   late final AnimationController _motionController;
+  late final AnimationController _runnerController;
 
   @override
   void initState() {
@@ -1633,6 +1644,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     );
+    _runnerController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
     _loadProfile();
   }
 
@@ -1641,6 +1656,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     _autoPlaying = false;
     _animationTimer?.cancel();
     _motionController.dispose();
+    _runnerController.dispose();
     super.dispose();
   }
 
@@ -1727,13 +1743,11 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       _spinning = true;
       _message = null;
       _lastNet = null;
+      _winningLine = const [];
+      _slotPayout = 0;
     });
     _motionController.duration = Duration(
-      milliseconds: _game == 'dropball'
-          ? 1700
-          : _game == 'runner'
-          ? 1500
-          : 1650,
+      milliseconds: _game == 'dropball' ? 1900 : 1650,
     );
     _motionController.stop();
     try {
@@ -1748,39 +1762,36 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               ? (game['board'] as List).map((item) => item.toString()).toList()
               : _slotBoard,
         );
-      } else if (_game == 'dropball') {
+      } else {
         game = await _requestGame('dropball', {
           'nickname': _nickname,
           'wager': _wager,
         });
-      } else {
-        game = await _requestGame('runner', {
-          'nickname': _nickname,
-          'wager': _wager,
-          'animal': _animal,
-        });
       }
       if (_game == 'slot777') {
-        _animateSlot(
-          game['board'] is List
-              ? (game['board'] as List).map((item) => item.toString()).toList()
-              : _slotBoard,
-        );
         await Future<void>.delayed(const Duration(milliseconds: 1750));
       } else {
         _motionController.forward(from: 0);
       }
       if (!mounted) return;
+      final net = (game['net'] as num?)?.toInt() ?? 0;
       setState(() {
-        _lastNet = (game['net'] as num?)?.toInt() ?? 0;
+        _lastNet = net;
         if (_game == 'slot777') {
           _slotBoard = game['board'] is List
               ? (game['board'] as List).map((item) => item.toString()).toList()
               : _slotBoard;
-          _message = _lastNet! > 0
-              ? '+${_lastNet}P 획득 · ${game['multiplier'] ?? 0}배!'
-              : '${_lastNet}P 정산되었습니다.';
-        } else if (_game == 'dropball') {
+          _winningLine = game['winning_line'] is List
+              ? (game['winning_line'] as List)
+                    .map((item) => (item as num).toInt())
+                    .toList()
+              : const [];
+          _slotPayout = (game['payout'] as num?)?.toInt() ?? 0;
+          final multiplier = (game['multiplier'] as num?)?.toInt() ?? 0;
+          _message = _winningLine.isEmpty
+              ? '아쉽게 한 줄이 비었습니다. 다시 돌려 보세요.'
+              : '🎉 $multiplier배 당첨! ${_slotPayout}P 회수';
+        } else {
           _path = game['path'] is List
               ? (game['path'] as List)
                     .whereType<Map>()
@@ -1790,26 +1801,201 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           _dropBucket = (game['bucket_index'] as num?)?.toInt() ?? 0;
           _dropLabel = game['bucket_label']?.toString() ?? '';
           _message =
-              '${_dropLabel.isEmpty ? '결과' : _dropLabel} · ${_lastNet! >= 0 ? '+' : ''}${_lastNet}P';
-        } else {
-          _runnerEvents = game['events'] is List
-              ? (game['events'] as List)
-                    .whereType<Map>()
-                    .map((item) => Map<String, dynamic>.from(item))
-                    .toList()
-              : const [];
-          _runnerGameOver = game['game_over'] == true;
-          _message = _runnerGameOver
-              ? '폭탄 상자에 닿았습니다. ${_lastNet}P 정산'
-              : '${game['multiplier'] ?? 0}배 안전 돌파 · ${_lastNet! >= 0 ? '+' : ''}${_lastNet}P';
+              '${_dropLabel.isEmpty ? '결과' : _dropLabel} · ${net >= 0 ? '+' : ''}${net}P';
         }
       });
+      if (_winningLine.isNotEmpty || net > 0) {
+        HapticFeedback.mediumImpact();
+      } else {
+        HapticFeedback.selectionClick();
+      }
     } catch (error) {
       if (mounted) setState(() => _message = _cleanError(error));
     } finally {
       _animationTimer?.cancel();
       _animationTimer = null;
       if (mounted) setState(() => _spinning = false);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 동물 상자 러닝 배틀 — 한 상자씩 도전하고, 원할 때 정산합니다.
+  // ------------------------------------------------------------------
+
+  Future<void> _startRunnerRun() async {
+    if (_spinning || _loading) return;
+    if (_profile.points < _wager) {
+      setState(() => _message = '포인트가 부족합니다. 현재 잔액은 ${_profile.points}P입니다.');
+      return;
+    }
+    _runnerController.stop();
+    _runnerController.value = 0;
+    setState(() {
+      _spinning = true;
+      _message = '출발! 첫 상자를 향해 달립니다.';
+      _lastNet = null;
+      _runnerBust = false;
+      _runnerOpened = 0;
+      _runnerPayout = 0;
+      _runnerSession = null;
+      _runnerBoxes = List<bool>.filled(5, false);
+    });
+    try {
+      final game = await _requestGame('runner/start', {
+        'nickname': _nickname,
+        'wager': _wager,
+        'animal': _animal,
+      });
+      if (!mounted) return;
+      setState(() {
+        _runnerSession = game['session']?.toString();
+        _runnerNextMultiplier = (game['next_multiplier'] as num?)?.toDouble();
+        _runnerPayout = 0;
+      });
+      HapticFeedback.selectionClick();
+    } catch (error) {
+      if (mounted) setState(() => _message = _cleanError(error));
+    } finally {
+      if (mounted) setState(() => _spinning = false);
+    }
+  }
+
+  Future<void> _openRunnerBox() async {
+    final session = _runnerSession;
+    if (_spinning || session == null || _runnerBust) return;
+    // 기대감 연출: 동물이 상자 앞에서 머뭇거리는 짧은 대기
+    setState(() {
+      _spinning = true;
+      _runnerSettling = true;
+      _message = '상자를 여는 중…';
+    });
+    HapticFeedback.selectionClick();
+    _runnerController.repeat(reverse: true);
+    await Future<void>.delayed(const Duration(milliseconds: 620));
+    _runnerController.stop();
+    _runnerController.forward(from: 0);
+    try {
+      final game = await _requestGame('runner/open', {
+        'nickname': _nickname,
+        'session': session,
+      });
+      if (!mounted) return;
+      final bust = game['result'] == 'bust';
+      final opened = (game['opened'] as num?)?.toInt() ?? _runnerOpened;
+      final payout = (game['payout'] as num?)?.toInt() ?? 0;
+      final lostWager = (game['wager'] as num?)?.toInt() ?? _wager;
+      final boxes = List<bool>.filled(5, false);
+      for (var index = 0; index < opened && index < boxes.length; index++) {
+        boxes[index] = true;
+      }
+      setState(() {
+        _runnerOpened = opened;
+        _runnerBoxes = boxes;
+        _runnerBust = bust;
+        _lastNet = bust ? -lostWager : null;
+        if (bust) {
+          _message = '💥 $opened번째 상자가 폭탄이었습니다. 베팅한 $lostWager P를 잃었습니다.';
+          _runnerSession = null;
+        } else if (game['auto_cashout'] == true) {
+          _runnerSession = null;
+          _runnerPayout = payout;
+          _lastNet = payout - _wager;
+          _message = '🏁 5개 상자 완주! ${payout}P 자동 정산';
+        } else {
+          _runnerSession = game['session']?.toString();
+          _runnerNextMultiplier = (game['next_multiplier'] as num?)?.toDouble();
+          _runnerPayout = (game['payout_if_cashout'] as num?)?.toInt() ?? 0;
+          _message = '$opened개 통과 · 지금 멈추면 ${_runnerPayout}P';
+        }
+      });
+      if (bust) {
+        HapticFeedback.heavyImpact();
+      } else if (game['auto_cashout'] == true) {
+        HapticFeedback.mediumImpact();
+      } else {
+        HapticFeedback.lightImpact();
+      }
+    } catch (error) {
+      if (mounted) setState(() => _message = _cleanError(error));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _spinning = false;
+          _runnerSettling = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _cashoutRunner() async {
+    final session = _runnerSession;
+    if (_spinning || session == null) return;
+    setState(() {
+      _spinning = true;
+      _message = '정산 중…';
+    });
+    try {
+      final game = await _requestGame('runner/cashout', {
+        'nickname': _nickname,
+        'session': session,
+      });
+      if (!mounted) return;
+      final payout = (game['payout'] as num?)?.toInt() ?? 0;
+      setState(() {
+        _runnerSession = null;
+        _runnerPayout = payout;
+        _lastNet = payout - _wager;
+        _message = '💰 ${game['opened'] ?? _runnerOpened}개 통과 정산 · ${payout}P 회수';
+      });
+      HapticFeedback.mediumImpact();
+    } catch (error) {
+      if (mounted) setState(() => _message = _cleanError(error));
+    } finally {
+      if (mounted) setState(() => _spinning = false);
+    }
+  }
+
+  Future<void> _runnerAutoPlay() async {
+    // 자동 모드: 3번 상자까지 도전하고 정산하는 것을 반복합니다.
+    if (_autoPlaying || _loading) return;
+    setState(() {
+      _autoPlaying = true;
+      _autoMode = true;
+    });
+    var rounds = 0;
+    try {
+      while (mounted && _autoPlaying && _profile.points >= _wager && rounds < 50) {
+        rounds += 1;
+        await _startRunnerRun();
+        if (!mounted) return;
+        if (_runnerSession == null) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
+        for (var step = 0; step < 3; step++) {
+          if (!mounted || _runnerSession == null || _runnerBust) break;
+          await _openRunnerBox();
+          if (!mounted) return;
+          await Future<void>.delayed(const Duration(milliseconds: 260));
+        }
+        if (mounted && _runnerSession != null) {
+          await _cashoutRunner();
+        }
+        if (mounted) {
+          await Future<void>.delayed(const Duration(milliseconds: 420));
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _autoPlaying = false;
+          _message = _profile.points < _wager
+              ? '포인트가 부족해 자동 플레이를 멈췄습니다.'
+              : rounds >= 50
+              ? '자동 플레이 50회가 끝났습니다.'
+              : '자동 플레이를 멈췄습니다.';
+        });
+      }
     }
   }
 
@@ -1822,6 +2008,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
 
   Future<void> _startAuto() async {
     if (_autoPlaying || _profile.points < _wager) return;
+    if (_game == 'runner') {
+      await _runnerAutoPlay();
+      return;
+    }
     setState(() {
       _autoPlaying = true;
       _autoMode = true;
@@ -1861,6 +2051,14 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     _game = game;
     _message = null;
     _lastNet = null;
+    _winningLine = const [];
+    _slotPayout = 0;
+    _runnerSession = null;
+    _runnerOpened = 0;
+    _runnerPayout = 0;
+    _runnerBust = false;
+    _runnerNextMultiplier = null;
+    _runnerBoxes = List<bool>.filled(5, false);
   });
 
   Future<void> _playWithWager(int amount) async {
@@ -1868,6 +2066,14 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       return;
     }
     setState(() => _wager = amount);
+    if (_game == 'runner') {
+      if (_autoMode) {
+        await _runnerAutoPlay();
+      } else {
+        await _startRunnerRun();
+      }
+      return;
+    }
     if (_autoMode) {
       await _startAuto();
     } else {
@@ -1879,6 +2085,14 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     if (_spinning || _autoPlaying || _loading) return;
     if (_profile.points < _wager) {
       setState(() => _message = '선택한 배팅 포인트가 현재 잔액보다 큽니다.');
+      return;
+    }
+    if (_game == 'runner') {
+      if (_autoMode) {
+        await _runnerAutoPlay();
+      } else {
+        await _startRunnerRun();
+      }
       return;
     }
     if (_autoMode) {
@@ -1985,27 +2199,27 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '3×3 전체가 회전하는 클래식 슬롯',
             Icons.grid_view_rounded,
             const Color(0xFFC084FC),
-            '88% 일반 보드 · 12% 당첨 보드',
+            '당첨 보드 15% · 당첨 시 2~12배',
           ),
           _gameCard(
             'dropball',
             '드랍볼 곱하기 파이낸스',
-            '구슬 경로를 따라 배율 칸에 도착',
+            '핀에 튕기며 8칸 중 한 곳에 도착',
             Icons.sports_baseball_rounded,
             const Color(0xFF60A5FA),
-            '꽝 40% · 1배 35% · 10배 1% 공개 확률',
+            '8칸 12·4·1·0배 · 환수율 95%',
           ),
           _gameCard(
             'runner',
             '동물 상자 러닝 배틀',
-            '동물을 고르고 상자를 타이밍 돌파',
+            '상자마다 도전 아니면 정산, 직접 선택',
             Icons.pets_rounded,
             const Color(0xFF4FD1C5),
-            '폭탄 상자 45% · 즉시 게임 오버',
+            '상자마다 폭탄 30% · 최대 5.8배',
           ),
           const SizedBox(height: 8),
           const Text(
-            '현금화·환전·양도 불가 포인트 전용입니다. 하루 제한 없이 잔액 범위에서 이용하며, 한 번에 최대 20P입니다.',
+            '현금화·환전·양도 불가 포인트 전용입니다. 하루 제한 없이 잔액 범위에서 이용하며, 한 번에 최대 20P입니다. 결과는 서버가 생성하고 확률표는 공개됩니다.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.4),
           ),
@@ -2182,6 +2396,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   );
 
   Widget _wagerControls() {
+    if (_game == 'runner') return _runnerControls();
     if (_game == 'slot777') {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2282,6 +2497,117 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     );
   }
 
+  Widget _runnerControls() {
+    if (_runnerSession != null) {
+      final nextMultiplier = _runnerNextMultiplier ?? 0;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 54,
+                  child: FilledButton.icon(
+                    onPressed: _spinning ? null : _openRunnerBox,
+                    icon: const Icon(Icons.directions_run_rounded),
+                    label: Text(
+                      '계속 달리기',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SizedBox(
+                  height: 54,
+                  child: OutlinedButton.icon(
+                    onPressed: _spinning ? null : _cashoutRunner,
+                    icon: const Icon(Icons.savings_rounded),
+                    label: Text(
+                      '지금 정산 ${_runnerPayout}P',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _spinning
+                ? ' 다음 상자는 ${nextMultiplier.toStringAsFixed(1)}배입니다.'
+                : '계속하면 ${nextMultiplier.toStringAsFixed(1)}배, 멈추면 ${_runnerPayout}P를 확정합니다.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white54, fontSize: 11),
+          ),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [1, 5, 10, 20].map((amount) {
+            return Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(right: amount == 20 ? 0 : 6),
+                child: SizedBox(
+                  height: 46,
+                  child: FilledButton(
+                    onPressed:
+                        _spinning ||
+                            _autoPlaying ||
+                            _loading ||
+                            _profile.points < amount
+                        ? null
+                        : () => setState(() => _wager = amount),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: amount == _wager
+                          ? _purple
+                          : Colors.white10,
+                      foregroundColor: Colors.white,
+                      padding: EdgeInsets.zero,
+                    ),
+                    child: Text(
+                      '${amount}P',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 52,
+          child: FilledButton.icon(
+            onPressed: _spinning || _autoPlaying || _loading
+                ? null
+                : _startSelectedGame,
+            icon: Icon(
+              _autoMode ? Icons.autorenew_rounded : Icons.play_arrow_rounded,
+            ),
+            label: Text(
+              _runnerBust
+                  ? '다시 도전'
+                  : _autoMode
+                  ? '자동 시작'
+                  : '출발',
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: _mint,
+              foregroundColor: const Color(0xFF0B1F24),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _slotView() {
     const reelSymbols = ['🍒', '🔔', '⭐', '💎', '7️⃣', '🍋', 'BAR'];
     return Column(
@@ -2334,9 +2660,48 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           ),
         ),
         const SizedBox(height: 7),
-        const Text(
-          '세로 릴이 가속·고속 회전·감속·탄성 정지합니다 · 확률표 공개',
-          style: TextStyle(color: Colors.white54, fontSize: 10),
+        if (_winningLine.isNotEmpty && !_spinning)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFFF6C85F), Color(0xFFC084FC)],
+              ),
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(
+                  color: _gold.withValues(alpha: 0.35),
+                  blurRadius: 16,
+                  spreadRadius: 1,
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.auto_awesome_rounded, size: 16, color: Color(0xFF24173C)),
+                const SizedBox(width: 6),
+                TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: 0, end: _slotPayout.toDouble()),
+                  duration: const Duration(milliseconds: 650),
+                  builder: (context, value, _) => Text(
+                    '당첨 ${value.round()}P',
+                    style: const TextStyle(
+                      color: Color(0xFF24173C),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Text(
+          _winningLine.isEmpty
+              ? '세로 릴이 가속·고속 회전·감속·탄성 정지합니다 · 당첨 보드 15%'
+              : '당첨 줄을 금색으로 표시했습니다 · 배당표 그대로 정산됩니다',
+          style: const TextStyle(color: Colors.white54, fontSize: 10),
         ),
       ],
     );
@@ -2377,6 +2742,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           }),
         );
         final symbol = Text(finalSymbol, style: const TextStyle(fontSize: 31));
+        final isWin = !_spinning && _winningLine.contains(index);
+        final winPulse = isWin ? (1 + sin(_motionController.value * pi * 2) * 0.04) : 1.0;
         return SizedBox(
           height: 78,
           child: Padding(
@@ -2385,13 +2752,27 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               borderRadius: BorderRadius.circular(12),
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: rolling
+                  color: isWin
+                      ? _gold.withValues(alpha: 0.22)
+                      : rolling
                       ? const Color(0xFF35214E)
                       : Colors.white.withValues(alpha: 0.08),
                   border: Border.all(
-                    color: _gold.withValues(alpha: rolling ? 0.75 : 0.38),
+                    color: isWin
+                        ? _gold
+                        : _gold.withValues(alpha: rolling ? 0.75 : 0.38),
+                    width: isWin ? 2 : 1,
                   ),
                   borderRadius: BorderRadius.circular(12),
+                  boxShadow: isWin
+                      ? [
+                          BoxShadow(
+                            color: _gold.withValues(alpha: 0.45),
+                            blurRadius: 14,
+                            spreadRadius: 1,
+                          ),
+                        ]
+                      : const [],
                 ),
                 child: Center(
                   child: rolling
@@ -2405,9 +2786,12 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                             child: strip,
                           ),
                         )
-                      : Transform.translate(
-                          offset: Offset(0, bounce + easing * 0),
-                          child: symbol,
+                      : Transform.scale(
+                          scale: winPulse,
+                          child: Transform.translate(
+                            offset: Offset(0, bounce + easing * 0),
+                            child: symbol,
+                          ),
                         ),
                 ),
               ),
@@ -2419,135 +2803,167 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   }
 
   Widget _dropballView() {
+    const bucketMultipliers = [12, 4, 1, 0, 0, 1, 4, 12];
+    const bucketLabels = ['12배', '4배', '1배', '꽝', '꽝', '1배', '4배', '12배'];
+    final landed = !_spinning && _path.isNotEmpty;
     return Column(
       children: [
-        AnimatedBuilder(
-          animation: _motionController,
-          builder: (context, child) {
-            final path = _path;
-            final rawIndex = path.isEmpty
-                ? 0.0
-                : _motionController.value * (path.length - 1);
-            final index = path.isEmpty
-                ? 0
-                : rawIndex.floor().clamp(0, path.length - 1);
-            final next = path.isEmpty
-                ? 0
-                : (index + 1).clamp(0, path.length - 1);
-            final fraction = path.isEmpty ? 0.0 : rawIndex - index;
-            final x = path.isEmpty
-                ? 50.0
-                : (path[index]['x'] as num).toDouble() * (1 - fraction) +
-                      (path[next]['x'] as num).toDouble() * fraction;
-            final y = path.isEmpty
-                ? 0.0
-                : (path[index]['y'] as num).toDouble() * (1 - fraction) +
-                      (path[next]['y'] as num).toDouble() * fraction;
-            return Container(
-              height: 220,
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: const Color(0xFF0C1C32),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: const Color(0xFF60A5FA).withValues(alpha: 0.35),
-                ),
-              ),
-              child: Stack(
-                children: [
-                  for (var row = 1; row < 8; row++)
-                    Positioned(
-                      top: row * 24.0,
-                      left: 0,
-                      right: 0,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: List.generate(
-                          row + 1,
-                          (_) => const Icon(
-                            Icons.circle,
-                            size: 5,
-                            color: Colors.white30,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (_path.isNotEmpty)
-                    Positioned(
-                      left: (x / 100) * 300 - 9,
-                      top: (y / 100) * 190,
-                      child: Transform.scale(
-                        scale:
-                            1 +
-                            sin(_motionController.value * pi * 10).abs() * 0.15,
-                        child: Container(
-                          width: 18,
-                          height: 18,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            const boardHeight = 248.0;
+            const pegHeight = 178.0;
+            return AnimatedBuilder(
+              animation: _motionController,
+              builder: (context, child) {
+                final path = _path;
+                final progress = _motionController.value;
+                final rawIndex = path.isEmpty
+                    ? 0.0
+                    : progress * (path.length - 1);
+                final index = path.isEmpty
+                    ? 0
+                    : rawIndex.floor().clamp(0, path.length - 1);
+                final next = path.isEmpty
+                    ? 0
+                    : (index + 1).clamp(0, path.length - 1);
+                final fraction = path.isEmpty ? 0.0 : rawIndex - index;
+                final xPercent = path.isEmpty
+                    ? 50.0
+                    : (path[index]['x'] as num).toDouble() * (1 - fraction) +
+                          (path[next]['x'] as num).toDouble() * fraction;
+                final yPercent = path.isEmpty
+                    ? 0.0
+                    : (path[index]['y'] as num).toDouble() * (1 - fraction) +
+                          (path[next]['y'] as num).toDouble() * fraction;
+                final ballLeft = (xPercent / 100) * width - 10;
+                final ballTop = (yPercent / 100) * pegHeight;
+                return SizedBox(
+                  height: boardHeight,
+                  width: width,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      // 보드 판
+                      Positioned.fill(
+                        child: DecoratedBox(
                           decoration: BoxDecoration(
-                            color: const Color(0xFF60A5FA),
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(
-                                  0xFF60A5FA,
-                                ).withValues(alpha: 0.75),
-                                blurRadius: 12,
-                              ),
-                            ],
+                            gradient: const LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Color(0xFF0C1C32), Color(0xFF07131F)],
+                            ),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: const Color(0xFF60A5FA).withValues(alpha: 0.35),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  const Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 8,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        Text(
-                          '꽝',
-                          style: TextStyle(color: Colors.white54, fontSize: 11),
-                        ),
-                        Text(
-                          '1배',
-                          style: TextStyle(color: Colors.white70, fontSize: 11),
-                        ),
-                        Text(
-                          '2배',
-                          style: TextStyle(color: Colors.white70, fontSize: 11),
-                        ),
-                        Text(
-                          '3배',
-                          style: TextStyle(color: Colors.white70, fontSize: 11),
-                        ),
-                        Text(
-                          '5배',
-                          style: TextStyle(
-                            color: Color(0xFFF6C85F),
-                            fontSize: 11,
+                      // 핀 7단 피라미드 — 구슬이 튕기는 위치와 정확히 일치합니다.
+                      for (var row = 1; row <= 7; row++)
+                        for (var peg = 0; peg <= row; peg++)
+                          Positioned(
+                            left:
+                                (50 + (peg - row / 2) * 12.5) / 100 * width - 3,
+                            top: (8 + (row - 1) * (78 / 7)) / 100 * pegHeight - 3,
+                            child: Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.55),
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: const Color(
+                                      0xFF60A5FA,
+                                    ).withValues(alpha: 0.35),
+                                    blurRadius: 4,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      // 구슬
+                      if (path.isNotEmpty)
+                        Positioned(
+                          left: ballLeft,
+                          top: ballTop,
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: BoxDecoration(
+                              gradient: const RadialGradient(
+                                colors: [Color(0xFFBAE6FD), Color(0xFF60A5FA)],
+                              ),
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(
+                                    0xFF60A5FA,
+                                  ).withValues(alpha: 0.8),
+                                  blurRadius: 14,
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        Text(
-                          '10배',
-                          style: TextStyle(
-                            color: Color(0xFFF6C85F),
-                            fontSize: 11,
+                      // 배율 칸 8개 — 서버가 돌려준 칸과 같은 순서입니다.
+                      for (var bucket = 0; bucket < 8; bucket++)
+                        Positioned(
+                          left: bucket / 8 * width + 2,
+                          width: width / 8 - 4,
+                          top: boardHeight - 58,
+                          height: 46,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: landed && _dropBucket == bucket
+                                  ? bucketMultipliers[bucket] >= 4
+                                        ? _gold.withValues(alpha: 0.85)
+                                        : const Color(
+                                            0xFF60A5FA,
+                                          ).withValues(alpha: 0.55)
+                                  : Colors.white.withValues(alpha: 0.06),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: landed && _dropBucket == bucket
+                                    ? Colors.white
+                                    : Colors.white24,
+                                width: landed && _dropBucket == bucket ? 2 : 1,
+                              ),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  bucketLabels[bucket],
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    color: landed && _dropBucket == bucket
+                                        ? Colors.black87
+                                        : Colors.white70,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ],
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             );
           },
         ),
         const SizedBox(height: 7),
         Text(
           _dropLabel.isEmpty
-              ? '구슬이 핀 사이를 튕기며 내려갑니다.'
-              : '도착: $_dropLabel · ${_dropBucket + 1}번 구간',
+              ? '핀 7단 · 좌/우 50% · 8칸 배율 12·4·1·0·0·1·4·12배'
+              : '도착: $_dropLabel · ${_dropBucket + 1}번 칸 · 환수율 95.3%',
+          textAlign: TextAlign.center,
           style: const TextStyle(color: Colors.white54, fontSize: 10),
         ),
       ],
@@ -2562,6 +2978,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         : _animal == '여우'
         ? '🦊'
         : '🐇';
+    const multipliers = [1.3, 1.9, 2.8, 4.0, 5.8];
+    final running = _runnerSession != null;
     return Column(
       children: [
         Row(
@@ -2570,7 +2988,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             return ChoiceChip(
               label: Text(animal),
               selected: _animal == animal,
-              onSelected: _spinning || _autoPlaying
+              onSelected: _spinning || _autoPlaying || running
                   ? null
                   : (_) => setState(() => _animal = animal),
               selectedColor: _mint.withValues(alpha: 0.25),
@@ -2580,95 +2998,122 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             );
           }).toList(),
         ),
-        const SizedBox(height: 10),
-        AnimatedBuilder(
-          animation: _motionController,
-          builder: (context, child) {
-            final phase = _motionController.value;
-            final runX = 28 + sin(phase * pi * 3) * 8;
-            final bob = sin(phase * pi * 12) * 5;
-            final boxShift = phase * 90;
-            return Container(
-              height: 155,
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: const Color(0xFF132A31),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: _mint.withValues(alpha: 0.35)),
-              ),
-              child: Stack(
-                children: [
-                  Positioned(
-                    left: 20,
-                    right: 20,
-                    bottom: 35,
-                    child: Container(height: 5, color: Colors.white24),
-                  ),
-                  AnimatedPositioned(
-                    duration: const Duration(milliseconds: 80),
-                    left: runX,
-                    bottom: 48 + bob,
-                    child: Transform.scale(
-                      scale: _runnerGameOver ? 1.25 : 1.0,
-                      child: Text(
-                        _runnerGameOver ? '💥' : animalEmoji,
-                        style: const TextStyle(fontSize: 42),
-                      ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final step = (width - 84) / 5;
+            final runnerLeft = 24 + _runnerOpened * step;
+            return AnimatedBuilder(
+              animation: _runnerController,
+              builder: (context, child) {
+                final hop = sin(_runnerController.value * pi) * 10;
+                return Container(
+                  height: 168,
+                  width: width,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFF132A31), Color(0xFF0A1A1F)],
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: _runnerBust
+                          ? Colors.redAccent.withValues(alpha: 0.8)
+                          : _mint.withValues(alpha: 0.35),
+                      width: _runnerBust ? 2 : 1,
                     ),
                   ),
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    top: 16,
-                    child: Text(
-                      _runnerEvents.isEmpty
-                          ? '상자를 만나면 도전 또는 멈춤을 선택하세요.'
-                          : _runnerEvents
-                                .map(
-                                  (event) => event['kind'] == 'bomb'
-                                      ? '💣'
-                                      : '${event['multiplier'] ?? 0}배',
-                                )
-                                .join('  →  '),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: 28 - boxShift,
-                    bottom: 42,
-                    child: Transform.rotate(
-                      angle: sin(phase * pi * 8) * 0.12,
-                      child: Text(
-                        _runnerGameOver ? '💣' : '📦  📦  📦',
-                        style: const TextStyle(fontSize: 25),
-                      ),
-                    ),
-                  ),
-                  if (_runnerGameOver)
-                    Positioned.fill(
-                      child: Center(
-                        child: Text(
-                          'GAME OVER',
-                          style: TextStyle(
-                            color: Colors.redAccent.withValues(alpha: 0.9),
-                            fontSize: 22,
-                            fontWeight: FontWeight.w900,
+                  child: Stack(
+                    children: [
+                      // 트랙
+                      Positioned(
+                        left: 14,
+                        right: 14,
+                        bottom: 34,
+                        child: Container(
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: Colors.white24,
+                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
-                    ),
-                ],
-              ),
+                      // 5개 상자 — 열었으면 결과, 아니면 물음표
+                      for (var box = 0; box < 5; box++)
+                        Positioned(
+                          left: 24 + box * step + step / 2 - 15,
+                          bottom: 42,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _runnerBoxes[box]
+                                    ? _runnerBust && box == _runnerOpened - 1
+                                          ? '💥'
+                                          : '🎁'
+                                    : '📦',
+                                style: const TextStyle(fontSize: 24),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                '${multipliers[box]}배',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                  color: _runnerBoxes[box]
+                                      ? _mint
+                                      : Colors.white38,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      // 동물
+                      AnimatedPositioned(
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        left: runnerLeft,
+                        bottom: 56 + hop,
+                        child: Text(
+                          _runnerBust ? '💥' : animalEmoji,
+                          style: const TextStyle(fontSize: 38),
+                        ),
+                      ),
+                      // 진행 상태
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        top: 10,
+                        child: Center(
+                          child: Text(
+                            _runnerBust
+                                ? 'GAME OVER · $_runnerOpened번째 상자가 폭탄'
+                                : running
+                                ? _runnerSettling
+                                      ? '상자를 여는 중… 두근두근'
+                                      : '$_runnerOpened개 통과 · 지금 멈추면 ${_runnerPayout}P'
+                                : '상자 앞에서 계속 또는 정산을 선택하세요',
+                            style: TextStyle(
+                              color: _runnerBust ? Colors.redAccent : Colors.white70,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             );
           },
         ),
         const SizedBox(height: 7),
         const Text(
-          '상자 앞에서 도전하고, 폭탄이면 폭발 연출과 함께 게임 오버됩니다.',
+          '상자마다 폭탄 30% · 배율 1.3 → 1.9 → 2.8 → 4.0 → 5.8배 · 도전은 직접 선택합니다.',
+          textAlign: TextAlign.center,
           style: TextStyle(color: Colors.white54, fontSize: 10),
         ),
       ],

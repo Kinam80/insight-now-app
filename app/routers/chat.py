@@ -11,7 +11,9 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from app.core.security import JWT_SECRET
 from app.database import supabase_admin as supabase
+from app.services import arcade_engine
 
 router = APIRouter(prefix="/chat", tags=["투자 커뮤니티"])
 
@@ -20,37 +22,14 @@ REACTION_EMOJIS = {"🔥", "👏", "📌", "🚀"}
 BLOCKED_TERMS = ("자살", "죽어", "죽여", "한강 가", "혐오")
 LIVE_MESSAGE_COOLDOWN_SECONDS = 12
 DAILY_POINT_CAP = 60
-GAME_MAX_WAGER = 20
+GAME_MAX_WAGER = arcade_engine.MAX_WAGER
 # 일일 게임 사용 제한은 운영 정책에서 제거했습니다.
 # 1회 베팅 상한과 잔액 검증은 유지합니다.
 GAME_DAILY_WAGER_CAP: int | None = None
 SLOT_MAX_WAGER = GAME_MAX_WAGER
 SLOT_DAILY_WAGER_CAP = GAME_DAILY_WAGER_CAP
-SLOT_SYMBOLS = ("🍒", "🔔", "⭐", "💎", "7️⃣")
-SLOT_MULTIPLIERS = {"🍒": 3, "🔔": 5, "⭐": 8, "💎": 12, "7️⃣": 20}
-GAME_RULES = {
-    "slot777": {
-        "name": "9칸 일확천금 777",
-        "max_wager": GAME_MAX_WAGER,
-        "daily_wager_cap": None,
-        "notice": "일반 보드 88% · 당첨 보드 12%, 당첨 보드 배율은 5·10·20배입니다.",
-        "probabilities": {"일반 보드": 88, "당첨 보드": 12},
-    },
-    "dropball": {
-        "name": "드랍볼 곱하기 파이낸스",
-        "max_wager": GAME_MAX_WAGER,
-        "daily_wager_cap": None,
-        "notice": "꽝·1배 구간이 넓고 고배율 구간은 좁은 공개 확률표를 사용합니다.",
-        "probabilities": {"꽝": 40, "1배": 35, "2배": 12, "3배": 8, "5배": 4, "10배": 1},
-    },
-    "runner": {
-        "name": "동물 상자 러닝 배틀",
-        "max_wager": GAME_MAX_WAGER,
-        "daily_wager_cap": None,
-        "notice": "각 상자 폭탄 확률 45% · 안전 구간에서 0·1·2·4배 보상이 공개됩니다.",
-        "probabilities": {"폭탄": 45, "안전": 55, "안전 보상 0배": 35, "안전 보상 1배": 48, "안전 보상 2배": 14, "안전 보상 4배": 3},
-    },
-}
+# 확률표·배율표·궤적 계산은 app/services/arcade_engine.py 한 곳에서 관리합니다.
+GAME_RULES = arcade_engine.GAME_RULES
 POINT_RULES = {
     "community_post": (20, "투자 기록 작성"),
     "community_comment": (5, "건설적 대화 참여"),
@@ -144,6 +123,11 @@ class RunnerRequest(BaseModel):
     nickname: str = Field(min_length=2, max_length=18)
     wager: int = Field(ge=1, le=GAME_MAX_WAGER)
     animal: Literal["고양이", "강아지", "여우", "토끼"] = "고양이"
+
+
+class RunnerSessionRequest(BaseModel):
+    nickname: str = Field(min_length=2, max_length=18)
+    session: str = Field(min_length=8, max_length=2048)
 
 
 def _clean_text(value: str, limit: int) -> str:
@@ -520,60 +504,152 @@ def _record_game(nickname: str, game: str, wager: int, net: int, payload: dict[s
     return {**payload, "wager": wager, "net": net, "daily_wager_used": used_today, "daily_wager_cap": None, "profile": _reward_profile(nickname)}
 
 
-def _slot777_board() -> tuple[list[str], list[int], int]:
-    rng = random.SystemRandom()
-    board = [rng.choice(SLOT_SYMBOLS) for _ in range(9)]
-    # 당첨 여부를 먼저 공개 규칙에 맞춰 결정합니다. 기본 보드는 모든 줄을 깨뜨립니다.
-    if rng.random() >= 0.12:
-        for line in ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)):
-            if board[line[0]] == board[line[1]] == board[line[2]]:
-                board[line[2]] = next(symbol for symbol in SLOT_SYMBOLS if symbol != board[line[0]])
-        return board, [], 0
-    symbol = rng.choice(SLOT_SYMBOLS)
-    line = rng.choice(((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)))
-    for index in line:
-        board[index] = symbol
-    return board, list(line), {"🍒": 5, "🔔": 5, "⭐": 10, "💎": 10, "7️⃣": 20}[symbol]
-
-
 def play_slot777(nickname: str, wager: int) -> dict[str, Any]:
     safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
-    board, winning_line, multiplier = _slot777_board()
-    payout = wager * multiplier
-    return _record_game(safe_nickname, "slot777", wager, payout - wager, {"board": board, "winning_line": winning_line, "multiplier": multiplier, "payout": payout, "reason": f"9칸 777 · {multiplier}배", "rules": GAME_RULES["slot777"], "daily_wager_used_before": used_today})
+    result = arcade_engine.spin_slot(wager)
+    return _record_game(safe_nickname, "slot777", wager, result["net"], {**result, "reason": f"9칸 777 · {result['multiplier']}배" if result["hit"] else "9칸 777 · 꽝", "rules": GAME_RULES["slot777"], "daily_wager_used_before": used_today})
 
 
 def play_dropball(nickname: str, wager: int) -> dict[str, Any]:
     safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
-    rng = random.SystemRandom()
-    buckets = [("꽝", 0, 0.22), ("꽝", 0, 0.18), ("1배", 1, 0.20), ("1배", 1, 0.15), ("2배", 2, 0.12), ("3배", 3, 0.08), ("5배", 5, 0.04), ("10배", 10, 0.01)]
-    label, multiplier, _ = rng.choices(buckets, weights=[item[2] for item in buckets], k=1)[0]
-    bucket_index = rng.randrange(8)
-    path = [{"x": 50, "y": 0}]
-    x = 50.0
-    for step in range(1, 13):
-        x = max(8.0, min(92.0, x + rng.uniform(-11.0, 11.0)))
-        path.append({"x": round(x, 2), "y": round(step / 12 * 100, 2)})
-    payout = wager * multiplier
-    return _record_game(safe_nickname, "dropball", wager, payout - wager, {"path": path, "bucket_index": bucket_index, "bucket_label": label, "multiplier": multiplier, "payout": payout, "reason": f"드랍볼 · {label}", "rules": GAME_RULES["dropball"], "daily_wager_used_before": used_today})
+    result = arcade_engine.drop_ball(wager)
+    return _record_game(safe_nickname, "dropball", wager, result["net"], {**result, "reason": f"드랍볼 · {result['bucket_label']}", "rules": GAME_RULES["dropball"], "daily_wager_used_before": used_today})
 
 
 def play_runner(nickname: str, wager: int, animal: str) -> dict[str, Any]:
-    safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
+    """이전 앱 버전 호환용 한 번에 끝내기 실행.
+
+    새 앱은 /community/game/runner/start → /open → /cashout으로 한 상자씩
+    도전/멈춤을 선택합니다. 이 엔드포인트는 세션을 만들고 3번 상자까지만
+    도전한 뒤 자동 정산하는 것과 같은 결과를 돌려줍니다.
+    """
+    safe_nickname, profile, used_today = _validate_game_wager(nickname, wager)
     rng = random.SystemRandom()
     events: list[dict[str, Any]] = []
     bomb = False
-    multiplier = 0
-    for step in range(1, 7):
-        if rng.random() < 0.45:
+    opened = 0
+    for step in range(1, arcade_engine.RUNNER_BOXES + 1):
+        if rng.random() < arcade_engine.RUNNER_BUST_RATE:
             events.append({"step": step, "kind": "bomb", "label": "폭탄 상자"})
             bomb = True
             break
-        step_multiplier = rng.choices([0, 1, 2, 4], weights=[0.35, 0.48, 0.14, 0.03], k=1)[0]
-        multiplier = max(multiplier, step_multiplier)
-        events.append({"step": step, "kind": "safe", "label": "보상 상자", "multiplier": step_multiplier})
-    payout = 0 if bomb else wager * multiplier
-    return _record_game(safe_nickname, "runner", wager, payout - wager, {"animal": animal, "events": events, "game_over": bomb, "multiplier": 0 if bomb else multiplier, "payout": payout, "reason": "러닝 배틀 · 폭탄 상자" if bomb else f"러닝 배틀 · {multiplier}배", "rules": GAME_RULES["runner"], "daily_wager_used_before": used_today})
+        opened = step
+        events.append({"step": step, "kind": "safe", "label": "보상 상자", "multiplier": arcade_engine.RUNNER_MULTIPLIERS[step - 1]})
+        if step >= 3:
+            break
+    payout = 0 if bomb else arcade_engine.runner_payout(wager, opened)
+    net = payout - wager
+    return _record_game(safe_nickname, "runner", wager, net, {
+        "animal": animal,
+        "events": events,
+        "game_over": bomb,
+        "opened": opened,
+        "multiplier": 0 if bomb else arcade_engine.RUNNER_MULTIPLIERS[opened - 1],
+        "payout": payout,
+        "reason": "러닝 배틀 · 폭탄 상자" if bomb else f"러닝 배틀 · {opened}개 통과 정산",
+        "rules": GAME_RULES["runner"],
+        "daily_wager_used_before": used_today,
+        "legacy_compat": True,
+    })
+
+
+RUNNER_SECRET = JWT_SECRET or ""
+
+
+def _runner_secret() -> str:
+    if not RUNNER_SECRET:
+        raise HTTPException(status_code=503, detail="게임 세션 키가 설정되지 않았습니다. 관리자에게 문의해 주세요.")
+    return RUNNER_SECRET
+
+
+def _record_runner_row(nickname: str, points: int, reason: str, **extra: Any) -> None:
+    supabase.table("chat_messages").insert(
+        {
+            "user_email": nickname,
+            "content": _encode_payload(
+                {
+                    "type": "reward",
+                    "nickname": nickname,
+                    "points": points,
+                    "reason": reason,
+                    "action": "runner",
+                    "game": "runner",
+                    **extra,
+                }
+            ),
+        }
+    ).execute()
+
+
+def _runner_session_settled(nickname: str, session_id: str) -> bool:
+    """같은 세션으로 두 번 정산하지 못하게 이미 끝난 세션인지 확인합니다."""
+    for row in (_decode_row(item) for item in _read_rows(MAX_POSTS)):
+        if row.get("type") != "reward" or row.get("nickname") != nickname:
+            continue
+        if row.get("session_id") == session_id and row.get("stage") in {"cashout", "bust"}:
+            return True
+    return False
+
+
+def start_runner(nickname: str, wager: int, animal: str) -> dict[str, Any]:
+    safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
+    session = arcade_engine.create_runner_session(safe_nickname, wager, animal, _runner_secret())
+    state = arcade_engine.read_runner_session(session["session"], _runner_secret())
+    # 참가 시점에 베팅 포인트를 차감해, 중간에 앱을 닫아도 정산이 어긋나지 않게 합니다.
+    _record_runner_row(safe_nickname, -wager, "러닝 배틀 · 참가", wager=wager, stage="start", session_id=state["j"])
+    return {
+        **session,
+        "rules": GAME_RULES["runner"],
+        "daily_wager_used": _game_wager_used_today(safe_nickname),
+        "daily_wager_used_before": used_today,
+        "profile": _reward_profile(safe_nickname),
+    }
+
+
+def open_runner(nickname: str, session: str) -> dict[str, Any]:
+    safe_nickname = _clean_text(nickname, 18)
+    secret = _runner_secret()
+    try:
+        state = arcade_engine.read_runner_session(session, secret)
+        if state.get("n") != safe_nickname:
+            raise ValueError("다른 사용자의 게임 세션입니다.")
+        if _runner_session_settled(safe_nickname, str(state.get("j"))):
+            raise ValueError("이미 정산이 끝난 게임입니다.")
+        result = arcade_engine.open_runner_box(session, secret)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    session_id = str(state.get("j"))
+    if result["result"] == "bust":
+        _record_runner_row(safe_nickname, 0, f"러닝 배틀 · {result['opened']}번째 상자 폭탄", wager=0, stage="bust", opened=result["opened"], session_id=session_id)
+    elif result.get("auto_cashout"):
+        _record_runner_row(safe_nickname, int(result.get("payout") or 0), f"러닝 배틀 · {result['opened']}개 통과 자동 정산", wager=0, stage="cashout", opened=result["opened"], multiplier=result["multiplier"], session_id=session_id)
+    return {
+        **result,
+        "rules": GAME_RULES["runner"],
+        "profile": _reward_profile(safe_nickname),
+    }
+
+
+def cashout_runner(nickname: str, session: str) -> dict[str, Any]:
+    safe_nickname = _clean_text(nickname, 18)
+    secret = _runner_secret()
+    try:
+        state = arcade_engine.read_runner_session(session, secret)
+        if state.get("n") != safe_nickname:
+            raise ValueError("다른 사용자의 게임 세션입니다.")
+        if _runner_session_settled(safe_nickname, str(state.get("j"))):
+            raise ValueError("이미 정산이 끝난 게임입니다.")
+        result = arcade_engine.cashout_runner(session, secret)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _record_runner_row(safe_nickname, int(result["payout"]), f"러닝 배틀 · {result['opened']}개 통과 정산", wager=0, stage="cashout", opened=result["opened"], multiplier=result["multiplier"], session_id=str(state.get("j")))
+    return {
+        **result,
+        "rules": GAME_RULES["runner"],
+        "profile": _reward_profile(safe_nickname),
+    }
 
 
 @router.get("/community/game/profile/{nickname}")
@@ -605,6 +681,21 @@ def spin_dropball(data: DropballRequest):
 @router.post("/community/game/runner")
 def run_runner(data: RunnerRequest):
     return {"status": "created", "game": play_runner(data.nickname, data.wager, data.animal)}
+
+
+@router.post("/community/game/runner/start")
+def runner_start(data: RunnerRequest):
+    return {"status": "created", "game": start_runner(data.nickname, data.wager, data.animal)}
+
+
+@router.post("/community/game/runner/open")
+def runner_open(data: RunnerSessionRequest):
+    return {"status": "created", "game": open_runner(data.nickname, data.session)}
+
+
+@router.post("/community/game/runner/cashout")
+def runner_cashout(data: RunnerSessionRequest):
+    return {"status": "created", "game": cashout_runner(data.nickname, data.session)}
 
 
 @router.get("/community/live/messages")
