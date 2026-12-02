@@ -468,6 +468,26 @@ def test_normal_post_gets_no_chip_bonus() -> None:
     ]["balance"] == 500
 
 
+def test_chip_writes_work_when_rpc_function_is_missing() -> None:
+    """DDL만 적용되고 chip_ledger_append 함수가 없어도 직접 insert로 동작합니다."""
+    account = make_account("함수없음개미")
+    DB.rpc_enabled = False
+    chip_health = client.get("/api/chat/community/chips/health").json()
+    assert chip_health["mode"] == "ledger"
+
+    response = client.post(
+        "/api/chat/community/game/slot777",
+        json={"wager": 5},
+        headers=account["headers"],
+    )
+    assert response.status_code == 200, response.text
+    game = response.json()["game"]
+    assert chips_of(account) == 500 + game["net"]
+    assert any(
+        row["action"] == "slot_spin" for row in DB.chip_rows(f"user:{account['id']}")
+    )
+
+
 # ---------------------------------------------------------------------------
 # SQL 미적용 환경 폴백
 # ---------------------------------------------------------------------------
