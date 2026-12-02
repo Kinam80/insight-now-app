@@ -67,6 +67,7 @@ def reset_runtime_state() -> None:
     with _lock:
         _memory_awards.clear()
         _award_mode["mode"] = "unknown"
+        _award_mode["checked_at"] = 0.0
         _award_attempt["at"] = 0.0
 
 
@@ -166,10 +167,15 @@ def storage_detail() -> dict[str, Any]:
 
 
 def award_storage_mode(force: bool = False) -> str:
+    now = time.monotonic()
     with _lock:
         mode = _award_mode["mode"]
-    if mode in ("table", "memory") and not force:
-        return str(mode)
+        checked = float(_award_mode.get("checked_at") or 0.0)
+    # SQL을 나중에 적용해도 1분 안에 자동으로 테이블 모드로 바뀝니다.
+    if mode == "table" and not force:
+        return "table"
+    if mode == "memory" and not force and now - checked < _AWARD_RETRY_SECONDS:
+        return "memory"
     detected = "table"
     try:
         supabase.table(AWARD_TABLE).select("week_key").limit(1).execute()
@@ -177,6 +183,7 @@ def award_storage_mode(force: bool = False) -> str:
         detected = "memory"
     with _lock:
         _award_mode["mode"] = detected
+        _award_mode["checked_at"] = now
     return detected
 
 
@@ -251,6 +258,7 @@ def standings(
                 "account_key": key,
                 "nickname": nickname,
                 "chips_won": won,
+                "total_chips_won": won,
                 "equipped_title": equipped.get("title"),
                 "equipped_frame": equipped.get("frame"),
             }
@@ -278,6 +286,7 @@ def my_standing(
     return {
         "nickname": account.nickname,
         "chips_won": won,
+        "total_chips_won": won,
         "rank": rank if won > 0 else None,
         "entries": len(totals),
     }
@@ -292,6 +301,7 @@ def weekly_view(account: Account | None = None, limit: int = 10) -> dict[str, An
             "rank": entry["rank"],
             "nickname": entry["nickname"],
             "chips_won": entry["chips_won"],
+            "total_chips_won": entry["chips_won"],
             "equipped_title": entry["equipped_title"],
             "equipped_frame": entry["equipped_frame"],
         }

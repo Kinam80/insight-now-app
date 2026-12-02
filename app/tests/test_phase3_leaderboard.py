@@ -120,9 +120,11 @@ def test_weekly_rank_counts_only_game_wins_in_this_week() -> None:
     assert body["storage"] == "ledger"
     assert [entry["nickname"] for entry in body["entries"]] == ["베타개미", "알파개미"]
     assert [entry["chips_won"] for entry in body["entries"]] == [200, 150]
+    assert [entry["total_chips_won"] for entry in body["entries"]] == [200, 150]
     assert [entry["rank"] for entry in body["entries"]] == [1, 2]
     assert body["total_players"] == 2
     assert body["me"]["chips_won"] == 150
+    assert body["me"]["total_chips_won"] == 150
     assert body["me"]["rank"] == 2
     assert "account_key" not in body["entries"][0], "공개 응답에 계정 키를 노출하지 않습니다."
     assert body["week"]["key"] == this_week["key"]
