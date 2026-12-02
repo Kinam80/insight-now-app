@@ -57,7 +57,6 @@ class _HighLowScreenState extends State<HighLowScreen>
       duration: const Duration(milliseconds: 620),
     );
     _syncChips();
-    _startRound();
   }
 
   @override
@@ -220,6 +219,41 @@ class _HighLowScreenState extends State<HighLowScreen>
     return detail?.toString() ?? fallback;
   }
 
+  Future<void> _handleBack() async {
+    final game = _game;
+    if (game != null && game.canGuess) {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: const Color(0xFF10233B),
+          title: const Text(
+            '라운드를 나갈까요?',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: Text(
+            '베팅한 ${game.wager}칩은 돌려받을 수 없습니다.',
+            style: const TextStyle(color: Colors.white70),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('계속하기'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text(
+                '나가기',
+                style: TextStyle(color: Color(0xFFFB7185)),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (leave != true) return;
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final game = _game;
@@ -267,7 +301,7 @@ class _HighLowScreenState extends State<HighLowScreen>
       child: Row(
         children: [
           IconButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: _handleBack,
             icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
           ),
           const Text('🃏', style: TextStyle(fontSize: 18)),
