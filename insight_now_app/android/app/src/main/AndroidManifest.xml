@@ -31,10 +31,10 @@
             </intent-filter>
         </activity>
 
-        <!-- 개발·검증용 AdMob 테스트 App ID. 상업 출시 전 실제 App ID로 교체해야 합니다. -->
+        <!-- AdMob 앱 ID(insight_now_app/lib/constants/ad_config.dart의 admobAppId와 같은 값). -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099942544~3347511713" />
+            android:value="ca-app-pub-6398827381664797~2680104735" />
 
         <!-- WorkManager를 직접 사용하지 않으며, 일부 기기에서 기본 초기화 DB가 앱 시작을 중단시키는 문제를 방지합니다. -->
         <provider

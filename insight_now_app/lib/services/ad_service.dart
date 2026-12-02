@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 class AdService {
   InterstitialAd? _interstitialAd;
   bool _isLoading = false;
+
+  RewardedAd? _rewardedAd;
+  Future<RewardedAd?>? _rewardedLoad;
 
   void loadInterstitialAd(String adUnitId) {
     if (adUnitId.isEmpty || _isLoading || _interstitialAd != null) {
@@ -47,8 +52,94 @@ class AdService {
     ad.show();
   }
 
+  /// 보상형 광고 1편을 불러옵니다(이미 받아 둔 광고가 있으면 그대로 돌려줍니다).
+  /// 광고 단위가 없거나 채우지 못하면 null을 돌려주며, 예외를 밖으로 던지지 않습니다.
+  Future<RewardedAd?> loadRewardedAd(String adUnitId) {
+    if (adUnitId.isEmpty) {
+      return Future<RewardedAd?>.value(null);
+    }
+    final cached = _rewardedAd;
+    if (cached != null) {
+      return Future<RewardedAd?>.value(cached);
+    }
+    final inFlight = _rewardedLoad;
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final completer = Completer<RewardedAd?>();
+    _rewardedLoad = completer.future;
+
+    void finish(RewardedAd? ad) {
+      _rewardedLoad = null;
+      if (ad != null) {
+        _rewardedAd = ad;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(ad);
+      }
+    }
+
+    try {
+      RewardedAd.load(
+        adUnitId: adUnitId,
+        request: const AdRequest(),
+        rewardedAdLoadCallback: RewardedAdLoadCallback(
+          onAdLoaded: (ad) => finish(ad),
+          onAdFailedToLoad: (_) => finish(null),
+        ),
+      );
+    } catch (_) {
+      finish(null);
+    }
+
+    return completer.future;
+  }
+
+  /// 보상형 광고를 노출하고, 사용자가 끝까지 보고 보상을 받았으면 true를 돌려줍니다.
+  /// 닫히거나 노출에 실패하면 false입니다.
+  Future<bool> showRewardedAd(RewardedAd ad) {
+    final completer = Completer<bool>();
+    var earned = false;
+
+    void finish(bool value) {
+      if (identical(_rewardedAd, ad)) {
+        _rewardedAd = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(value);
+      }
+    }
+
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (closedAd) {
+        closedAd.dispose();
+        finish(earned);
+      },
+      onAdFailedToShowFullScreenContent: (failedAd, _) {
+        failedAd.dispose();
+        finish(false);
+      },
+    );
+
+    try {
+      ad.show(
+        onUserEarnedReward: (_, _) {
+          earned = true;
+        },
+      );
+    } catch (_) {
+      finish(false);
+    }
+
+    return completer.future;
+  }
+
   void dispose() {
     _interstitialAd?.dispose();
     _interstitialAd = null;
+    _rewardedAd?.dispose();
+    _rewardedAd = null;
+    _rewardedLoad = null;
   }
 }

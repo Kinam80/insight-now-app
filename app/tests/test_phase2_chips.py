@@ -232,6 +232,35 @@ def test_rewarded_ad_cooldown_and_daily_cap() -> None:
     assert policy["cooldown_seconds"] == 30
     assert policy["daily_limit"] == 5
 
+    status = client.get("/api/chat/community/ads/status", headers=account["headers"])
+    assert status.status_code == 200, status.text
+    assert status.json()["daily_used"] == 25
+    assert status.json()["remaining"] == 0
+    assert status.json()["daily_limit"] == 5
+
+
+def test_ads_status_reports_today_usage() -> None:
+    account = make_account("광고첫개미")
+    anonymous = client.get("/api/chat/community/ads/status")
+    assert anonymous.status_code == 401
+
+    status = client.get("/api/chat/community/ads/status", headers=account["headers"])
+    assert status.status_code == 200, status.text
+    body = status.json()
+    assert body["daily_used"] == 0
+    assert body["remaining"] == 25
+    assert body["reward_points"] == 5
+    assert body["daily_limit"] == 5
+
+    assert client.post(
+        "/api/chat/community/ads/reward",
+        json={"ad_session": "status-ad-1"},
+        headers=account["headers"],
+    ).status_code == 200
+    after = client.get("/api/chat/community/ads/status", headers=account["headers"]).json()
+    assert after["daily_used"] == 5
+    assert after["remaining"] == 20
+
 
 def test_same_ad_session_is_not_rewarded_twice() -> None:
     account = make_account("중복광고개미")

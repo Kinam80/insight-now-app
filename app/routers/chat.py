@@ -1085,6 +1085,23 @@ def get_ads_policy():
     }
 
 
+@router.get("/community/ads/status")
+def get_ads_status(account: Account = Depends(get_active_account)):
+    """오늘 보상형 광고로 받은 포인트와 남은 한도입니다(앱이 남은 횟수를 미리 보여 줄 때 씁니다)."""
+    used_today = points.earned_today(account, [ADS_ACTION])
+    return {
+        "status": "success",
+        "action": ADS_ACTION,
+        "reward_points": ADS_REWARD_POINTS,
+        "cooldown_seconds": ADS_COOLDOWN_SECONDS,
+        "daily_used": used_today,
+        "daily_cap": ADS_DAILY_CAP,
+        "daily_limit": ADS_DAILY_LIMIT,
+        "remaining": max(0, ADS_DAILY_CAP - used_today),
+        "currency": "reward_points",
+    }
+
+
 @router.post("/community/ads/reward")
 def post_ad_reward(data: AdRewardRequest, account: Account = Depends(get_active_account)):
     """보상형 광고 시청 완료 적립 — 30초 쿨다운, 하루 5회(25P) 상한."""
