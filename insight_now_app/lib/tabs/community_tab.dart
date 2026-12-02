@@ -13,6 +13,7 @@ import '../constants/ad_config.dart';
 import '../constants/api_constants.dart';
 import '../models/ad_reward.dart';
 import '../screens/blackjack_screen.dart';
+import '../screens/highlow_screen.dart';
 import '../services/ad_service.dart';
 import '../services/session.dart';
 
@@ -674,9 +675,13 @@ class _CommunityTabState extends State<CommunityTab>
                 children: [
                   _buildHero(feed),
                   const SizedBox(height: 16),
+                  _buildWeeklyLeaderboardCard(),
+                  const SizedBox(height: 14),
                   _buildLiveLounge(),
                   const SizedBox(height: 14),
                   _buildRewardAdCard(),
+                  const SizedBox(height: 14),
+                  _buildGiftCardWalletCard(),
                   const SizedBox(height: 14),
                   _buildArcadeCard(),
                   const SizedBox(height: 16),
@@ -1012,6 +1017,16 @@ class _CommunityTabState extends State<CommunityTab>
     await Future.wait([_loadProfile(), _loadIdentity()]);
   }
 
+  Future<void> _openGiftCardWallet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _GiftCardWalletSheet(),
+    );
+    if (mounted) await _loadProfile();
+  }
+
   Widget _buildRewardAdCard() {
     final remaining = (_adPolicy.dailyCapPoints - _adUsedPoints).clamp(
       0,
@@ -1135,6 +1150,61 @@ class _CommunityTabState extends State<CommunityTab>
     );
   }
 
+  Widget _buildGiftCardWalletCard() {
+    return InkWell(
+      onTap: _openGiftCardWallet,
+      borderRadius: BorderRadius.circular(20),
+      child: Ink(
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          color: _surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: const Color(0xFFFB7185).withValues(alpha: 0.30),
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFB7185).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(13),
+              ),
+              child: const Text('🎁', style: TextStyle(fontSize: 20)),
+            ),
+            const SizedBox(width: 11),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '내 기프티콘 보관함',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 14,
+                    ),
+                  ),
+                  SizedBox(height: 3),
+                  Text(
+                    '신청 중 · 발송 완료 · 취소/환불 내역과 상품권 번호',
+                    style: TextStyle(color: Colors.white54, fontSize: 10),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWeeklyLeaderboardCard() => const _WeeklyLeaderboardCard();
+
   Widget _buildArcadeCard() {
     return InkWell(
       onTap: _openArcade,
@@ -1182,7 +1252,7 @@ class _CommunityTabState extends State<CommunityTab>
                   ),
                   SizedBox(height: 4),
                   Text(
-                    '슬롯 · 드랍볼 · 동물 러닝 · 블랙잭 4종',
+                    '슬롯 · 드랍볼 · 러닝 · 블랙잭 · 하이로우 5종',
                     style: TextStyle(color: Colors.white70, fontSize: 11),
                   ),
                   SizedBox(height: 3),
@@ -2534,6 +2604,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       _openBlackjack();
       return;
     }
+    if (game == 'highlow') {
+      _openHighLow();
+      return;
+    }
     setState(() {
       _game = game;
       _message = null;
@@ -2684,7 +2758,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         children: [
           _header('머니 칩 놀이터', Icons.casino_rounded),
           const Text(
-            '4가지 게임 · 수동/자동 플레이 · 게임 칩 전용',
+            '5가지 게임 · 수동/자동 플레이 · 게임 칩 전용',
             style: TextStyle(color: Colors.white54, fontSize: 12),
           ),
           const SizedBox(height: 14),
@@ -2723,6 +2797,14 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             Icons.style_rounded,
             const Color(0xFFF6C85F),
             '블랙잭 3:2 · 딜러 17에서 멈춤',
+          ),
+          _gameCard(
+            'highlow',
+            '하이로우 세븐',
+            '기준 카드보다 높을지 낮을지, 7은 잭팟',
+            Icons.swap_vert_rounded,
+            const Color(0xFFFB7185),
+            '기준 카드별 자동 배당 · 기준 7에서 1.9배 · 7 적중 10배',
           ),
           const SizedBox(height: 8),
           const Text(
@@ -2821,6 +2903,20 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => BlackjackScreen(
+          initialChips: _chipBalance,
+          onBalanceChanged: (value) {
+            if (mounted) setState(() => _chipBalance = value);
+          },
+        ),
+      ),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openHighLow() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => HighLowScreen(
           initialChips: _chipBalance,
           onBalanceChanged: (value) {
             if (mounted) setState(() => _chipBalance = value);
@@ -4302,4 +4398,849 @@ class _KindConfig {
   final String label;
   final IconData icon;
   final Color color;
+}
+
+// ---------------------------------------------------------------------------
+// 주간 랭킹전 — 이번 주 게임 칩 획득 Top 3 + 내 순위
+// ---------------------------------------------------------------------------
+
+class _WeeklyLeaderboardCard extends StatefulWidget {
+  const _WeeklyLeaderboardCard();
+
+  @override
+  State<_WeeklyLeaderboardCard> createState() => _WeeklyLeaderboardCardState();
+}
+
+class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
+  static const _gold = Color(0xFFF6C85F);
+
+  _WeeklyBoard? _board;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse(
+              '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=3',
+            ),
+            headers: Session.headers(),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode != 200 || body is! Map) {
+        throw Exception('주간 랭킹을 불러오지 못했습니다.');
+      }
+      if (!mounted) return;
+      setState(() {
+        _board = _WeeklyBoard.fromJson(Map<String, dynamic>.from(body));
+        _loading = false;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  Future<void> _open() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _WeeklyLeaderboardSheet(),
+    );
+    if (mounted) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final board = _board;
+    final entries = board?.entries ?? const <_WeeklyEntry>[];
+    return InkWell(
+      onTap: _open,
+      borderRadius: BorderRadius.circular(22),
+      child: Ink(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFF2C2140), Color(0xFF14233A)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: _gold.withValues(alpha: 0.32)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text('🏆', style: TextStyle(fontSize: 18)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    '주간 랭킹전',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                Text(
+                  board == null ? '이번 주' : board.weekLabel,
+                  style: const TextStyle(color: Colors.white38, fontSize: 10),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: _gold,
+                    ),
+                  ),
+                ),
+              )
+            else if (_error != null)
+              Text(
+                _error!,
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              )
+            else if (entries.isEmpty)
+              const Text(
+                '이번 주 첫 칩 획득의 주인공이 되어 보세요. 게임에서 딴 칩만 집계됩니다.',
+                style: TextStyle(color: Colors.white54, fontSize: 11, height: 1.4),
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (var index = 0; index < 3; index++)
+                    Expanded(
+                      child: _podium(
+                        index < entries.length ? entries[index] : null,
+                        index,
+                      ),
+                    ),
+                ],
+              ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Icon(Icons.person_rounded, color: Colors.white38, size: 14),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    board?.myRank == null
+                        ? '게임에서 칩을 따면 내 순위가 여기에 표시됩니다.'
+                        : '내 순위 ${board!.myRank}위 · 이번 주 ${board.myChips}칩 획득',
+                    style: const TextStyle(color: Colors.white54, fontSize: 10),
+                  ),
+                ),
+                if (board?.lastKingNickname != null)
+                  Text(
+                    '👑 지난주 ${board!.lastKingNickname}',
+                    style: const TextStyle(color: _gold, fontSize: 10),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _podium(_WeeklyEntry? entry, int index) {
+    final heights = [58.0, 44.0, 38.0];
+    final medals = ['🥇', '🥈', '🥉'];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: Column(
+        children: [
+          Text(medals[index], style: const TextStyle(fontSize: 16)),
+          const SizedBox(height: 3),
+          Text(
+            entry?.displayName ?? '—',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            entry == null ? '' : '${entry.chipsWon}칩',
+            style: const TextStyle(color: _gold, fontSize: 10),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            height: heights[index],
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  _gold.withValues(alpha: 0.30 - index * 0.07),
+                  _gold.withValues(alpha: 0.04),
+                ],
+              ),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+              border: Border.all(color: _gold.withValues(alpha: 0.25)),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              entry?.titleEmoji ?? '${index + 1}',
+              style: const TextStyle(fontSize: 15),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WeeklyLeaderboardSheet extends StatefulWidget {
+  const _WeeklyLeaderboardSheet();
+
+  @override
+  State<_WeeklyLeaderboardSheet> createState() => _WeeklyLeaderboardSheetState();
+}
+
+class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
+  static const _surface = Color(0xFF10233B);
+  static const _gold = Color(0xFFF6C85F);
+
+  _WeeklyBoard? _board;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse(
+              '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=20',
+            ),
+            headers: Session.headers(),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode != 200 || body is! Map) {
+        throw Exception('주간 랭킹을 불러오지 못했습니다.');
+      }
+      if (!mounted) return;
+      setState(() {
+        _board = _WeeklyBoard.fromJson(Map<String, dynamic>.from(body));
+        _loading = false;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.of(context).viewInsets.bottom;
+    final board = _board;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, 22, 12, bottom + 12),
+      child: Material(
+        color: _surface,
+        borderRadius: BorderRadius.circular(26),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Text('🏆', style: TextStyle(fontSize: 20)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '주간 랭킹전',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, color: Colors.white54),
+                    ),
+                  ],
+                ),
+                Text(
+                  board == null
+                      ? '이번 주 게임 칩 획득 순위'
+                      : '${board.weekLabel} · 게임 칩 획득 기준',
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+                const SizedBox(height: 12),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 40),
+                    child: CircularProgressIndicator(color: _gold),
+                  )
+                else if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                  )
+                else ...[
+                  Flexible(
+                    child: (board?.entries.isEmpty ?? true)
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 24),
+                            child: Text(
+                              '이번 주 기록이 아직 없습니다.\n게임에서 칩을 따면 순위가 올라갑니다.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 12,
+                                height: 1.5,
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: board!.entries.length,
+                            separatorBuilder: (_, _) =>
+                                const Divider(color: Colors.white10, height: 14),
+                            itemBuilder: (context, index) {
+                              final entry = board.entries[index];
+                              return Row(
+                                children: [
+                                  SizedBox(
+                                    width: 30,
+                                    child: Text(
+                                      entry.rank <= 3
+                                          ? ['🥇', '🥈', '🥉'][entry.rank - 1]
+                                          : '${entry.rank}',
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: Text(
+                                      '${entry.titleEmoji}${entry.displayName}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '${entry.chipsWon}칩',
+                                    style: const TextStyle(
+                                      color: _gold,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      board?.myRank == null
+                          ? '아직 이번 주 순위가 없습니다. 아케이드에서 칩을 따 보세요.'
+                          : '내 순위 ${board!.myRank}위 · 이번 주 ${board.myChips}칩 획득',
+                      style: const TextStyle(color: Colors.white70, fontSize: 11),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    '지난주 1위에게는 👑 주간 아케이드 왕 칭호가 7일 동안 자동으로 지급됩니다. '
+                    '출석·무료 칩은 순위에 포함되지 않습니다.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.45),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WeeklyEntry {
+  const _WeeklyEntry({
+    required this.rank,
+    required this.nickname,
+    required this.chipsWon,
+    this.titleEmoji = '',
+  });
+
+  final int rank;
+  final String nickname;
+  final int chipsWon;
+  final String titleEmoji;
+
+  String get displayName => nickname;
+
+  factory _WeeklyEntry.fromJson(Map<String, dynamic> json) {
+    final title = json['equipped_title'];
+    return _WeeklyEntry(
+      rank: (json['rank'] as num?)?.toInt() ?? 0,
+      nickname: (json['nickname'] ?? '개미').toString(),
+      chipsWon: (json['chips_won'] as num?)?.toInt() ?? 0,
+      titleEmoji: title is Map ? '${title['emoji'] ?? ''}' : '',
+    );
+  }
+}
+
+class _WeeklyBoard {
+  const _WeeklyBoard({
+    required this.weekLabel,
+    required this.entries,
+    required this.myRank,
+    required this.myChips,
+    required this.lastKingNickname,
+  });
+
+  final String weekLabel;
+  final List<_WeeklyEntry> entries;
+  final int? myRank;
+  final int myChips;
+  final String? lastKingNickname;
+
+  factory _WeeklyBoard.fromJson(Map<String, dynamic> json) {
+    final week = json['week'];
+    final me = json['me'];
+    final king = json['last_week_king'];
+    final entries = json['entries'];
+    return _WeeklyBoard(
+      weekLabel: week is Map ? (week['label'] ?? '').toString() : '',
+      entries: entries is List
+          ? entries
+                .whereType<Map>()
+                .map((item) => _WeeklyEntry.fromJson(Map<String, dynamic>.from(item)))
+                .toList()
+          : const [],
+      myRank: me is Map ? (me['rank'] as num?)?.toInt() : null,
+      myChips: me is Map ? (me['chips_won'] as num?)?.toInt() ?? 0 : 0,
+      lastKingNickname: king is Map ? king['nickname']?.toString() : null,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 내 기프티콘 보관함 — 신청 중 · 발송 완료 · 취소/환불
+// ---------------------------------------------------------------------------
+
+class _GiftCardWalletSheet extends StatefulWidget {
+  const _GiftCardWalletSheet();
+
+  @override
+  State<_GiftCardWalletSheet> createState() => _GiftCardWalletSheetState();
+}
+
+class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
+  static const _surface = Color(0xFF10233B);
+  static const _gold = Color(0xFFF6C85F);
+  static const _mint = Color(0xFF4FD1C5);
+  static const _rose = Color(0xFFFB7185);
+
+  List<_GiftCardItem> _items = const [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse(
+              '${ApiConstants.baseUrl}/api/chat/community/rewards/my-redemptions?limit=30',
+            ),
+            headers: Session.headers(),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode != 200 || body is! Map) {
+        throw Exception('기프티콘 보관함을 불러오지 못했습니다.');
+      }
+      final items = body['items'];
+      if (!mounted) return;
+      setState(() {
+        _items = items is List
+            ? items
+                  .whereType<Map>()
+                  .map(
+                    (item) =>
+                        _GiftCardItem.fromJson(Map<String, dynamic>.from(item)),
+                  )
+                  .toList()
+            : const [];
+        _loading = false;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  Future<void> _copy(String code) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('상품권 번호를 복사했습니다.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.of(context).viewInsets.bottom;
+    final pending = _items.where((item) => item.status == 'requested').toList();
+    final fulfilled = _items.where((item) => item.status == 'fulfilled').toList();
+    final cancelled = _items.where((item) => item.status == 'cancelled').toList();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, 22, 12, bottom + 12),
+      child: Material(
+        color: _surface,
+        borderRadius: BorderRadius.circular(26),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Text('🎁', style: TextStyle(fontSize: 20)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '내 기프티콘 보관함',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, color: Colors.white54),
+                    ),
+                  ],
+                ),
+                const Text(
+                  '리워드 포인트로 교환한 기프티콘 · 게임 칩으로는 교환할 수 없습니다',
+                  style: TextStyle(color: Colors.white54, fontSize: 10),
+                ),
+                const SizedBox(height: 10),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 40),
+                    child: CircularProgressIndicator(color: _gold),
+                  )
+                else if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                  )
+                else if (_items.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 28),
+                    child: Text(
+                      '아직 교환한 기프티콘이 없습니다.\n포인트를 모아 기프티콘으로 바꿔 보세요.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white54,
+                        fontSize: 12,
+                        height: 1.5,
+                      ),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        if (fulfilled.isNotEmpty) ...[
+                          _sectionTitle('발송 완료', _mint, fulfilled.length),
+                          ...fulfilled.map(_buildItem),
+                          const SizedBox(height: 8),
+                        ],
+                        if (pending.isNotEmpty) ...[
+                          _sectionTitle('신청 중', _gold, pending.length),
+                          ...pending.map(_buildItem),
+                          const SizedBox(height: 8),
+                        ],
+                        if (cancelled.isNotEmpty) ...[
+                          _sectionTitle('취소/환불', _rose, cancelled.length),
+                          ...cancelled.map(_buildItem),
+                        ],
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                const Text(
+                  '발송 완료된 상품권은 번호를 복사해 사용하세요. 문의는 커뮤니티 라운지로 남겨 주세요.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.45),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionTitle(String label, Color color, int count) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, top: 4),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              '$label $count',
+              style: TextStyle(
+                color: color,
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildItem(_GiftCardItem item) {
+    final color = switch (item.status) {
+      'fulfilled' => _mint,
+      'cancelled' => _rose,
+      _ => _gold,
+    };
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  item.rewardName,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Text(
+                  item.statusLabel,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${item.costPoints}P · ${item.createdLabel}',
+            style: const TextStyle(color: Colors.white38, fontSize: 10),
+          ),
+          if (item.voucherCode != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: _mint.withValues(alpha: 0.35)),
+                    ),
+                    child: SelectableText(
+                      item.voucherCode!,
+                      style: const TextStyle(
+                        color: _mint,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                TextButton.icon(
+                  onPressed: () => _copy(item.voucherCode!),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFF102033),
+                    backgroundColor: _mint,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  icon: const Icon(Icons.copy_rounded, size: 15),
+                  label: const Text(
+                    '복사',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (item.adminNote != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              '관리자 메모 · ${item.adminNote}',
+              style: const TextStyle(color: Colors.white38, fontSize: 10),
+            ),
+          ],
+          if (item.refundedPoints > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              '${item.refundedPoints}P 환불 완료',
+              style: const TextStyle(color: _rose, fontSize: 10),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _GiftCardItem {
+  const _GiftCardItem({
+    required this.requestId,
+    required this.rewardName,
+    required this.costPoints,
+    required this.status,
+    required this.statusLabel,
+    required this.voucherCode,
+    required this.adminNote,
+    required this.refundedPoints,
+    required this.createdLabel,
+  });
+
+  final String requestId;
+  final String rewardName;
+  final int costPoints;
+  final String status;
+  final String statusLabel;
+  final String? voucherCode;
+  final String? adminNote;
+  final int refundedPoints;
+  final String createdLabel;
+
+  factory _GiftCardItem.fromJson(Map<String, dynamic> json) {
+    final created = DateTime.tryParse(
+      json['created_at']?.toString() ?? '',
+    )?.toLocal();
+    final dateLabel = created == null
+        ? ''
+        : '${created.year}.${created.month.toString().padLeft(2, '0')}.'
+              '${created.day.toString().padLeft(2, '0')}';
+    return _GiftCardItem(
+      requestId: (json['request_id'] ?? '').toString(),
+      rewardName: (json['reward_name'] ?? '기프티콘').toString(),
+      costPoints: (json['cost_points'] as num?)?.toInt() ?? 0,
+      status: (json['status'] ?? 'requested').toString(),
+      statusLabel: (json['status_label'] ?? '신청 중').toString(),
+      voucherCode: (json['voucher_code'] as String?)?.trim().isEmpty == false
+          ? (json['voucher_code'] as String).trim()
+          : null,
+      adminNote: (json['admin_note'] as String?)?.trim().isEmpty == false
+          ? (json['admin_note'] as String).trim()
+          : null,
+      refundedPoints: (json['refunded_points'] as num?)?.toInt() ?? 0,
+      createdLabel: dateLabel,
+    );
+  }
 }

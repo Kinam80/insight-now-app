@@ -10,7 +10,7 @@ from pydantic import BaseModel, EmailStr, Field
 from app.core.security import decode_access_token, hash_password
 from app.database import supabase_admin as supabase
 from app.routers.chat import _community_leaderboard, _community_snapshot, _live_history, admin_adjust_points
-from app.services import ledger_audit, points
+from app.services import ledger_audit, leaderboard, points, rewards
 
 router = APIRouter(prefix="/admin", tags=["관리자 콘솔"])
 
@@ -39,6 +39,15 @@ class LedgerReviewRequest(BaseModel):
 class AccountStatusRequest(BaseModel):
     status: Literal["active", "flagged", "blocked"]
     reason: str | None = Field(default=None, max_length=120)
+
+
+class FulfillRedemptionRequest(BaseModel):
+    voucher_code: str = Field(min_length=4, max_length=120)
+    note: str | None = Field(default=None, max_length=200)
+
+
+class CancelRedemptionRequest(BaseModel):
+    reason: str = Field(min_length=2, max_length=200)
 
 
 def require_admin(authorization: str | None = Header(default=None)) -> dict:
@@ -186,6 +195,104 @@ def get_community_leaderboard(limit: int = 20, _: dict = Depends(require_admin))
 def adjust_community_points(data: PointAdjustmentRequest, _: dict = Depends(require_admin)):
     profile = admin_adjust_points(data.nickname, data.delta, data.reason)
     return {"status": "updated", "profile": profile}
+
+
+@router.get("/rewards/redemptions")
+def get_reward_redemptions(
+    status: str | None = Query(default="pending", description="pending|fulfilled|cancelled|all"),
+    limit: int = 100,
+    _: dict = Depends(require_admin),
+):
+    """기프티콘 교환 요청 목록(상태 필터) — 관리자 발송 처리용."""
+    try:
+        data = rewards.list_all(status, limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "status": "success",
+        **data,
+        "notice": "리워드 포인트로만 교환된 요청입니다. 게임 칩은 관여하지 않습니다.",
+    }
+
+
+@router.post("/rewards/redemptions/{request_id}/fulfill")
+def fulfill_reward_redemption(
+    request_id: str,
+    data: FulfillRedemptionRequest,
+    admin: dict = Depends(require_admin),
+):
+    """상품권 번호(핀/바코드)를 등록하고 발송 완료로 바꿉니다."""
+    actor = str(admin.get("sub") or admin.get("email") or "admin")
+    try:
+        row = rewards.fulfill(request_id, data.voucher_code, data.note, actor=actor)
+    except rewards.RedemptionNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except rewards.RedemptionStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except rewards.StorageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"status": "fulfilled", "redemption": row}
+
+
+@router.post("/rewards/redemptions/{request_id}/cancel")
+def cancel_reward_redemption(
+    request_id: str,
+    data: CancelRedemptionRequest,
+    admin: dict = Depends(require_admin),
+):
+    """교환 요청을 취소하고 차감한 리워드 포인트를 돌려줍니다."""
+    actor = str(admin.get("sub") or admin.get("email") or "admin")
+    try:
+        row = rewards.cancel(request_id, data.reason, actor=actor)
+    except rewards.RedemptionNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except rewards.RedemptionStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except rewards.StorageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except rewards.RefundFailed as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "status": "cancelled",
+        "redemption": row,
+        "refunded_points": row.get("refunded", 0),
+        "already": row.get("already", False),
+    }
+
+
+@router.post("/leaderboard/weekly/award")
+def award_weekly_leaderboard(
+    week: str | None = Query(default=None, description="2026-W48 (기본: 지난주)"),
+    force: bool = False,
+    _: dict = Depends(require_admin),
+):
+    """지난주(또는 지정한 주) 1위에게 아케이드 왕 칭호를 지급합니다."""
+    try:
+        result = leaderboard.ensure_weekly_award(week_key=week, force=force)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"status": "success", **result}
+
+
+@router.get("/leaderboard/weekly")
+def get_weekly_leaderboard_admin(
+    limit: int = 20, week: str | None = Query(default=None), _: dict = Depends(require_admin)
+):
+    """주간 칩 랭킹(관리자 확인용, 계정 키 포함)."""
+    try:
+        window = leaderboard.window_for_key(week) if week else leaderboard.week_window()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    board = leaderboard.standings(window, limit)
+    return {
+        "status": "success",
+        "week": {"key": window["key"], "label": window["label"]},
+        "storage": board["storage"],
+        "total_players": board["total_players"],
+        "entries": board["entries"],
+    }
 
 
 @router.get("/community/ledger/audit")

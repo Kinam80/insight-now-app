@@ -448,6 +448,107 @@ def blackjack_return(bet: int, result: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# 하이로우 세븐 (기준 카드 + 다음 카드)
+# ---------------------------------------------------------------------------
+
+# A(1)~K(13). A는 1로 계산합니다(가장 낮은 카드).
+HIGHLOW_RANKS: tuple[int, ...] = tuple(range(1, 14))
+HIGHLOW_SUITS: tuple[tuple[str, str], ...] = (
+    ("♠", "black"),
+    ("♥", "red"),
+    ("♦", "red"),
+    ("♣", "black"),
+)
+HIGHLOW_RANK_LABELS: dict[int, str] = {1: "A", 11: "J", 12: "Q", 13: "K"}
+HIGHLOW_MAX_WAGER = 20
+HIGHLOW_MIN_WAGER = 1
+HIGHLOW_SESSION_SECONDS = 30 * 60
+HIGHLOW_MAX_OPEN_SESSIONS = 5
+# 같은 숫자가 나오면 베팅의 절반을 돌려주는 푸시.
+HIGHLOW_TIE_PUSH = 0.5
+# 럭키 7(다음 카드가 정확히 7) 배당.
+HIGHLOW_SEVEN_MULTIPLIER = 10.0
+# 기준 카드 7에서 하이/로우가 1.90배가 되는 환수율.
+HIGHLOW_TARGET_RTP = 0.924
+# 연승 보너스: 하이/로우를 연속 적중할 때마다 +0.05배, 최대 +0.20배.
+HIGHLOW_STREAK_STEP = 0.05
+HIGHLOW_STREAK_CAP = 0.20
+HIGHLOW_CARD_COUNT = len(HIGHLOW_RANKS) * len(HIGHLOW_SUITS)
+
+
+def highlow_rank_label(value: int) -> str:
+    return HIGHLOW_RANK_LABELS.get(int(value), str(int(value)))
+
+
+def highlow_probabilities(base_value: int) -> dict[str, float]:
+    """기준 카드가 주어졌을 때 다음 카드의 하이/로우/같은 숫자 확률."""
+    value = int(base_value)
+    remaining = HIGHLOW_CARD_COUNT - 1  # 기준 카드 한 장은 덱에서 빠져 있습니다.
+    higher = (len(HIGHLOW_RANKS) - value) * len(HIGHLOW_SUITS)
+    lower = (value - 1) * len(HIGHLOW_SUITS)
+    tie = len(HIGHLOW_SUITS) - 1
+    return {
+        "high": round(higher / remaining, 4),
+        "low": round(lower / remaining, 4),
+        "tie": round(tie / remaining, 4),
+        "seven": round(len(HIGHLOW_SUITS) / remaining, 4),
+    }
+
+
+def highlow_multiplier(base_value: int, side: str) -> float | None:
+    """기준 카드·방향별 자동 배당(원금 포함). 확률 0이면 None."""
+    probabilities = highlow_probabilities(base_value)
+    chance = probabilities.get(side)
+    if not chance:
+        return None
+    # 같은 숫자 푸시(50%) 몫을 제외한 뒤, 남은 환수율을 적중 확률로 나눕니다.
+    value = (HIGHLOW_TARGET_RTP - HIGHLOW_TIE_PUSH * probabilities["tie"]) / chance
+    return round(max(0.0, value), 2)
+
+
+def highlow_paytable(base_value: int) -> dict[str, float | None]:
+    return {
+        "high": highlow_multiplier(base_value, "high"),
+        "low": highlow_multiplier(base_value, "low"),
+    }
+
+
+def highlow_streak_bonus(streak: int) -> float:
+    steps = min(max(int(streak), 0), int(HIGHLOW_STREAK_CAP / HIGHLOW_STREAK_STEP))
+    return round(steps * HIGHLOW_STREAK_STEP, 2)
+
+
+def highlow_payout(wager: int, multiplier: float) -> int:
+    """원금 포함 배당을 칩 단위로 반올림합니다(0.5칩은 올림)."""
+    return max(0, int(float(wager) * float(multiplier) + 0.5))
+
+
+def highlow_tie_payout(wager: int) -> int:
+    return max(0, int(wager) // 2)
+
+
+def highlow_rtp(base_value: int = 7, streak: int = 0) -> float:
+    """공개 배당표 기준 환수율(하이/로우 평균)."""
+    probabilities = highlow_probabilities(base_value)
+    table = highlow_paytable(base_value)
+    bonus = highlow_streak_bonus(streak)
+    total = 0.0
+    for side in ("high", "low"):
+        multiplier = table[side]
+        chance = probabilities[side]
+        if multiplier is None or not chance:
+            continue
+        total += chance * (multiplier + bonus) + HIGHLOW_TIE_PUSH * probabilities["tie"]
+    return round(total / 2, 4)
+
+
+def highlow_seven_rtp() -> float:
+    # 다음 카드가 7일 확률(기준 카드가 7이면 3/51, 아니면 4/51)의 평균.
+    chance = len(HIGHLOW_SUITS) / HIGHLOW_CARD_COUNT
+    return round(chance * HIGHLOW_SEVEN_MULTIPLIER, 4)
+
+
+# ---------------------------------------------------------------------------
 # 공개 규칙(관리자 화면·앱이 함께 사용)
 # ---------------------------------------------------------------------------
 
@@ -495,5 +596,26 @@ GAME_RULES: dict[str, dict[str, Any]] = {
         "session_seconds": BLACKJACK_SESSION_SECONDS,
         "notice": "52장 덱 · 딜러 17에서 멈춤 · 블랙잭 3:2 · 더블 다운 · 칩 전용",
         "probabilities": {"내추럴 블랙잭": 4.83},
+    },
+    "highlow": {
+        "name": "하이로우 세븐",
+        "max_wager": HIGHLOW_MAX_WAGER,
+        "min_wager": HIGHLOW_MIN_WAGER,
+        "daily_wager_cap": None,
+        "rtp": highlow_rtp(7),
+        "base_rtp": HIGHLOW_TARGET_RTP,
+        "seven_payout": HIGHLOW_SEVEN_MULTIPLIER,
+        "seven_rtp": highlow_seven_rtp(),
+        "tie_push": HIGHLOW_TIE_PUSH,
+        "streak_bonus": {"step": HIGHLOW_STREAK_STEP, "cap": HIGHLOW_STREAK_CAP},
+        "session_seconds": HIGHLOW_SESSION_SECONDS,
+        "paytable_by_base": {
+            str(value): highlow_paytable(value) for value in HIGHLOW_RANKS
+        },
+        "notice": (
+            "기준 카드에 따라 하이/로우 배당이 자동으로 바뀝니다(기준 7에서 1.90배) · "
+            "같은 숫자는 베팅의 50% 환급 · 7 적중 10배 · 칩 전용"
+        ),
+        "probabilities": {"같은 숫자": round(3 / 51 * 100, 2)},
     },
 }

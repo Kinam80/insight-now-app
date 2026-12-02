@@ -18,7 +18,16 @@ from app.core.auth import (
 )
 from app.core.security import JWT_SECRET
 from app.database import supabase_admin as supabase
-from app.services import arcade_engine, blackjack, chips, honor, points, rewards
+from app.services import (
+    arcade_engine,
+    blackjack,
+    chips,
+    highlow,
+    honor,
+    leaderboard,
+    points,
+    rewards,
+)
 from app.services.points import Account
 
 router = APIRouter(prefix="/chat", tags=["투자 커뮤니티"])
@@ -150,6 +159,19 @@ class BlackjackStartRequest(BaseModel):
 class BlackjackSessionRequest(BaseModel):
     nickname: str | None = Field(default=None, min_length=2, max_length=18)
     session: str = Field(min_length=8, max_length=64)
+
+
+class HighLowStartRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    wager: int = Field(
+        ge=arcade_engine.HIGHLOW_MIN_WAGER, le=arcade_engine.HIGHLOW_MAX_WAGER
+    )
+
+
+class HighLowGuessRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    session: str = Field(min_length=8, max_length=64)
+    pick: Literal["high", "low", "seven"] = "high"
 
 
 class AdRewardRequest(BaseModel):
@@ -1023,6 +1045,105 @@ def blackjack_double(data: BlackjackSessionRequest, account: Account = Depends(g
     return {"status": "created", "game": _blackjack_response(account, view)}
 
 
+def _highlow_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, highlow.NotSessionOwner):
+        return HTTPException(status_code=403, detail=str(exc))
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+def _highlow_response(
+    account: Account, view: dict[str, Any], used_before: int | None = None
+) -> dict[str, Any]:
+    """하이로우 정산을 칩으로 지급하고 앱이 쓰는 형태로 돌려줍니다.
+
+    지급은 `highlow:<session>:settle` dedupe 키로 한 번만 기록되므로,
+    응답이 유실되어 같은 요청이 다시 와도 칩이 중복 지급되지 않습니다.
+    """
+    if view["state"] == "settled" and int(view.get("payout") or 0) > 0:
+        try:
+            chips.append(
+                account,
+                int(view["payout"]),
+                "highlow",
+                reason=f"하이로우 세븐 · {view.get('result')}",
+                game="highlow",
+                wager=int(view["wager"]),
+                payout=int(view["payout"]),
+                session_id=view["session"],
+                stage="settle",
+                dedupe_key=f"highlow:{view['session']}:settle",
+                metadata={
+                    "pick": view.get("pick"),
+                    "result": view.get("result"),
+                    "base": (view.get("base_card") or {}).get("label"),
+                    "next": (view.get("next_card") or {}).get("label"),
+                },
+            )
+        except chips.DuplicateChipEntry:
+            pass
+    chip_balance = chips.balance(account)
+    response = {
+        **view,
+        "chips": {"balance": chip_balance, "storage": chips.storage_mode()},
+        "chip_balance": chip_balance,
+        "profile": _account_profile(account),
+    }
+    if used_before is not None:
+        response["daily_wager_used"] = chips.wager_used_today(account)
+        response["daily_wager_used_before"] = used_before
+    return response
+
+
+def _start_highlow(account: Account, wager: int) -> dict[str, Any]:
+    _, used_before = _validate_game_wager(
+        account, wager, arcade_engine.HIGHLOW_MAX_WAGER
+    )
+    try:
+        view = highlow.start(account.key, wager)
+    except highlow.InvalidAction as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        chips.append(
+            account,
+            -wager,
+            "highlow",
+            reason="하이로우 세븐 · 베팅",
+            game="highlow",
+            wager=wager,
+            session_id=view["session"],
+            stage="bet",
+            dedupe_key=f"highlow:{view['session']}:bet",
+            min_balance=0,
+        )
+    except chips.InsufficientChips as exc:
+        highlow.drop(view["session"])
+        current = max(0, chips.balance(account))
+        raise HTTPException(
+            status_code=422, detail=f"게임 칩이 부족합니다. 현재 {current}칩입니다."
+        ) from exc
+    return _highlow_response(account, view, used_before)
+
+
+@router.post("/community/game/highlow/start")
+def highlow_start(
+    data: HighLowStartRequest, account: Account = Depends(get_active_account)
+):
+    """하이로우 세븐 — 기준 카드를 펼치고 베팅 칩을 차감합니다."""
+    return {"status": "created", "game": _start_highlow(account, data.wager)}
+
+
+@router.post("/community/game/highlow/guess")
+def highlow_pick(
+    data: HighLowGuessRequest, account: Account = Depends(get_active_account)
+):
+    """하이로우 세븐 — 하이/로우/럭키 7을 고르고 다음 카드로 정산합니다."""
+    try:
+        view = highlow.guess(account.key, data.session, data.pick)
+    except (highlow.SessionNotFound, highlow.NotSessionOwner, highlow.InvalidAction) as exc:
+        raise _highlow_error(exc) from exc
+    return {"status": "created", "game": _highlow_response(account, view)}
+
+
 @router.get("/community/chips")
 def get_my_chips(account: Account = Depends(get_current_account)):
     """내 게임 칩 잔액과 오늘 무료 칩 수령 여부입니다."""
@@ -1178,6 +1299,30 @@ def get_my_redemptions(account: Account = Depends(get_current_account), limit: i
     }
 
 
+@router.get("/community/rewards/my-redemptions")
+def get_my_gift_card_wallet(
+    account: Account = Depends(get_current_account), limit: int = 20
+):
+    """내 기프티콘 보관함 — 신청 중·발송 완료·취소/환불과 상품권 번호."""
+    return {"status": "success", **rewards.wallet(account, limit)}
+
+
+@router.get("/community/leaderboard/weekly")
+def get_weekly_leaderboard(
+    limit: int = 10, account: Account | None = Depends(get_optional_account)
+):
+    """주간 칩 랭킹전 — 이번 주 게임 칩 획득 순위와 내 순위."""
+    try:
+        award = leaderboard.ensure_weekly_award()
+    except Exception as exc:  # noqa: BLE001 - 시상 실패가 순위 조회를 막지 않습니다.
+        award = {"status": "error", "reason": str(exc)}
+    return {
+        "status": "success",
+        **leaderboard.weekly_view(account, limit),
+        "weekly_award": award,
+    }
+
+
 @router.get("/community/honor/items")
 def get_honor_items(account: Account = Depends(get_current_account)):
     """명예 상점 아이템과 내 보유·장착 상태입니다(게임 칩 전용)."""
@@ -1253,8 +1398,49 @@ def get_phase2_health(refresh: bool = False):
         "currency_policy": {
             "reward_points": ["checkin", "community_post", "rewarded_ad"],
             "reward_points_use": ["gift_card_redemption"],
-            "game_chips": ["slot777", "dropball", "runner", "blackjack"],
+            "game_chips": ["slot777", "dropball", "runner", "blackjack", "highlow"],
             "game_chips_use": ["arcade_games", "honor_shop"],
+            "chips_to_points": False,
+            "chips_to_gift_cards": False,
+        },
+    }
+
+
+@router.get("/community/phase3/health")
+def get_phase3_health(refresh: bool = False):
+    """3단계(기프티콘 발송 파이프라인·주간 랭킹전·하이로우 세븐) 상태입니다."""
+    if refresh:
+        rewards.storage_mode(force=True)
+        rewards.voucher_columns_ready(force=True)
+        leaderboard.award_storage_mode(force=True)
+    return {
+        "status": "success",
+        "phase": 3,
+        "name": "첫 수익화 & 운영 파이프라인 + 게임 라인업 확장",
+        "gift_cards": rewards.storage_detail(),
+        "leaderboard": {
+            **leaderboard.storage_detail(),
+            "current_week": leaderboard.week_window()["key"],
+            "week_label": leaderboard.week_window()["label"],
+            "last_week_king": leaderboard.last_week_king(),
+        },
+        "highlow": {
+            "max_wager": arcade_engine.HIGHLOW_MAX_WAGER,
+            "min_wager": arcade_engine.HIGHLOW_MIN_WAGER,
+            "tie_push": arcade_engine.HIGHLOW_TIE_PUSH,
+            "seven_payout": arcade_engine.HIGHLOW_SEVEN_MULTIPLIER,
+            "base_7_paytable": arcade_engine.highlow_paytable(7),
+            "rtp": arcade_engine.highlow_rtp(7),
+            "streak_bonus": {
+                "step": arcade_engine.HIGHLOW_STREAK_STEP,
+                "cap": arcade_engine.HIGHLOW_STREAK_CAP,
+            },
+            "session_seconds": arcade_engine.HIGHLOW_SESSION_SECONDS,
+        },
+        "currency_policy": {
+            "gift_cards": "reward_points_only",
+            "weekly_rank": "game_chips_only",
+            "highlow": "game_chips_only",
             "chips_to_points": False,
             "chips_to_gift_cards": False,
         },
