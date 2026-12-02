@@ -337,6 +337,16 @@ def test_win_streak_adds_bonus_multiplier(monkeypatch: pytest.MonkeyPatch) -> No
     assert highlow.streak_of(account["account"].key) == 0
 
 
+def test_paytable_keeps_rtp_below_full_return() -> None:
+    """기준 카드·연승 어느 조합에서도 환수율이 100%를 넘지 않습니다."""
+    for value in range(1, 14):
+        for streak in range(0, 9):
+            assert arcade_engine.highlow_rtp(value, streak) < 1.0, (value, streak)
+    assert arcade_engine.highlow_streak_bonus(9) == arcade_engine.HIGHLOW_STREAK_CAP
+    assert arcade_engine.GAME_RULES["highlow"]["rtp"] < 1.0
+    assert arcade_engine.highlow_seven_rtp() < 1.0
+
+
 def test_game_rules_expose_highlow_table() -> None:
     body = client.get("/api/chat/community/game/rules").json()
     rules = body["games"]["highlow"]
