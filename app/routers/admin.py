@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import date as date_type, datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
 from app.core.security import decode_access_token, hash_password
 from app.database import supabase_admin as supabase
 from app.routers.chat import _community_leaderboard, _community_snapshot, _live_history, admin_adjust_points
+from app.services import ledger_audit, points
 
 router = APIRouter(prefix="/admin", tags=["관리자 콘솔"])
 
@@ -28,6 +29,16 @@ class PointAdjustmentRequest(BaseModel):
     nickname: str = Field(min_length=2, max_length=18)
     delta: int = Field(ge=-1000000, le=1000000)
     reason: str = Field(min_length=2, max_length=80)
+
+
+class LedgerReviewRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+    note: str | None = Field(default=None, max_length=120)
+
+
+class AccountStatusRequest(BaseModel):
+    status: Literal["active", "flagged", "blocked"]
+    reason: str | None = Field(default=None, max_length=120)
 
 
 def require_admin(authorization: str | None = Header(default=None)) -> dict:
@@ -175,6 +186,69 @@ def get_community_leaderboard(limit: int = 20, _: dict = Depends(require_admin))
 def adjust_community_points(data: PointAdjustmentRequest, _: dict = Depends(require_admin)):
     profile = admin_adjust_points(data.nickname, data.delta, data.reason)
     return {"status": "updated", "profile": profile}
+
+
+@router.get("/community/ledger/audit")
+def get_ledger_audit(
+    date: str | None = Query(default=None, description="YYYY-MM-DD (KST), 기본 오늘"),
+    days: int = 7,
+    _: dict = Depends(require_admin),
+):
+    """일일 출석 대조 + 보류/차단 현황을 돌려줍니다."""
+    target: date_type | None = None
+    if date:
+        try:
+            target = date_type.fromisoformat(date)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="date는 YYYY-MM-DD 형식이어야 합니다.") from exc
+    return {"status": "success", **ledger_audit.audit_report(days=days, end_day=target)}
+
+
+@router.get("/community/ledger/flagged")
+def get_ledger_flagged(limit: int = 100, _: dict = Depends(require_admin)):
+    """검토가 필요한 지급 보류(flagged) 항목입니다."""
+    return {
+        "status": "success",
+        "entries": ledger_audit.flagged_entries(limit),
+        "enforcement": points.enforcement_mode(),
+    }
+
+
+@router.get("/community/ledger/accounts")
+def get_ledger_accounts(status: str | None = None, _: dict = Depends(require_admin)):
+    """검토 중(flagged)·차단(blocked) 계정 목록입니다."""
+    return {
+        "status": "success",
+        "accounts": ledger_audit.account_statuses(status),
+        "enforcement": points.enforcement_mode(),
+    }
+
+
+@router.post("/community/ledger/entries/{entry_id}/review")
+def review_ledger_entry(
+    entry_id: str, data: LedgerReviewRequest, admin: dict = Depends(require_admin)
+):
+    """보류 항목을 승인(posted)하거나 취소(reversed)합니다."""
+    try:
+        result = ledger_audit.review_entry(entry_id, data.decision, actor=str(admin.get("sub") or "admin"))
+    except ledger_audit.ReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "updated", **result, "note": data.note}
+
+
+@router.post("/community/ledger/accounts/{account_key}/status")
+def update_ledger_account_status(
+    account_key: str, data: AccountStatusRequest, admin: dict = Depends(require_admin)
+):
+    """계정 상태를 active/flagged/blocked로 바꿉니다(차단 해제 포함)."""
+    try:
+        account = points.account_from_key(account_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result = points.set_account_status(
+        account, data.status, data.reason, actor=str(admin.get("sub") or "admin")
+    )
+    return {"status": "updated", "account": result}
 
 
 @router.get("/automation/status")

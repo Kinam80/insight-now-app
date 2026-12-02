@@ -19,6 +19,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from app.core import auth as auth_module  # noqa: E402
+from app.routers import admin as admin_module  # noqa: E402
 from app.routers import chat  # noqa: E402
 from app.services import points  # noqa: E402
 from app.tests.fake_supabase import FakeSupabase  # noqa: E402
@@ -27,9 +28,10 @@ DB = FakeSupabase()
 chat.supabase = DB
 points.supabase = DB
 auth_module.supabase = DB
+admin_module.supabase = DB
 
 
 def reset() -> None:
     DB.reset()
-    points.reset_storage_probe()
+    points.reset_runtime_state()
     auth_module.reset_token_cache()
