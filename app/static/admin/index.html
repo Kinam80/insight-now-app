@@ -55,7 +55,7 @@ async function api(path,options={}){const headers={Accept:'application/json',...
     try{data=await res.json()}catch(_){data={}}
     if(!res.ok){throw new Error(errorText(data,'서버 오류('+res.status+')가 발생했습니다.'))}
     if(!data.access_token){throw new Error('인증 토큰을 받지 못했습니다.')}
-    if(!data.user||data.user.role!=='admin'){throw new Error('관리자 권한이 없는 계정입니다.')}
+    if(!data.user||data.user.role!=='admin'){throw new Error('관리자 권한이 없는 계정입니다. (계정 역할: '+(data.user&&data.user.role?data.user.role:'없음')+')')}
     token=data.access_token;
     sessionStorage.setItem('insight-admin-token',token);
     sessionStorage.setItem('insight-admin-email',data.user.email);

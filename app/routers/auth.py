@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, EmailStr
 from app.services import auth_service # 서비스 레이어 호출
 
@@ -35,8 +35,11 @@ def request_password_reset(req: PasswordResetEmailRequest):
 
 @router.post("/login")
 def login(req: LoginRequest):
-
-    token, user = auth_service.authenticate_user(req.email, req.password)
+    try:
+        token, user = auth_service.authenticate_user(req.email, req.password)
+    except ValueError as exc:
+        # JWT_SECRET 미설정 등 서버 설정 문제는 401로 숨기지 않고 원인을 알립니다.
+        raise HTTPException(status_code=503, detail=f"서버 로그인 설정 오류: {exc}") from exc
     return {
         "access_token": token,
         "token_type": "bearer",

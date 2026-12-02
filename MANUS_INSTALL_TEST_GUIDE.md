@@ -113,6 +113,7 @@ notepad .env
 | `JWT_SECRET` | 로그인 토큰 서명 키(임의의 긴 문자열) |
 | `TOSS_SECRET_KEY` | 토스 테스트 시크릿 키(`test_sk_...`) — 없으면 결제는 "테스트 모드"로 표시됩니다 |
 | `GROQ_API_KEY` | AI 리포트 생성용(없어도 앱 실행은 가능) |
+| `ADMIN_EMAILS` | (선택) 운영 콘솔 관리자 이메일. 쉼표로 여러 개. 비우면 `hancum2@gmail.com` |
 
 값은 Render 대시보드 → 서비스 → **Environment** 에서 그대로 복사해 오면 됩니다.
 **절대 `.env`를 커밋하거나 채팅에 붙이지 마세요.**
@@ -131,7 +132,7 @@ notepad .env
 python -m pytest app/tests -q
 ```
 
-**기대 결과**: `176 passed` (4단계 신규 39건 포함. 4단계 이전에는 137건이었음)
+**기대 결과**: `210 passed` (관리자 권한 점검 16건 포함)
 
 실패하면:
 
@@ -340,6 +341,9 @@ Invoke-RestMethod -Uri "$base/api/payments/entitlements" -Headers $h | ConvertTo
 | 로그인은 되는데 커뮤니티가 401 | Render의 `JWT_SECRET`과 서버 재시작 여부 확인 |
 | 보상형 광고가 안 뜸 | AdMob 계정 심사/재고 문제일 수 있음 — 실패 문구만 기록 |
 | 기프티콘 교환이 "신청 중"에서 안 바뀜 | 웹훅 미설정 시 정상(수동 발송). 관리자 콘솔에서 발송 처리 |
+| `/admin` 로그인 뒤 "관리자 권한이 없습니다. (계정 역할: free)" | 로그인한 이메일이 관리자 목록에 없음 → Render `ADMIN_EMAILS`에 그 이메일 추가, 또는 Supabase SQL로 `role='admin'` 지정 |
+| `/admin` 로그인 자체가 "이메일 또는 비밀번호가 잘못되었습니다" | 비밀번호/계정 문제 → `/admin` 화면의 "관리자 비밀번호 재설정 메일 받기" 또는 Supabase 대시보드 Auth → Users 에서 비밀번호 재설정 |
+| `/admin` 로그인이 "서버 오류(500)" 또는 503 | Render `JWT_SECRET` 미설정 — Environment에 긴 임의 문자열 추가 후 재배포 |
 
 ---
 
