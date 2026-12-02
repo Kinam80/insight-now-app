@@ -407,25 +407,20 @@ def append(
     `DuplicateChipEntry`를 던집니다.
     """
     if storage_mode() == MODE_LEDGER:
-        try:
-            return _append_ledger(
-                account,
-                delta,
-                action,
-                reason=reason,
-                game=game,
-                wager=wager,
-                payout=payout,
-                session_id=session_id,
-                stage=stage,
-                dedupe_key=dedupe_key,
-                min_balance=min_balance,
-                metadata=metadata,
-            )
-        except (InsufficientChips, DuplicateChipEntry):
-            raise
-        except Exception:  # noqa: BLE001 - SQL 미적용/일시 오류는 메모리로 대체
-            pass
+        return _append_ledger(
+            account,
+            delta,
+            action,
+            reason=reason,
+            game=game,
+            wager=wager,
+            payout=payout,
+            session_id=session_id,
+            stage=stage,
+            dedupe_key=dedupe_key,
+            min_balance=min_balance,
+            metadata=metadata,
+        )
     return _append_memory(
         account,
         delta,
@@ -491,21 +486,25 @@ def _append_ledger(
             raise InsufficientChips(message) from exc
         if code == "23505" or "duplicate key" in message.lower():
             raise DuplicateChipEntry(message) from exc
-        # 함수가 아직 없는 환경(DDL만 적용)에서는 직접 insert로 대체합니다.
-        return _insert_direct(
-            account,
-            delta,
-            action,
-            reason=reason,
-            game=game,
-            wager=wager,
-            payout=payout,
-            session_id=session_id,
-            stage=stage,
-            dedupe_key=dedupe_key,
-            min_balance=min_balance,
-            metadata=metadata,
-        )
+        # DDL만 적용되어 RPC 함수가 아직 없는 환경에서만 직접 insert로 대체합니다.
+        # (네트워크·일시 장애를 메모리로 숨기면 원장이 둘로 쪼개질 수 있어, 그 외
+        #  오류는 그대로 올려 보냅니다.)
+        if code == "PGRST202" or "could not find the function" in message.lower():
+            return _insert_direct(
+                account,
+                delta,
+                action,
+                reason=reason,
+                game=game,
+                wager=wager,
+                payout=payout,
+                session_id=session_id,
+                stage=stage,
+                dedupe_key=dedupe_key,
+                min_balance=min_balance,
+                metadata=metadata,
+            )
+        raise
 
 
 def _insert_direct(
