@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.database import supabase_admin as supabase
-from app.services import points
+from app.services import giftcard_provider, points
 from app.services.points import Account
 
 REDEMPTION_TABLE = "reward_redemptions"
@@ -161,6 +161,7 @@ def storage_detail() -> dict[str, Any]:
         "accepts_game_chips": False,
         "voucher_fields": voucher_columns_ready(),
         "statuses": list(STATUS_LABELS.keys()),
+        "fulfillment": giftcard_provider.provider_status(),
     }
 
 
@@ -179,6 +180,7 @@ def catalog(account: Account | None = None) -> dict[str, Any]:
         "items": items,
         "currency": "reward_points",
         "accepts_game_chips": False,
+        "fulfillment": giftcard_provider.provider_status(),
         "notice": "리워드 포인트 전용 교환입니다. 게임 칩으로는 교환할 수 없습니다.",
     }
 
@@ -269,12 +271,71 @@ def request_redemption(account: Account, reward_id: str, note: str | None = None
         )
         raise
 
+    fulfillment = _auto_fulfill(row)
+    request_view = {key: row[key] for key in row if key != "account_key"}
+    if fulfillment["request"] is not None:
+        request_view = fulfillment["request"]
+    auto_done = fulfillment["attempt"]["status"] == giftcard_provider.STATUS_FULFILLED
     return {
-        "request": {key: row[key] for key in row if key != "account_key"},
+        "request": request_view,
         "spent_points": cost,
         "profile": points.profile(account, outcome.balance),
-        "notice": "접수되었습니다. 관리자 확인 후 상품권을 전달해 드립니다.",
+        "fulfillment": fulfillment["attempt"],
+        "auto_fulfilled": auto_done,
+        "notice": (
+            "기프티콘이 자동 발송되었습니다. 보관함에서 상품권 번호를 확인하세요."
+            if auto_done
+            else "접수되었습니다. 관리자 확인 후 상품권을 전달해 드립니다."
+        ),
     }
+
+
+def _auto_fulfill(row: dict[str, Any]) -> dict[str, Any]:
+    """교환 접수 직후 설정된 발송 어댑터로 자동 발송을 시도합니다.
+
+    반환값의 `request`가 None이 아니면 자동 발송이 완료되어 상태가 갱신된 요청입니다.
+    어떤 실패도 교환 접수 자체를 되돌리지 않습니다(포인트는 이미 차감·기록됨).
+    """
+    provider = giftcard_provider.active_provider()
+    if not provider.automatic:
+        return {
+            "attempt": provider.request_fulfillment(row).as_dict(),
+            "request": None,
+        }
+    if storage_mode() != MODE_TABLE or not voucher_columns_ready():
+        # 상품권 번호를 저장할 컬럼이 없으면 자동 발송을 미루고 수동 처리로 남깁니다.
+        return {
+            "attempt": {
+                "status": giftcard_provider.STATUS_MANUAL_PENDING,
+                "provider": provider.name,
+                "auto": True,
+                "voucher_code": None,
+                "message": "상품권 번호 저장소가 준비되지 않아 관리자가 직접 발송합니다.",
+                "detail": {"request_id": row.get("request_id"), "reason": "voucher_columns_missing"},
+            },
+            "request": None,
+        }
+
+    attempt = giftcard_provider.attempt(row)
+    if not attempt.fulfilled:
+        return {"attempt": attempt.as_dict(), "request": None}
+    try:
+        updated = fulfill(
+            str(row["request_id"]),
+            str(attempt.voucher_code),
+            (attempt.message or "자동 발송")[:200],
+            actor=provider.name,
+        )
+    except Exception as exc:  # noqa: BLE001 - 자동 등록 실패는 요청을 pending으로 남깁니다.
+        return {
+            "attempt": {
+                **attempt.as_dict(),
+                "status": giftcard_provider.STATUS_FAILED,
+                "message": f"자동 발송 등록 실패: {type(exc).__name__}",
+            },
+            "request": None,
+        }
+    return {"attempt": attempt.as_dict(), "request": updated}
 
 
 def _status_of(row: dict[str, Any]) -> str:

@@ -31,6 +31,16 @@ class ApiConstants {
   static const String confirmPaymentEndpoint = '$baseUrl/api/payments/confirm';
   static const String getPaymentHistoryEndpoint =
       '$baseUrl/api/payments/my'; // /api 추가
+  static const String entitlementsEndpoint = '$baseUrl/api/payments/entitlements';
+  static const String paymentConfigEndpoint = '$baseUrl/api/payments/config';
+
+  // --- 법적 고지·확률 공시 (4단계) ---
+  static const String legalNoticesEndpoint =
+      '$baseUrl/api/chat/community/legal/notices';
+  static const String probabilityEndpoint =
+      '$baseUrl/api/chat/community/legal/probability';
+  static const String gameRulesEndpoint =
+      '$baseUrl/api/chat/community/game/rules';
 
   // --- 관리자 API ---
   static const String adminStatsEndpoint =

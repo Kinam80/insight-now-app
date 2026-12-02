@@ -21,9 +21,12 @@ if ROOT not in sys.path:
 from app.core import auth as auth_module  # noqa: E402
 from app.routers import admin as admin_module  # noqa: E402
 from app.routers import chat  # noqa: E402
+from app.routers import payments as payments_module  # noqa: E402
 from app.services import (  # noqa: E402
     blackjack,
     chips,
+    entitlements,
+    giftcard_provider,
     highlow,
     honor,
     leaderboard,
@@ -39,8 +42,10 @@ chips.supabase = DB
 honor.supabase = DB
 rewards.supabase = DB
 leaderboard.supabase = DB
+entitlements.supabase = DB
 auth_module.supabase = DB
 admin_module.supabase = DB
+payments_module.supabase = DB
 
 
 def reset() -> None:
@@ -52,4 +57,5 @@ def reset() -> None:
     leaderboard.reset_runtime_state()
     blackjack.reset_sessions()
     highlow.reset_sessions()
+    giftcard_provider.reset_cache()
     auth_module.reset_token_cache()

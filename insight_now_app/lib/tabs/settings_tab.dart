@@ -7,7 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth_provider.dart';
 import '../constants/api_constants.dart';
+import '../models/legal_notice.dart';
+import '../screens/legal_info_screen.dart';
 import '../services/background_music_controller.dart';
+import '../services/legal_service.dart';
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key});
@@ -20,11 +23,32 @@ class _SettingsTabState extends State<SettingsTab> {
   bool _isRefreshing = false;
   Map<String, dynamic>? _automationStatus;
   String? _statusError;
+  UserEntitlements? _entitlements;
+  bool _entitlementsLoading = false;
 
   @override
   void initState() {
     super.initState();
     _loadAutomationStatus();
+    _loadEntitlements();
+  }
+
+  Future<void> _loadEntitlements() async {
+    if (mounted) setState(() => _entitlementsLoading = true);
+    final result = await LegalService.loadEntitlements();
+    if (!mounted) return;
+    setState(() {
+      _entitlements = result;
+      _entitlementsLoading = false;
+    });
+  }
+
+  Future<void> _openLegal({int initialIndex = 0}) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LegalInfoScreen(initialIndex: initialIndex),
+      ),
+    );
   }
 
   Future<void> _loadAutomationStatus() async {
@@ -131,7 +155,10 @@ class _SettingsTabState extends State<SettingsTab> {
       body: SafeArea(
         child: RefreshIndicator(
           color: const Color(0xFF4FD1C5),
-          onRefresh: _loadAutomationStatus,
+          onRefresh: () async {
+            await _loadAutomationStatus();
+            await _loadEntitlements();
+          },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 18, 16, 32),
@@ -162,6 +189,10 @@ class _SettingsTabState extends State<SettingsTab> {
                         color: Color(0xFF8CA8C1),
                       ),
               ),
+              const SizedBox(height: 22),
+              _sectionTitle('내 이용권한'),
+              const SizedBox(height: 8),
+              _buildEntitlementsCard(),
               const SizedBox(height: 22),
               _sectionTitle('소리 설정'),
               const SizedBox(height: 8),
@@ -204,6 +235,32 @@ class _SettingsTabState extends State<SettingsTab> {
                 onTap: _logout,
               ),
               const SizedBox(height: 22),
+              _sectionTitle('약관 · 고지'),
+              const SizedBox(height: 8),
+              _buildActionTile(
+                icon: Icons.policy_rounded,
+                iconColor: const Color(0xFF7DD3FC),
+                title: '이용약관 · 개인정보처리방침',
+                subtitle: '서비스 이용 조건과 개인정보 처리 방법을 확인합니다.',
+                onTap: () => _openLegal(),
+              ),
+              const SizedBox(height: 10),
+              _buildActionTile(
+                icon: Icons.gavel_rounded,
+                iconColor: const Color(0xFFFFD166),
+                title: '금융투자 면책 고지',
+                subtitle: 'AI 리포트·뉴스는 투자 권유가 아닙니다.',
+                onTap: () => _openLegal(initialIndex: 1),
+              ),
+              const SizedBox(height: 10),
+              _buildActionTile(
+                icon: Icons.casino_rounded,
+                iconColor: const Color(0xFFC084FC),
+                title: '아케이드 확률 · 환수율 공시',
+                subtitle: '게임 칩은 환전 불가 재화 · 게임 5종 배당표',
+                onTap: () => _openLegal(initialIndex: 3),
+              ),
+              const SizedBox(height: 22),
               _sectionTitle('정보'),
               const SizedBox(height: 8),
               _buildInfoTile(Icons.language_rounded, '콘텐츠 언어', '한국어 금융 인사이트'),
@@ -230,6 +287,86 @@ class _SettingsTabState extends State<SettingsTab> {
         ),
       ),
     );
+  }
+
+  Widget _buildEntitlementsCard() {
+    final entitlements = _entitlements;
+    if (entitlements == null) {
+      return _buildActionTile(
+        icon: Icons.workspace_premium_rounded,
+        iconColor: const Color(0xFF8CA8C1),
+        title: _entitlementsLoading ? '이용권한 확인 중…' : '이용권한을 불러오지 못했습니다',
+        subtitle: _entitlementsLoading
+            ? '프리미엄·광고 제거 상태를 확인하고 있습니다.'
+            : '탭하여 다시 시도합니다.',
+        onTap: _entitlementsLoading ? null : _loadEntitlements,
+        trailing: _entitlementsLoading
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFF4FD1C5),
+                ),
+              )
+            : const Icon(Icons.refresh_rounded, color: Color(0xFF8CA8C1)),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF11223A),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: const Color(0xFFFFD166).withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        children: [
+          _statusRow(
+            Icons.workspace_premium_rounded,
+            '프리미엄',
+            entitlements.isPremium
+                ? '이용 중 · ${entitlements.premiumSourceLabel}'
+                : '무료 이용자',
+            healthy: entitlements.isPremium,
+          ),
+          const Divider(height: 22, color: Colors.white12),
+          _statusRow(
+            Icons.block_rounded,
+            '광고',
+            entitlements.adFreeActive ? '광고 제거 적용' : '배너·보상형 광고 표시',
+            healthy: entitlements.adFreeActive,
+          ),
+          const Divider(height: 22, color: Colors.white12),
+          _statusRow(
+            Icons.payments_rounded,
+            '결제 모드',
+            entitlements.isTestPayment
+                ? '테스트 결제 · 실제 승인 없음'
+                : '실결제 연결됨',
+            healthy: !entitlements.isTestPayment,
+          ),
+          if (entitlements.adFreeUntil != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              '광고 제거 만료: ${_formatDateTime(entitlements.adFreeUntil!)}',
+              style: const TextStyle(color: Color(0xFF9CB4CC), fontSize: 10),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String _formatDateTime(String raw) {
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    final local = parsed.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${local.year}.${two(local.month)}.${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
   }
 
   Widget _buildHeader() {
@@ -342,8 +479,8 @@ class _SettingsTabState extends State<SettingsTab> {
     return '상태 확인 중 · $schedule';
   }
 
-  Widget _statusRow(IconData icon, String title, String value) {
-    final healthy = value.startsWith('정상');
+  Widget _statusRow(IconData icon, String title, String value, {bool? healthy}) {
+    final ok = healthy ?? value.startsWith('정상');
     return Row(
       children: [
         Icon(icon, color: const Color(0xFF7DECE2), size: 20),
@@ -357,14 +494,17 @@ class _SettingsTabState extends State<SettingsTab> {
         ),
         const Spacer(),
         Icon(
-          healthy ? Icons.check_circle_rounded : Icons.schedule_rounded,
-          color: healthy ? const Color(0xFF4FD1C5) : const Color(0xFFFFD166),
+          ok ? Icons.check_circle_rounded : Icons.schedule_rounded,
+          color: ok ? const Color(0xFF4FD1C5) : const Color(0xFFFFD166),
           size: 16,
         ),
         const SizedBox(width: 5),
-        Text(
-          value,
-          style: const TextStyle(color: Color(0xFF9CB4CC), fontSize: 11),
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: const TextStyle(color: Color(0xFF9CB4CC), fontSize: 11),
+          ),
         ),
       ],
     );
