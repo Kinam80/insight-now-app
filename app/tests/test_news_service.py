@@ -272,3 +272,16 @@ def test_yahoo_fallback_queries_are_symbol_based():
     for config in news_service.CATEGORY_SOURCES.values():
         assert config["yahoo_queries"]
         assert all(" " not in query for query in config["yahoo_queries"])
+
+
+def test_publisher_particle_matches_final_consonant():
+    assert news_service._with_subject_particle("연합뉴스") == "연합뉴스가"
+    assert news_service._with_subject_particle("글로벌이코노믹") == "글로벌이코노믹이"
+    assert news_service._with_subject_particle("초이스경제") == "초이스경제가"
+    assert news_service._with_subject_particle("Reuters") == "Reuters가"
+    assert news_service._with_subject_particle("") == ""
+
+
+def test_fallback_summary_uses_natural_korean_particle():
+    summary = news_service._fallback_summary("코스피 상승", "글로벌이코노믹", [])
+    assert summary["summary"].startswith("글로벌이코노믹이 전한 금융 뉴스입니다.")
