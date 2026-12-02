@@ -2,9 +2,10 @@ import html
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import feedparser
 import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
@@ -25,13 +26,35 @@ YAHOO_SEARCH_URLS = (
     "https://query1.finance.yahoo.com/v1/finance/search",
     "https://query2.finance.yahoo.com/v1/finance/search",
 )
-YAHOO_QUERIES = [
-    {"query": "stock market", "category": "us_market"},
-    {"query": "Federal Reserve interest rates", "category": "bond_rate"},
-    {"query": "US dollar currency market", "category": "fx_rate"},
-    {"query": "Korea stock market", "category": "kr_market"},
-]
+# 구글 뉴스 RSS(무료·키 불필요)를 1차 수집원으로 사용합니다. 한국어 독자를 위해
+# 국내외 금융 기사를 한국어 질의로 받아오고, 결과가 부족할 때만 Yahoo 검색을 보강합니다.
+GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
+GOOGLE_NEWS_LOCALE = {"hl": "ko", "gl": "KR", "ceid": "KR:ko"}
+# Yahoo 검색 API는 자유 문장 질의를 해석하지 못하고 티커·지수 이름만 뉴스로 연결합니다.
+# 그래서 Yahoo 보강 질의는 반드시 종목·지수 기호를 사용합니다.
+CATEGORY_SOURCES: dict[str, dict[str, Any]] = {
+    "us_market": {
+        "google_news_query": "미국 증시",
+        "yahoo_queries": ("^GSPC",),
+    },
+    "bond_rate": {
+        "google_news_query": "미국 국채 금리",
+        "yahoo_queries": ("^TNX",),
+    },
+    "fx_rate": {
+        "google_news_query": "원달러 환율",
+        "yahoo_queries": ("USD/KRW", "DX-Y.NYB"),
+    },
+    "kr_market": {
+        "google_news_query": "코스피",
+        "yahoo_queries": ("^KS11",),
+    },
+}
+GOOGLE_NEWS_RECENCY = "when:2d"
 MAX_ITEMS_PER_QUERY = 8
+# 한 번의 수집에서 카테고리별로 저장할 최대 기사 수(번역 비용·실행 시간을 제한합니다).
+MAX_ITEMS_PER_CATEGORY = 6
+MAX_ARTICLE_AGE_DAYS = 3
 # 시장 전반·상장기업·핵심 산업에 직접 관련되지 않은 Yahoo 제휴 보도자료는 앱에 저장하지 않습니다.
 MARKET_RELEVANCE_KEYWORDS = (
     "stock", "stocks", "shares", "equity", "earnings", "revenue", "profit", "guidance",
@@ -41,9 +64,17 @@ MARKET_RELEVANCE_KEYWORDS = (
     "currency", "dollar", "won", "forex", "exchange rate", "oil", "gold", "etf",
     "semiconductor", "chip", "banking", "finance", "tariff", "trade", "korea", "kospi",
 )
+# 한국어 제목에는 영어 키워드가 없으므로 별도 목록으로 시장 맥락을 판별합니다.
+KOREAN_MARKET_RELEVANCE_KEYWORDS = (
+    "증시", "주가", "코스피", "코스닥", "지수", "환율", "원달러", "원·달러", "달러",
+    "원화", "금리", "국채", "채권", "연준", "인플레이션", "물가", "고용", "실적",
+    "배당", "반도체", "수출", "증권", "공매도", "외국인", "매수", "매도", "자산",
+    "금융", "은행", "관세", "투자자",
+)
 SPECULATIVE_OR_IRRELEVANT_PATTERNS = (
     "lunar eclipse", "blood moon", "community impact", "congratulates", "form 8.3",
     "form-8.3", "form 8.5", "form-8.5", "appointment of", "appointed as",
+    "체감 효과", "무료 상담", "신청하세요",
 )
 PRESS_RELEASE_PUBLISHERS = ("globenewswire", "pr newswire", "business wire")
 REQUEST_HEADERS = {
@@ -65,13 +96,16 @@ def _get_gemini_client():
 
 
 def _is_market_relevant_news(entry: dict[str, Any]) -> bool:
-    """Yahoo 검색 결과 중 투자·시장 맥락이 약한 홍보성·생활성 기사를 자동 제외합니다."""
+    """수집 결과 중 투자·시장 맥락이 약한 홍보성·생활성 기사를 자동 제외합니다."""
     title = str(entry.get("title") or "").strip().lower()
     publisher = str(entry.get("publisher") or "").strip().lower()
     related_tickers = [ticker for ticker in entry.get("relatedTickers", []) if ticker]
     if not title or any(pattern in title for pattern in SPECULATIVE_OR_IRRELEVANT_PATTERNS):
         return False
-    has_market_keyword = any(keyword in title for keyword in MARKET_RELEVANCE_KEYWORDS)
+    has_market_keyword = any(
+        keyword in title
+        for keyword in (*MARKET_RELEVANCE_KEYWORDS, *KOREAN_MARKET_RELEVANCE_KEYWORDS)
+    )
     has_listed_market_signal = bool(related_tickers) and any(
         keyword in title
         for keyword in ("earnings", "revenue", "profit", "dividend", "shares", "stock", "rating", "target", "merger", "acquisition", "guidance", "price")
@@ -251,6 +285,138 @@ def _fetch_yahoo_news(query: str) -> list[dict[str, Any]]:
     return []
 
 
+def _entry_published_at(entry: dict[str, Any]) -> datetime | None:
+    """수집원마다 다른 발행 시각 형식을 UTC naive datetime으로 통일합니다."""
+    published_struct = entry.get("published_parsed")
+    if published_struct:
+        try:
+            return datetime(*published_struct[:6])
+        except (TypeError, ValueError):
+            return None
+    timestamp = entry.get("providerPublishTime")
+    if timestamp:
+        try:
+            return datetime.fromtimestamp(int(timestamp), tz=timezone.utc).replace(tzinfo=None)
+        except (TypeError, ValueError, OSError, OverflowError):
+            return None
+    return None
+
+
+def _is_recent_article(published_at: datetime | None) -> bool:
+    if published_at is None:
+        return True
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return now - published_at <= timedelta(days=MAX_ARTICLE_AGE_DAYS)
+
+
+def _strip_publisher_suffix(title: str, publisher: str) -> str:
+    """구글 뉴스 제목 끝에 붙는 ' - 매체명' 꼬리표를 제거합니다."""
+    clean = title.strip()
+    if publisher:
+        for separator in (" - ", " | ", " — "):
+            suffix = f"{separator}{publisher}"
+            if clean.endswith(suffix):
+                return clean[: -len(suffix)].strip()
+    return clean
+
+
+def _title_key(title: str) -> str:
+    """출처가 달라도 같은 기사를 한 번만 저장하도록 제목 지문을 만듭니다."""
+    return re.sub(r"[^0-9a-z가-힣]+", "", title.lower())[:48]
+
+
+def _normalize_entry(entry: dict[str, Any], default_publisher: str) -> dict[str, Any] | None:
+    """수집원별 응답을 공통 기사 형태로 맞춥니다."""
+    title = str(entry.get("title") or "").strip()
+    link = str(entry.get("link") or "").strip()
+    if not title or not link:
+        return None
+    publisher = str(entry.get("publisher") or "").strip() or default_publisher
+    published_at = _entry_published_at(entry)
+    if not _is_recent_article(published_at):
+        return None
+    return {
+        "title": _strip_publisher_suffix(title, publisher),
+        "link": link,
+        "publisher": publisher,
+        "relatedTickers": [str(ticker) for ticker in entry.get("relatedTickers", []) if ticker],
+        "published_at": published_at,
+    }
+
+
+def _google_news_publisher(item: dict[str, Any]) -> str:
+    """구글 뉴스 RSS의 <source> 태그에서 매체명을 꺼냅니다."""
+    source = item.get("source")
+    if isinstance(source, dict):
+        publisher = str(source.get("title") or "").strip()
+        if publisher:
+            return publisher
+    return "Google News"
+
+
+def _fetch_google_news(category: str) -> list[dict[str, Any]]:
+    """구글 뉴스 RSS에서 카테고리별 최신 한국어 금융 기사를 가져옵니다."""
+    config = CATEGORY_SOURCES[category]
+    response = requests.get(
+        GOOGLE_NEWS_RSS_URL,
+        params={
+            "q": f"{config['google_news_query']} {GOOGLE_NEWS_RECENCY}",
+            **GOOGLE_NEWS_LOCALE,
+        },
+        headers=REQUEST_HEADERS,
+        timeout=20,
+    )
+    response.raise_for_status()
+    feed = feedparser.parse(response.content)
+    entries: list[dict[str, Any]] = []
+    for item in feed.entries[:MAX_ITEMS_PER_QUERY]:
+        payload = dict(item)
+        payload["publisher"] = _google_news_publisher(item)
+        normalized = _normalize_entry(payload, "Google News")
+        if normalized:
+            entries.append(normalized)
+    return entries
+
+
+def _fetch_yahoo_category_news(category: str) -> list[dict[str, Any]]:
+    """Yahoo 검색으로 부족한 기사를 보강합니다(지수·종목 기호 질의만 동작)."""
+    entries: list[dict[str, Any]] = []
+    last_error: Exception | None = None
+    for query in CATEGORY_SOURCES[category]["yahoo_queries"]:
+        try:
+            raw_entries = _fetch_yahoo_news(query)
+        except Exception as exc:  # 수집원 하나가 설패해도 다른 경로로 계속합니다.
+            last_error = exc
+            continue
+        for entry in raw_entries:
+            normalized = _normalize_entry(entry, "Yahoo Finance")
+            if normalized:
+                entries.append(normalized)
+        if entries:
+            break
+    if not entries and last_error is not None:
+        raise last_error
+    return entries
+
+
+def _fetch_category_news(category: str) -> tuple[list[dict[str, Any]], int]:
+    """한 카테고리의 기사를 구글 뉴스 우선, Yahoo 보강 순서로 모아 줍니다."""
+    entries: list[dict[str, Any]] = []
+    failure_count = 0
+    try:
+        entries.extend(_fetch_google_news(category))
+    except Exception as exc:
+        failure_count += 1
+        print(f"⚠️ Google News 수집 실패 ({category}): {type(exc).__name__}")
+    if len(entries) < MAX_ITEMS_PER_CATEGORY:
+        try:
+            entries.extend(_fetch_yahoo_category_news(category))
+        except Exception as exc:
+            failure_count += 1
+            print(f"⚠️ Yahoo Finance 수집 실패 ({category}): {type(exc).__name__}")
+    return entries, failure_count
+
+
 def _is_duplicate(source_url: str) -> bool:
     if not source_url:
         return True
@@ -311,37 +477,39 @@ def _refresh_existing_korean_news(limit: int = 20) -> int:
 
 
 def fetch_and_save_news() -> dict[str, int]:
-    """Yahoo Finance 최신 금융 뉴스를 수집하고 Gemini 한국어 요약을 저장합니다.
+    """구글 뉴스·Yahoo Finance 최신 금융 뉴스를 수집하고 Gemini 한국어 요약을 저장합니다.
 
     중복 확인과 저장을 배치화하여 서버 시작 직후의 일시적인 DB 연결 오류가
     개별 기사마다 증폭되지 않도록 합니다.
     """
-    print(f"\n🔍 Yahoo Finance 뉴스 수집 시작: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"\n🔍 금융 뉴스 수집 시작: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     translated_count = _refresh_existing_korean_news()
     raw_candidates: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
     fetch_failure_count = 0
     filtered_count = 0
 
-    for source in YAHOO_QUERIES:
-        try:
-            entries = _fetch_yahoo_news(source["query"])
-            print(f"📡 Yahoo Finance {source['category']}: {len(entries)}개 항목 확인")
-        except Exception as exc:
-            fetch_failure_count += 1
-            print(f"⚠️ Yahoo Finance 수집 실패 ({source['category']}): {exc}")
-            continue
+    for category in CATEGORY_SOURCES:
+        entries, failures = _fetch_category_news(category)
+        fetch_failure_count += failures
+        print(f"📡 {category}: {len(entries)}개 항목 확인")
 
         for entry in entries:
             title = str(entry.get("title", "")).strip()
             source_url = str(entry.get("link", "")).strip()
+            title_key = _title_key(title)
             if not title or not source_url or source_url in seen_urls:
                 continue
-            seen_urls.add(source_url)
+            if title_key and title_key in seen_titles:
+                continue
             if not _is_market_relevant_news(entry):
                 filtered_count += 1
                 continue
-            raw_candidates.append({"entry": entry, "category": source["category"]})
+            seen_urls.add(source_url)
+            if title_key:
+                seen_titles.add(title_key)
+            raw_candidates.append({"entry": entry, "category": category})
 
     if not raw_candidates:
         return {
@@ -372,21 +540,27 @@ def fetch_and_save_news() -> dict[str, int]:
         print(f"⚠️ 뉴스 중복 조회 실패, 신규 저장을 계속 시도합니다: {type(exc).__name__}")
 
     records: list[dict[str, Any]] = []
+    prepared_counts: dict[str, int] = {category: 0 for category in CATEGORY_SOURCES}
     for candidate in raw_candidates:
         entry = candidate["entry"]
+        category = candidate["category"]
         source_url = str(entry["link"])
         if source_url in existing_urls:
+            continue
+        # 이미 저장된 기사를 걸러낸 뒤에 카테고리별 저장 상한을 적용합니다.
+        if prepared_counts[category] >= MAX_ITEMS_PER_CATEGORY:
             continue
         title = str(entry["title"]).strip()
         publisher = str(entry.get("publisher", "Yahoo Finance")).strip() or "Yahoo Finance"
         tickers = [str(ticker) for ticker in entry.get("relatedTickers", []) if ticker]
         summary_data = summarize_news(title, publisher, tickers)
+        prepared_counts[category] += 1
         records.append({
             "title": summary_data["headline"],
             "summary": summary_data["summary"],
             "source_url": source_url,
             "source_name": publisher,
-            "category": candidate["category"],
+            "category": category,
             "importance": summary_data["importance"],
         })
 
@@ -402,20 +576,25 @@ def fetch_and_save_news() -> dict[str, int]:
 
     saved_count = 0
     save_failure_count = 0
+    saved_by_category = {category: 0 for category in CATEGORY_SOURCES}
     try:
         supabase.table("ai_news").insert(records).execute()
         saved_count = len(records)
+        for record in records:
+            saved_by_category[record["category"]] += 1
     except Exception as exc:
         print(f"⚠️ 뉴스 일괄 저장 실패, 개별 저장으로 재시도합니다: {type(exc).__name__}")
         for record in records:
             try:
                 supabase.table("ai_news").insert(record).execute()
                 saved_count += 1
+                saved_by_category[record["category"]] += 1
             except Exception as item_exc:
                 save_failure_count += 1
                 print(f"⚠️ 뉴스 저장 실패: {type(item_exc).__name__}")
 
-    print(f"📰 Yahoo Finance 뉴스 총 {saved_count}개 저장 완료")
+    category_report = " · ".join(f"{name} {count}건" for name, count in saved_by_category.items())
+    print(f"📰 금융 뉴스 총 {saved_count}개 저장 완료 ({category_report})")
     return {
         "saved_count": saved_count,
         "candidate_count": len(raw_candidates),

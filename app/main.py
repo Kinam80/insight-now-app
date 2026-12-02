@@ -127,7 +127,7 @@ def _set_automation_status(job_name: str, state: str, **details: Any) -> None:
 
 
 async def refresh_news_in_background():
-    """Yahoo Finance 뉴스와 Gemini 요약을 웹 요청과 분리해 갱신합니다."""
+    """구글 뉴스·Yahoo Finance 뉴스와 Gemini 요약을 웹 요청과 분리해 갱신합니다."""
     _set_automation_status("news", "running")
     try:
         result = await asyncio.to_thread(fetch_and_save_news)
