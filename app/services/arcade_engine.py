@@ -470,9 +470,10 @@ HIGHLOW_TIE_PUSH = 0.5
 HIGHLOW_SEVEN_MULTIPLIER = 10.0
 # 기준 카드 7에서 하이/로우가 1.90배가 되는 환수율.
 HIGHLOW_TARGET_RTP = 0.924
-# 연승 보너스: 하이/로우를 연속 적중할 때마다 +0.05배, 최대 +0.20배.
+# 연승 보너스: 하이/로우를 연속 적중하면 +0.05배.
+# (기준 카드 1·13처럼 적중 확률이 94%인 판에서도 환수율이 100%를 넘지 않게 한 단계로 제한합니다.)
 HIGHLOW_STREAK_STEP = 0.05
-HIGHLOW_STREAK_CAP = 0.20
+HIGHLOW_STREAK_CAP = 0.05
 HIGHLOW_CARD_COUNT = len(HIGHLOW_RANKS) * len(HIGHLOW_SUITS)
 
 
@@ -528,18 +529,20 @@ def highlow_tie_payout(wager: int) -> int:
 
 
 def highlow_rtp(base_value: int = 7, streak: int = 0) -> float:
-    """공개 배당표 기준 환수율(하이/로우 평균)."""
+    """공개 배당표 기준 환수율(고를 수 있는 방향의 평균)."""
     probabilities = highlow_probabilities(base_value)
     table = highlow_paytable(base_value)
     bonus = highlow_streak_bonus(streak)
     total = 0.0
+    sides = 0
     for side in ("high", "low"):
         multiplier = table[side]
         chance = probabilities[side]
         if multiplier is None or not chance:
             continue
         total += chance * (multiplier + bonus) + HIGHLOW_TIE_PUSH * probabilities["tie"]
-    return round(total / 2, 4)
+        sides += 1
+    return round(total / sides, 4) if sides else 0.0
 
 
 def highlow_seven_rtp() -> float:
