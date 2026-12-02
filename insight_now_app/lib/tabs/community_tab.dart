@@ -14,6 +14,7 @@ import '../constants/api_constants.dart';
 import '../models/ad_reward.dart';
 import '../screens/blackjack_screen.dart';
 import '../screens/highlow_screen.dart';
+import '../screens/legal_info_screen.dart';
 import '../services/ad_service.dart';
 import '../services/session.dart';
 
@@ -684,6 +685,8 @@ class _CommunityTabState extends State<CommunityTab>
                   _buildGiftCardWalletCard(),
                   const SizedBox(height: 14),
                   _buildArcadeCard(),
+                  const SizedBox(height: 10),
+                  _buildLegalEntryCard(),
                   const SizedBox(height: 16),
                   _buildQuickActions(),
                   const SizedBox(height: 20),
@@ -1276,6 +1279,65 @@ class _CommunityTabState extends State<CommunityTab>
                 const Icon(Icons.chevron_right_rounded, color: Colors.white60),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 스토어 심사 필수 고지(약관·개인정보·면책·재화 정책·확률 공시)로 가는 입구입니다.
+  Widget _buildLegalEntryCard() {
+    return InkWell(
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const LegalInfoScreen(initialIndex: 3),
+        ),
+      ),
+      borderRadius: BorderRadius.circular(18),
+      child: Ink(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+        decoration: BoxDecoration(
+          color: _surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: const Color(0xFF7DD3FC).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.policy_rounded,
+                color: Color(0xFF7DD3FC),
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 11),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '법적 고지 · 확률·환수율 공시',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  SizedBox(height: 3),
+                  Text(
+                    '게임 칩은 환전 불가 재화 · 게임 5종 배당표 공개',
+                    style: TextStyle(color: Colors.white54, fontSize: 10),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: Colors.white38),
           ],
         ),
       ),

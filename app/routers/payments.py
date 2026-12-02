@@ -1,8 +1,11 @@
-from fastapi import APIRouter, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel
 from typing import Optional
+from app.core.auth import get_current_account
 from app.database import supabase
 from app.core.security import decode_access_token
+from app.services import entitlements as entitlements_service
+from app.services.points import Account
 import httpx
 import os
 import base64
@@ -37,6 +40,22 @@ class PaymentConfirm(BaseModel):
 
 class SubscriptionCreate(BaseModel):
     plan: str  # monthly or yearly
+
+
+@router.get("/config")
+def get_payment_config():
+    """앱이 결제 화면 상단에 테스트/실결제 배지를 표시할 때 쓰는 공개 설정입니다."""
+    return {"status": "success", **entitlements_service.payment_config()}
+
+
+@router.get("/entitlements")
+def get_entitlements(account: Account = Depends(get_current_account)):
+    """통합 이용권한 — 프리미엄 구독·광고 제거·결제 모드를 한 번에 돌려줍니다.
+
+    스토어 심사와 앱 화면이 같은 기준을 보도록 Toss 구독 상태와 명예 상점의
+    광고 제거 부스트를 서버에서 하나로 합칩니다.
+    """
+    return entitlements_service.entitlements(account)
 
 @router.post("/confirm")
 async def confirm_payment(
@@ -104,8 +123,9 @@ async def confirm_payment(
             "expires_at": expires_at.isoformat()
         }).execute()
         # 유저 role을 premium으로 업데이트
-        supabase.table("users").update({"role": "premium"})\
-            .eq("id", user.get("sub")).execute()
+        supabase.table("users").update({"role": "premium"}).eq(
+            "id", user.get("sub")
+        ).execute()
 
     return {
         "message": "결제 완료!",

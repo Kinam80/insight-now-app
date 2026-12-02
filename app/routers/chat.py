@@ -22,9 +22,12 @@ from app.services import (
     arcade_engine,
     blackjack,
     chips,
+    entitlements as entitlements_service,
+    giftcard_provider,
     highlow,
     honor,
     leaderboard,
+    legal,
     points,
     rewards,
 )
@@ -1443,6 +1446,67 @@ def get_phase3_health(refresh: bool = False):
             "highlow": "game_chips_only",
             "chips_to_points": False,
             "chips_to_gift_cards": False,
+        },
+    }
+
+
+@router.get("/community/legal/notices")
+def get_legal_notices():
+    """이용약관·개인정보처리방침·금융투자 면책·아케이드 정책 고지(마크다운)."""
+    return legal.notices()
+
+
+@router.get("/community/legal/notices/{doc_id}")
+def get_legal_document(doc_id: str):
+    document = legal.document(doc_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="존재하지 않는 고지 문서입니다.")
+    return {
+        "status": "success",
+        "version": legal.LEGAL_VERSION,
+        "effective_date": legal.EFFECTIVE_DATE,
+        "document": document,
+    }
+
+
+@router.get("/community/legal/probability")
+def get_probability_disclosure():
+    """게임 5종의 배당·확률·환수율 공시(스토어 심사 제출용)."""
+    return legal.probability_disclosure()
+
+
+@router.get("/community/phase4/health")
+def get_phase4_health(refresh: bool = False):
+    """4단계(스토어 필수 고지·이용권한·기프티콘 자동 발송 어댑터) 상태입니다."""
+    if refresh:
+        rewards.storage_mode(force=True)
+        rewards.voucher_columns_ready(force=True)
+        giftcard_provider.reset_cache()
+    disclosure = legal.probability_disclosure()
+    return {
+        "status": "success",
+        "phase": 4,
+        "name": "정식 확장 · 스토어 필수 고지 · 원스톱 설치/테스트",
+        "legal": legal.summary(),
+        "probability": {
+            "version": disclosure["version"],
+            "games": len(disclosure["games"]),
+            "source": disclosure["source"],
+            "endpoint": legal.PROBABILITY_ENDPOINT,
+            "notice": disclosure["play_notice"],
+        },
+        "payments": entitlements_service.policy(),
+        "gift_cards": {
+            "storage": rewards.storage_mode(),
+            "voucher_fields": rewards.voucher_columns_ready(),
+            "fulfillment": giftcard_provider.provider_status(),
+        },
+        "endpoints": {
+            "entitlements": "/api/payments/entitlements",
+            "payment_config": "/api/payments/config",
+            "notices": legal.NOTICES_ENDPOINT,
+            "probability": legal.PROBABILITY_ENDPOINT,
+            "game_rules": legal.RULES_ENDPOINT,
         },
     }
 
