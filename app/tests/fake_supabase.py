@@ -42,6 +42,8 @@ def _matches(row: dict[str, Any], filters: list[tuple[str, str, Any]]) -> bool:
         current = row.get(column)
         if op == "eq" and current != value:
             return False
+        if op == "in" and current not in value:
+            return False
         if op == "gte":
             if current is None or str(current) < str(value):
                 return False
@@ -74,6 +76,10 @@ class FakeQuery:
 
     def eq(self, column: str, value: Any) -> "FakeQuery":
         self.filters.append(("eq", column, value))
+        return self
+
+    def in_(self, column: str, values: list[Any]) -> "FakeQuery":
+        self.filters.append(("in", column, list(values)))
         return self
 
     def gte(self, column: str, value: Any) -> "FakeQuery":
@@ -230,6 +236,7 @@ class FakeSupabase:
             "user_honor_items": [],
             "reward_redemptions": [],
             "weekly_leaderboard_awards": [],
+            "ai_news": [],
         }
         self.ledger_present = True
         self.ledger_status_column = True

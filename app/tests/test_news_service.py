@@ -1,0 +1,274 @@
+"""뉴스 수집이 카테고리별로 실제 기사를 저장하는지 검증합니다.
+
+2026-12-03 점검에서 Yahoo 검색 API가 "Korea stock market" 같은 자유 문장 질의에
+뉴스를 전혀 돌려주지 않아 kr_market·fx_rate·bond_rate 가 0건으로 저장되던 문제를
+재현·방지하기 위한 회귀 테스트입니다.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
+os.environ.setdefault("SUPABASE_ANON_KEY", "sb_publishable_test")
+os.environ.setdefault("SUPABASE_SECRET_KEY", "sb_secret_test")
+os.environ.setdefault("JWT_SECRET", "insight-now-test-secret")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+
+from app import news_service  # noqa: E402
+from app.tests.fake_env import DB, reset  # noqa: E402
+
+NOW = datetime.now(timezone.utc)
+PUBLISHED = "Wed, 02 Dec 2026 06:51:47 GMT"
+
+CATEGORY_TITLES = {
+    "us_market": "미국 증시, 기술주 강세에 상승 마감",
+    "bond_rate": "미국 국채 금리 10년물 5% 돌파",
+    "fx_rate": "원달러 환율 1,320원대 보합",
+    "kr_market": "코스피, 외국인 매수에 5거래일 연속 상승",
+}
+
+
+class _Response:
+    def __init__(self, content: bytes, status_code: int = 200) -> None:
+        self.content = content
+        self.text = content.decode("utf-8")
+        self.status_code = status_code
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise news_service.requests.HTTPError(f"status {self.status_code}")
+
+
+def _rss(items: list[tuple[str, str, str, str]]) -> bytes:
+    entries = "".join(
+        f"<item><title>{title}</title><link>{link}</link>"
+        f"<pubDate>{published}</pubDate>"
+        f'<source url="https://example.com">{publisher}</source></item>'
+        for title, link, publisher, published in items
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f"<rss version=\"2.0\"><channel><title>test</title>{entries}</channel></rss>"
+    ).encode("utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch):
+    reset()
+    DB.tables.setdefault("ai_news", []).clear()
+    monkeypatch.setattr(news_service, "supabase", DB)
+    monkeypatch.setattr(news_service, "_refresh_existing_korean_news", lambda limit=20: 0)
+    monkeypatch.setattr(
+        news_service,
+        "summarize_news",
+        lambda title, publisher, tickers: {
+            "headline": title,
+            "summary": f"{publisher}가 전한 금융 뉴스입니다.",
+            "importance": 3,
+        },
+    )
+    yield
+    assert news_service.supabase is DB
+
+
+def test_google_news_entry_is_parsed_with_publisher_and_clean_title(monkeypatch):
+    requested: dict[str, object] = {}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        requested["url"] = url
+        requested["params"] = params
+        return _Response(
+            _rss([("코스피 5,400선 회복 - 연합뉴스", "https://news.google.com/rss/articles/AAA", "연합뉴스", PUBLISHED)])
+        )
+
+    monkeypatch.setattr(news_service.requests, "get", fake_get)
+    entries = news_service._fetch_google_news("kr_market")
+
+    assert requested["url"] == news_service.GOOGLE_NEWS_RSS_URL
+    params = requested["params"]
+    assert params["ceid"] == "KR:ko"
+    assert params["q"].endswith(news_service.GOOGLE_NEWS_RECENCY)
+    assert len(entries) == 1
+    assert entries[0]["title"] == "코스피 5,400선 회복"
+    assert entries[0]["publisher"] == "연합뉴스"
+    assert entries[0]["published_at"] is not None
+
+
+def test_every_category_requests_its_own_korean_google_news_query(monkeypatch):
+    queries: list[str] = []
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        queries.append(str(params["q"]))
+        return _Response(_rss([]))
+
+    monkeypatch.setattr(news_service.requests, "get", fake_get)
+    monkeypatch.setattr(news_service, "_fetch_yahoo_news", lambda query: [])
+
+    for category in news_service.CATEGORY_SOURCES:
+        news_service._fetch_category_news(category)
+
+    assert len(queries) == len(news_service.CATEGORY_SOURCES)
+    assert any("코스피" in query for query in queries)
+    assert any("환율" in query for query in queries)
+    assert any("국채" in query for query in queries)
+    assert any("증시" in query for query in queries)
+
+
+def test_category_falls_back_to_yahoo_when_google_news_fails(monkeypatch):
+    def failing_get(url, **kwargs):
+        raise news_service.requests.RequestException("blocked")
+
+    monkeypatch.setattr(news_service.requests, "get", failing_get)
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_yahoo_news",
+        lambda query: [
+            {
+                "title": "KOSPI rebounds as chip stocks rally",
+                "link": "https://finance.yahoo.com/news/kospi",
+                "publisher": "Reuters",
+                "relatedTickers": ["^KS11"],
+                "providerPublishTime": int(NOW.timestamp()),
+            }
+        ],
+    )
+
+    entries, failures = news_service._fetch_category_news("kr_market")
+
+    assert failures == 1
+    assert [entry["title"] for entry in entries] == ["KOSPI rebounds as chip stocks rally"]
+    assert entries[0]["publisher"] == "Reuters"
+
+
+def test_fetch_and_save_news_stores_items_for_all_four_categories(monkeypatch):
+    def fake_google(category):
+        return [
+            {
+                "title": CATEGORY_TITLES[category],
+                "link": f"https://news.google.com/rss/articles/{category}",
+                "publisher": "연합뉴스",
+                "relatedTickers": [],
+                "published_at": NOW.replace(tzinfo=None),
+            }
+        ]
+
+    monkeypatch.setattr(news_service, "_fetch_google_news", fake_google)
+    monkeypatch.setattr(news_service, "_fetch_yahoo_category_news", lambda category: [])
+
+    result = news_service.fetch_and_save_news()
+
+    saved_categories = {row["category"] for row in DB.tables["ai_news"]}
+    assert result["saved_count"] == len(news_service.CATEGORY_SOURCES)
+    assert saved_categories == set(news_service.CATEGORY_SOURCES)
+
+
+def test_fetch_and_save_news_caps_items_per_category(monkeypatch):
+    many = [
+        {
+            "title": f"코스피 상승 마감 {index}",
+            "link": f"https://news.example.com/kr/{index}",
+            "publisher": "연합뉴스",
+            "relatedTickers": [],
+            "published_at": None,
+        }
+        for index in range(10)
+    ]
+
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (list(many) if category == "kr_market" else [], 0),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == news_service.MAX_ITEMS_PER_CATEGORY
+    assert len(DB.tables["ai_news"]) == news_service.MAX_ITEMS_PER_CATEGORY
+
+
+def test_duplicate_article_title_from_another_source_is_skipped(monkeypatch):
+    entries = [
+        {
+            "title": "코스피, 사상 최고치 경신",
+            "link": "https://news.google.com/rss/articles/one",
+            "publisher": "연합뉴스",
+            "relatedTickers": [],
+            "published_at": None,
+        },
+        {
+            "title": "코스피, 사상 최고치 경신",
+            "link": "https://finance.yahoo.com/news/two",
+            "publisher": "Reuters",
+            "relatedTickers": ["^KS11"],
+            "published_at": None,
+        },
+    ]
+
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (list(entries) if category == "kr_market" else [], 0),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == 1
+    assert len(DB.tables["ai_news"]) == 1
+
+
+def test_already_saved_source_url_is_not_stored_again(monkeypatch):
+    DB.tables["ai_news"].append({"id": 1, "source_url": "https://news.google.com/rss/articles/one"})
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (
+            [
+                {
+                    "title": CATEGORY_TITLES["kr_market"],
+                    "link": "https://news.google.com/rss/articles/one",
+                    "publisher": "연합뉴스",
+                    "relatedTickers": [],
+                    "published_at": None,
+                }
+            ]
+            if category == "kr_market"
+            else [],
+            0,
+        ),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == 0
+    assert len(DB.tables["ai_news"]) == 1
+
+
+def test_korean_titles_pass_the_market_relevance_filter():
+    assert news_service._is_market_relevant_news({"title": CATEGORY_TITLES["kr_market"]})
+    assert news_service._is_market_relevant_news({"title": CATEGORY_TITLES["fx_rate"]})
+    assert not news_service._is_market_relevant_news({"title": "오늘의 날씨와 미세먼지 안내"})
+
+
+def test_old_articles_are_dropped():
+    stale = {
+        "title": "코스피 급등 마감",
+        "link": "https://news.example.com/old",
+        "publisher": "연합뉴스",
+        "published_parsed": (NOW - timedelta(days=10)).timetuple(),
+    }
+
+    assert news_service._normalize_entry(stale, "Google News") is None
+
+
+def test_yahoo_fallback_queries_are_symbol_based():
+    """Yahoo 검색은 자유 문장 질의에 뉴스를 돌려주지 않으므로 기호 질의만 허용합니다."""
+    for config in news_service.CATEGORY_SOURCES.values():
+        assert config["yahoo_queries"]
+        assert all(" " not in query for query in config["yahoo_queries"])
