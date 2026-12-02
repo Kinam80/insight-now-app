@@ -370,6 +370,84 @@ def cashout_runner(
 
 
 # ---------------------------------------------------------------------------
+# 클래식 블랙잭 21 (규칙·덱·손패 계산)
+#
+# 52장 덱, 딜러는 17에서 멈춤(S17), 블랙잭 3:2, 첫 두 장에서만 더블 다운.
+# 세션 상태(덱·손패)는 `app/services/blackjack.py`가 서버 메모리에 보관하고,
+# 이 모듈은 확률·규칙 계산만 담당합니다(다른 게임과 같은 원칙).
+# ---------------------------------------------------------------------------
+
+BLACKJACK_SUITS: tuple[str, ...] = ("♠", "♥", "♦", "♣")
+BLACKJACK_RANKS: tuple[str, ...] = (
+    "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
+)
+BLACKJACK_MIN_WAGER = 1
+BLACKJACK_MAX_WAGER = 50
+BLACKJACK_DEALER_STANDS_ON = 17
+BLACKJACK_SESSION_SECONDS = 30 * 60
+BLACKJACK_MAX_OPEN_SESSIONS = 5
+
+
+def card_value(rank: str) -> int:
+    """에이스는 11로 계산하고, 손패 합계에서 필요하면 1로 낮춥니다."""
+    if rank == "A":
+        return 11
+    if rank in ("10", "J", "Q", "K"):
+        return 10
+    return int(rank)
+
+
+def make_card(rank: str, suit: str = "♠") -> dict[str, Any]:
+    return {"rank": rank, "suit": suit, "value": card_value(rank)}
+
+
+def build_deck(rng: random.Random | None = None) -> list[dict[str, Any]]:
+    """52장 덱을 만들어 섞습니다(마지막 원소부터 뽑습니다)."""
+    rng = rng or random.SystemRandom()
+    deck = [make_card(rank, suit) for suit in BLACKJACK_SUITS for rank in BLACKJACK_RANKS]
+    rng.shuffle(deck)
+    return deck
+
+
+def hand_total(cards: list[dict[str, Any]]) -> tuple[int, bool]:
+    """(합계, 소프트 여부). 숨김 카드(value 0)는 합계에서 제외합니다."""
+    total = 0
+    aces = 0
+    for card in cards:
+        if card.get("hidden"):
+            continue
+        value = int(card.get("value") or 0)
+        total += value
+        if card.get("rank") == "A":
+            aces += 1
+    soft = False
+    while total > 21 and aces:
+        total -= 10
+        aces -= 1
+        soft = True
+    if aces and total <= 21:
+        # 에이스를 11로 세고 있는 상태 = 소프트 핸드
+        soft = True
+    return total, soft
+
+
+def is_blackjack(cards: list[dict[str, Any]]) -> bool:
+    return len(cards) == 2 and hand_total(cards)[0] == 21
+
+
+def blackjack_return(bet: int, result: str) -> int:
+    """정산 시 돌려줄 칩 총액(베팅 원금 포함)."""
+    bet = max(0, int(bet))
+    if result == "blackjack":
+        return bet + (bet * 3) // 2
+    if result == "win":
+        return bet * 2
+    if result == "push":
+        return bet
+    return 0  # lose / bust
+
+
+# ---------------------------------------------------------------------------
 # 공개 규칙(관리자 화면·앱이 함께 사용)
 # ---------------------------------------------------------------------------
 
@@ -404,5 +482,18 @@ GAME_RULES: dict[str, dict[str, Any]] = {
         "multipliers": list(RUNNER_MULTIPLIERS),
         "notice": "상자마다 폭탄 30% · 도전/멈춤 선택 · 5개 통과 시 자동 정산 · 환수율 96~97%",
         "probabilities": {"폭탄": 30, "안전": 70},
+    },
+    "blackjack": {
+        "name": "클래식 블랙잭 21",
+        "max_wager": BLACKJACK_MAX_WAGER,
+        "min_wager": BLACKJACK_MIN_WAGER,
+        "daily_wager_cap": None,
+        "rtp": 0.994,
+        "dealer_stands_on": BLACKJACK_DEALER_STANDS_ON,
+        "blackjack_payout": "3:2",
+        "double_down": "첫 두 장에서만, 베팅 2배",
+        "session_seconds": BLACKJACK_SESSION_SECONDS,
+        "notice": "52장 덱 · 딜러 17에서 멈춤 · 블랙잭 3:2 · 더블 다운 · 칩 전용",
+        "probabilities": {"내추럴 블랙잭": 4.83},
     },
 }

@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../constants/api_constants.dart';
+import '../screens/blackjack_screen.dart';
 import '../services/session.dart';
 
 class CommunityTab extends StatefulWidget {
@@ -38,6 +39,9 @@ class _CommunityTabState extends State<CommunityTab>
   int _onlineCount = 0;
   List<_LiveMessage> _liveMessages = const [];
   _CommunityProfile _profile = const _CommunityProfile.empty();
+  int _chipBalance = 0;
+  String? _honorTitle;
+  String? _honorFrame;
 
   @override
   void initState() {
@@ -99,12 +103,24 @@ class _CommunityTabState extends State<CommunityTab>
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode == 200 && body is Map && body['profile'] is Map) {
         final serverNickname = (body['nickname'] ?? '').toString().trim();
+        final chips = body['chips'];
+        final honor = body['honor'];
         if (mounted) {
           setState(() {
             if (serverNickname.length >= 2) _nickname = serverNickname;
             _profile = _CommunityProfile.fromJson(
               Map<String, dynamic>.from(body['profile'] as Map),
             );
+            if (chips is Map) {
+              _chipBalance =
+                  (chips['balance'] as num?)?.toInt() ?? _chipBalance;
+            }
+            if (honor is Map) {
+              final title = honor['title'];
+              final frame = honor['frame'];
+              _honorTitle = title is Map ? title['name']?.toString() : null;
+              _honorFrame = frame is Map ? frame['name']?.toString() : null;
+            }
           });
         }
         if (serverNickname.length >= 2) {
@@ -400,6 +416,13 @@ class _CommunityTabState extends State<CommunityTab>
       await _saveNickname(posted['nickname']?.toString() ?? _nickname);
       await _reload(silent: true);
       _showReward(posted['reward']);
+      final bonus = (posted['chip_bonus'] as num?)?.toInt() ?? 0;
+      if (bonus > 0) {
+        _showMessage('수익 자랑 보너스 칩 $bonus개를 받았습니다.');
+      }
+      if (posted['chip_bonus'] != null) {
+        await _loadIdentity();
+      }
     }
   }
 
@@ -629,13 +652,26 @@ class _CommunityTabState extends State<CommunityTab>
                   Text(_profile.badge, style: const TextStyle(fontSize: 18)),
                   const SizedBox(width: 7),
                   Expanded(
-                    child: Text(
-                      '$_nickname · ${_profile.title} · ${_profile.points}P',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$_nickname${_honorTitle == null ? '' : ' · $_honorTitle'} · ${_profile.title}',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '리워드 ${_profile.points}P · 게임 칩 $_chipBalance개${_honorFrame == null ? '' : ' · $_honorFrame'}',
+                          style: const TextStyle(
+                            color: Colors.white38,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const Icon(
@@ -786,9 +822,12 @@ class _CommunityTabState extends State<CommunityTab>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _PointArcadeSheet(initialNickname: _nickname),
+      builder: (_) => _PointArcadeSheet(
+        initialNickname: _nickname,
+        initialChips: _chipBalance,
+      ),
     );
-    await _loadProfile();
+    await Future.wait([_loadProfile(), _loadIdentity()]);
   }
 
   Widget _buildArcadeCard() {
@@ -829,7 +868,7 @@ class _CommunityTabState extends State<CommunityTab>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '머니 슬롯 · 포인트 놀이터',
+                    '머니 칩 · 아케이드 & 블랙잭',
                     style: TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w900,
@@ -838,12 +877,12 @@ class _CommunityTabState extends State<CommunityTab>
                   ),
                   SizedBox(height: 4),
                   Text(
-                    '9칸 슬롯 · 드랍볼 · 동물 러닝 3종 게임',
+                    '슬롯 · 드랍볼 · 동물 러닝 · 블랙잭 4종',
                     style: TextStyle(color: Colors.white70, fontSize: 11),
                   ),
                   SizedBox(height: 3),
                   Text(
-                    '현금화·환전 불가 · 한 번 최대 20P',
+                    '게임 칩 전용 · 매일 무료 칩 200개',
                     style: TextStyle(color: Colors.white38, fontSize: 10),
                   ),
                 ],
@@ -852,7 +891,7 @@ class _CommunityTabState extends State<CommunityTab>
             Column(
               children: [
                 Text(
-                  '${_profile.points}P',
+                  '$_chipBalance 칩',
                   style: const TextStyle(
                     color: Color(0xFFF6C85F),
                     fontWeight: FontWeight.w900,
@@ -872,9 +911,11 @@ class _CommunityTabState extends State<CommunityTab>
     return Row(
       children: [
         _quickAction(Icons.verified_rounded, '인증 올리기', 'proof', _gold),
-        const SizedBox(width: 10),
-        _quickAction(Icons.explore_rounded, '오늘의 예측', 'prediction', _mint),
-        const SizedBox(width: 10),
+        const SizedBox(width: 8),
+        _quickAction(Icons.trending_up_rounded, '수익 자랑', 'stock_brag', _mint),
+        const SizedBox(width: 8),
+        _quickAction(Icons.explore_rounded, '오늘의 예측', 'prediction', const Color(0xFF7DD3FC)),
+        const SizedBox(width: 8),
         _quickAction(
           Icons.forum_rounded,
           '개미 라운지',
@@ -891,7 +932,7 @@ class _CommunityTabState extends State<CommunityTab>
         onTap: () => _openComposer(initialKind: kind),
         borderRadius: BorderRadius.circular(16),
         child: Ink(
-          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 7),
+          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
           decoration: BoxDecoration(
             color: _surface,
             borderRadius: BorderRadius.circular(16),
@@ -904,9 +945,10 @@ class _CommunityTabState extends State<CommunityTab>
               Text(
                 label,
                 textAlign: TextAlign.center,
+                maxLines: 2,
                 style: const TextStyle(
                   color: Colors.white70,
-                  fontSize: 11,
+                  fontSize: 10,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -920,6 +962,7 @@ class _CommunityTabState extends State<CommunityTab>
   Widget _buildFilter() {
     final options = const [
       ('all', '전체'),
+      ('stock_brag', '수익 자랑'),
       ('proof', '인증'),
       ('prediction', '예측'),
       ('lounge', '라운지'),
@@ -1018,6 +1061,36 @@ class _CommunityTabState extends State<CommunityTab>
               fontSize: 14,
             ),
           ),
+          if (post.verificationNote != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: _mint.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _mint.withValues(alpha: 0.22)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.verified_user_outlined,
+                    color: _mint,
+                    size: 14,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      post.verificationNote!,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 13),
           Row(
             children: [
@@ -1149,6 +1222,12 @@ class _CommunityTabState extends State<CommunityTab>
 
   _KindConfig _kindConfig(String kind) {
     switch (kind) {
+      case 'stock_brag':
+        return const _KindConfig(
+          '수익 자랑',
+          Icons.trending_up_rounded,
+          Color(0xFF4FD1C5),
+        );
       case 'proof':
         return const _KindConfig('수익 인증', Icons.verified_rounded, _gold);
       case 'prediction':
@@ -1204,6 +1283,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
   final _body = TextEditingController();
   final _ticker = TextEditingController();
   final _performance = TextEditingController();
+  final _verification = TextEditingController();
   late String _kind;
   bool _submitting = false;
 
@@ -1220,6 +1300,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
     _body.dispose();
     _ticker.dispose();
     _performance.dispose();
+    _verification.dispose();
     super.dispose();
   }
 
@@ -1243,7 +1324,16 @@ class _ComposerSheetState extends State<_ComposerSheet> {
               'ticker': _ticker.text.trim().isEmpty
                   ? null
                   : _ticker.text.trim(),
+              'ticker_or_label': _kind == 'stock_brag'
+                  ? (_ticker.text.trim().isEmpty ? null : _ticker.text.trim())
+                  : null,
               'performance': _kind == 'proof' ? performance : null,
+              'return_pct': _kind == 'stock_brag' ? performance : null,
+              'verification_note': _kind == 'stock_brag'
+                  ? (_verification.text.trim().isEmpty
+                        ? null
+                        : _verification.text.trim())
+                  : null,
             }),
           )
           .timeout(const Duration(seconds: 20));
@@ -1255,6 +1345,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
         Navigator.pop(context, {
           'nickname': _nickname.text.trim(),
           'reward': decoded is Map ? decoded['reward'] : null,
+          'chip_bonus': decoded is Map ? decoded['chip_bonus'] : null,
         });
       }
     } catch (_) {
@@ -1303,6 +1394,10 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                   style: const TextStyle(color: Colors.white),
                   decoration: _inputDecoration('글 종류'),
                   items: const [
+                    DropdownMenuItem(
+                      value: 'stock_brag',
+                      child: Text('수익 자랑 (종목·수익률)'),
+                    ),
                     DropdownMenuItem(value: 'proof', child: Text('수익 인증')),
                     DropdownMenuItem(
                       value: 'prediction',
@@ -1326,12 +1421,14 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                     Expanded(
                       child: TextField(
                         controller: _ticker,
-                        maxLength: 16,
+                        maxLength: 24,
                         style: const TextStyle(color: Colors.white),
-                        decoration: _inputDecoration('종목 코드 · 선택'),
+                        decoration: _inputDecoration(
+                          _kind == 'stock_brag' ? '종목/라벨 · 선택' : '종목 코드 · 선택',
+                        ),
                       ),
                     ),
-                    if (_kind == 'proof') ...[
+                    if (_kind == 'proof' || _kind == 'stock_brag') ...[
                       const SizedBox(width: 10),
                       SizedBox(
                         width: 112,
@@ -1348,6 +1445,15 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                     ],
                   ],
                 ),
+                if (_kind == 'stock_brag') ...[
+                  const SizedBox(height: 4),
+                  TextField(
+                    controller: _verification,
+                    maxLength: 200,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: _inputDecoration('인증 메모 · 선택 (예: 체결 화면 캡처 보관)'),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 TextField(
                   controller: _body,
@@ -1643,9 +1749,13 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
 }
 
 class _PointArcadeSheet extends StatefulWidget {
-  const _PointArcadeSheet({required this.initialNickname});
+  const _PointArcadeSheet({
+    required this.initialNickname,
+    required this.initialChips,
+  });
 
   final String initialNickname;
+  final int initialChips;
 
   @override
   State<_PointArcadeSheet> createState() => _PointArcadeSheetState();
@@ -1660,6 +1770,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
 
   late final String _nickname;
   _CommunityProfile _profile = const _CommunityProfile.empty();
+  int _chipBalance = 0;
+  bool _claimingChips = false;
   String _game = 'hub';
   int _wager = 5;
   bool _autoMode = false;
@@ -1693,6 +1805,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   void initState() {
     super.initState();
     _nickname = widget.initialNickname;
+    _chipBalance = widget.initialChips;
     _motionController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
@@ -1728,10 +1841,15 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         throw Exception(_errorText(body, '포인트를 불러오지 못했습니다.'));
       }
       if (body is Map && body['profile'] is Map && mounted) {
+        final chips = body['chips'];
         setState(() {
           _profile = _CommunityProfile.fromJson(
             Map<String, dynamic>.from(body['profile'] as Map),
           );
+          if (chips is Map) {
+            _chipBalance =
+                (chips['balance'] as num?)?.toInt() ?? _chipBalance;
+          }
           _loading = false;
         });
       }
@@ -1782,6 +1900,11 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     final game = body is Map && body['game'] is Map
         ? Map<String, dynamic>.from(body['game'] as Map)
         : <String, dynamic>{};
+    if (game['chips'] is Map && mounted) {
+      final chips = Map<String, dynamic>.from(game['chips'] as Map);
+      final balance = (chips['balance'] as num?)?.toInt();
+      if (balance != null) _chipBalance = balance;
+    }
     if (game['profile'] is Map && mounted) {
       _profile = _CommunityProfile.fromJson(
         Map<String, dynamic>.from(game['profile'] as Map),
@@ -1792,7 +1915,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   }
 
   Future<void> _runOnce() async {
-    if (_spinning || _profile.points < _wager) return;
+    if (_spinning || _chipBalance < _wager) return;
     setState(() {
       _spinning = true;
       _message = null;
@@ -1878,8 +2001,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
 
   Future<void> _startRunnerRun() async {
     if (_spinning || _loading) return;
-    if (_profile.points < _wager) {
-      setState(() => _message = '포인트가 부족합니다. 현재 잔액은 ${_profile.points}P입니다.');
+    if (_chipBalance < _wager) {
+      setState(() => _message = '게임 칩이 부족합니다. 현재 $_chipBalance칩입니다.');
       return;
     }
     _runnerController.stop();
@@ -2018,7 +2141,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     });
     var rounds = 0;
     try {
-      while (mounted && _autoPlaying && _profile.points >= _wager && rounds < 50) {
+      while (mounted && _autoPlaying && _chipBalance >= _wager && rounds < 50) {
         rounds += 1;
         await _startRunnerRun();
         if (!mounted) return;
@@ -2043,7 +2166,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       if (mounted) {
         setState(() {
           _autoPlaying = false;
-          _message = _profile.points < _wager
+          _message = _chipBalance < _wager
               ? '포인트가 부족해 자동 플레이를 멈췄습니다.'
               : rounds >= 50
               ? '자동 플레이 50회가 끝났습니다.'
@@ -2061,7 +2184,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   }
 
   Future<void> _startAuto() async {
-    if (_autoPlaying || _profile.points < _wager) return;
+    if (_autoPlaying || _chipBalance < _wager) return;
     if (_game == 'runner') {
       await _runnerAutoPlay();
       return;
@@ -2075,7 +2198,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     try {
       while (mounted &&
           _autoPlaying &&
-          _profile.points >= _wager &&
+          _chipBalance >= _wager &&
           rounds < 100) {
         await _runOnce();
         rounds += 1;
@@ -2087,7 +2210,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       if (mounted) {
         setState(() {
           _autoPlaying = false;
-          _message = _profile.points < _wager
+          _message = _chipBalance < _wager
               ? '포인트가 부족해 자동 플레이를 멈췄습니다.'
               : rounds >= 100
               ? '자동 플레이 100회가 끝났습니다. 계속하려면 다시 시작하세요.'
@@ -2101,22 +2224,28 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     if (mounted) setState(() => _autoPlaying = false);
   }
 
-  void _selectGame(String game) => setState(() {
-    _game = game;
-    _message = null;
-    _lastNet = null;
-    _winningLine = const [];
-    _slotPayout = 0;
-    _runnerSession = null;
-    _runnerOpened = 0;
-    _runnerPayout = 0;
-    _runnerBust = false;
-    _runnerNextMultiplier = null;
-    _runnerBoxes = List<bool>.filled(5, false);
-  });
+  void _selectGame(String game) {
+    if (game == 'blackjack') {
+      _openBlackjack();
+      return;
+    }
+    setState(() {
+      _game = game;
+      _message = null;
+      _lastNet = null;
+      _winningLine = const [];
+      _slotPayout = 0;
+      _runnerSession = null;
+      _runnerOpened = 0;
+      _runnerPayout = 0;
+      _runnerBust = false;
+      _runnerNextMultiplier = null;
+      _runnerBoxes = List<bool>.filled(5, false);
+    });
+  }
 
   Future<void> _playWithWager(int amount) async {
-    if (_spinning || _autoPlaying || _loading || _profile.points < amount) {
+    if (_spinning || _autoPlaying || _loading || _chipBalance < amount) {
       return;
     }
     setState(() => _wager = amount);
@@ -2137,7 +2266,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
 
   Future<void> _startSelectedGame() async {
     if (_spinning || _autoPlaying || _loading) return;
-    if (_profile.points < _wager) {
+    if (_chipBalance < _wager) {
       setState(() => _message = '선택한 배팅 포인트가 현재 잔액보다 큽니다.');
       return;
     }
@@ -2218,17 +2347,26 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         ),
         const SizedBox(width: 7),
         const Text(
-          '내 잔액',
+          '게임 칩',
           style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700),
         ),
         const Spacer(),
-        Text(
-          _loading ? '확인 중…' : '${_profile.points}P',
-          style: const TextStyle(
-            color: _gold,
-            fontSize: 17,
-            fontWeight: FontWeight.w900,
-          ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              _loading ? '확인 중…' : '$_chipBalance칩',
+              style: const TextStyle(
+                color: _gold,
+                fontSize: 17,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            Text(
+              '리워드 ${_profile.points}P · 환전 불가',
+              style: const TextStyle(color: Colors.white38, fontSize: 9),
+            ),
+          ],
         ),
       ],
     ),
@@ -2239,14 +2377,16 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _header('머니 포인트 놀이터', Icons.casino_rounded),
+          _header('머니 칩 놀이터', Icons.casino_rounded),
           const Text(
-            '3가지 게임 · 수동/자동 플레이',
+            '4가지 게임 · 수동/자동 플레이 · 게임 칩 전용',
             style: TextStyle(color: Colors.white54, fontSize: 12),
           ),
           const SizedBox(height: 14),
           _balance(),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+          _chipActions(),
+          const SizedBox(height: 10),
           _gameCard(
             'slot777',
             '9칸 일확천금 777',
@@ -2271,15 +2411,119 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             const Color(0xFF4FD1C5),
             '상자마다 폭탄 30% · 최대 5.8배',
           ),
+          _gameCard(
+            'blackjack',
+            '클래식 블랙잭 21',
+            '52장 덱 · 히트/스탠드/더블 다운',
+            Icons.style_rounded,
+            const Color(0xFFF6C85F),
+            '블랙잭 3:2 · 딜러 17에서 멈춤',
+          ),
           const SizedBox(height: 8),
           const Text(
-            '현금화·환전·양도 불가 포인트 전용입니다. 하루 제한 없이 잔액 범위에서 이용하며, 한 번에 최대 20P입니다. 결과는 서버가 생성하고 확률표는 공개됩니다.',
+            '게임은 리워드 포인트와 분리된 게임 칩으로만 이용합니다. 칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다. 결과는 서버가 생성하고 확률표는 공개됩니다.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.4),
           ),
         ],
       ),
     );
+  }
+
+  Widget _chipActions() {
+    return Row(
+      children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: _claimingChips ? null : _claimDailyChips,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: _mint,
+              side: BorderSide(color: _mint.withValues(alpha: 0.45)),
+              padding: const EdgeInsets.symmetric(vertical: 11),
+            ),
+            icon: const Icon(Icons.card_giftcard_rounded, size: 17),
+            label: const Text(
+              '무료 칩 200',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: _openHonorShop,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: _gold,
+              side: BorderSide(color: _gold.withValues(alpha: 0.45)),
+              padding: const EdgeInsets.symmetric(vertical: 11),
+            ),
+            icon: const Icon(Icons.workspace_premium_rounded, size: 17),
+            label: const Text(
+              '명예 상점',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _claimDailyChips() async {
+    if (_claimingChips) return;
+    setState(() => _claimingChips = true);
+    try {
+      final response = await http
+          .post(
+            Uri.parse(
+              '${ApiConstants.baseUrl}/api/chat/community/chips/daily',
+            ),
+            headers: Session.headers(json: true),
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 20));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode >= 300) {
+        throw Exception(_errorText(body, '무료 칩을 받지 못했습니다.'));
+      }
+      final claim = body is Map ? body['claim'] : null;
+      final balance = claim is Map
+          ? (claim['balance'] as num?)?.toInt()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _chipBalance = balance ?? _chipBalance + 200;
+        _message = '무료 칩 200개를 받았습니다.';
+      });
+      HapticFeedback.mediumImpact();
+    } catch (error) {
+      if (mounted) setState(() => _message = _cleanError(error));
+    } finally {
+      if (mounted) setState(() => _claimingChips = false);
+    }
+  }
+
+  Future<void> _openHonorShop() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _HonorShopSheet(initialChips: _chipBalance),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openBlackjack() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => BlackjackScreen(
+          initialChips: _chipBalance,
+          onBalanceChanged: (value) {
+            if (mounted) setState(() => _chipBalance = value);
+          },
+        ),
+      ),
+    );
+    if (mounted) await _loadProfile();
   }
 
   Widget _gameCard(
@@ -2476,7 +2720,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                           _spinning ||
                               _autoPlaying ||
                               _loading ||
-                              _profile.points < amount
+                              _chipBalance < amount
                           ? null
                           : () => setState(() => _wager = amount),
                       style: FilledButton.styleFrom(
@@ -2532,7 +2776,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   _spinning ||
                       _autoPlaying ||
                       _loading ||
-                      _profile.points < amount
+                      _chipBalance < amount
                   ? null
                   : () => _playWithWager(amount),
               style: FilledButton.styleFrom(
@@ -2614,7 +2858,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                         _spinning ||
                             _autoPlaying ||
                             _loading ||
-                            _profile.points < amount
+                            _chipBalance < amount
                         ? null
                         : () => setState(() => _wager = amount),
                     style: FilledButton.styleFrom(
@@ -3175,6 +3419,394 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   }
 }
 
+class _HonorShopSheet extends StatefulWidget {
+  const _HonorShopSheet({required this.initialChips});
+
+  final int initialChips;
+
+  @override
+  State<_HonorShopSheet> createState() => _HonorShopSheetState();
+}
+
+class _HonorShopSheetState extends State<_HonorShopSheet> {
+  static const _surface = Color(0xFF10233B);
+  static const _gold = Color(0xFFF6C85F);
+  static const _mint = Color(0xFF4FD1C5);
+  static const _purple = Color(0xFFC084FC);
+
+  late int _chips;
+  List<_HonorItem> _items = const [];
+  bool _loading = true;
+  String? _busyItem;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _chips = widget.initialChips;
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/honor/items'),
+            headers: Session.headers(),
+          )
+          .timeout(const Duration(seconds: 18));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode >= 300) {
+        throw Exception(_errorText(body, '상점을 불러오지 못했습니다.'));
+      }
+      if (!mounted) return;
+      setState(() {
+        _chips = (body is Map ? (body['chips'] as num?)?.toInt() : null) ?? _chips;
+        final rawItems = body is Map ? body['items'] : null;
+        _items = rawItems is List
+            ? rawItems
+                  .whereType<Map>()
+                  .map(
+                    (item) => _HonorItem.fromJson(
+                      Map<String, dynamic>.from(item),
+                    ),
+                  )
+                  .toList()
+            : const [];
+        _loading = false;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _message = _cleanError(error);
+        });
+      }
+    }
+  }
+
+  Future<void> _unlock(_HonorItem item) async {
+    if (_busyItem != null) return;
+    setState(() {
+      _busyItem = item.id;
+      _message = null;
+    });
+    try {
+      final response = await http
+          .post(
+            Uri.parse(
+              '${ApiConstants.baseUrl}/api/chat/community/honor/items/unlock',
+            ),
+            headers: Session.headers(json: true),
+            body: jsonEncode({
+              'item_id': item.id,
+              'request_id': DateTime.now().microsecondsSinceEpoch.toString(),
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode >= 300) {
+        throw Exception(_errorText(body, '구매하지 못했습니다.'));
+      }
+      HapticFeedback.mediumImpact();
+      await _load();
+      if (mounted) setState(() => _message = '${item.name} 구매 완료!');
+    } catch (error) {
+      if (mounted) setState(() => _message = _cleanError(error));
+    } finally {
+      if (mounted) setState(() => _busyItem = null);
+    }
+  }
+
+  Future<void> _toggleEquip(_HonorItem item) async {
+    if (_busyItem != null) return;
+    setState(() {
+      _busyItem = item.id;
+      _message = null;
+    });
+    try {
+      final response = await http
+          .post(
+            Uri.parse(
+              '${ApiConstants.baseUrl}/api/chat/community/honor/items/equip',
+            ),
+            headers: Session.headers(json: true),
+            body: jsonEncode({
+              'item_id': item.id,
+              'equipped': !item.equipped,
+            }),
+          )
+          .timeout(const Duration(seconds: 18));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode >= 300) {
+        throw Exception(_errorText(body, '장착하지 못했습니다.'));
+      }
+      HapticFeedback.selectionClick();
+      await _load();
+    } catch (error) {
+      if (mounted) setState(() => _message = _cleanError(error));
+    } finally {
+      if (mounted) setState(() => _busyItem = null);
+    }
+  }
+
+  String _cleanError(Object error) =>
+      error.toString().replaceFirst('Exception: ', '');
+
+  String _errorText(dynamic body, String fallback) {
+    final detail = body is Map ? body['detail'] : null;
+    if (detail is List) {
+      return detail
+          .map(
+            (item) =>
+                item is Map ? item['msg'] ?? item.toString() : item.toString(),
+          )
+          .join(' ');
+    }
+    if (detail is Map) return detail['msg']?.toString() ?? fallback;
+    return detail?.toString() ?? fallback;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FractionallySizedBox(
+      heightFactor: 0.86,
+      child: Material(
+        color: _surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.workspace_premium_rounded, color: _gold),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '명예 상점',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '$_chips 칩',
+                        style: const TextStyle(
+                          color: _gold,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white54,
+                      ),
+                    ),
+                  ],
+                ),
+                const Text(
+                  '게임 칩으로 칭호·프로필 테두리·광고 제거권을 삽니다. 산 아이템은 리워드 포인트나 현금 가치가 없습니다.',
+                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                ),
+                if (_message != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      _message!,
+                      style: const TextStyle(color: _mint, fontSize: 12),
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: _loading
+                      ? const Center(
+                          child: CircularProgressIndicator(color: _gold),
+                        )
+                      : ListView.separated(
+                          itemCount: _items.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, index) {
+                            return _tile(_items[index]);
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tile(_HonorItem item) {
+    final busy = _busyItem == item.id;
+    final equippable = item.type == 'title' || item.type == 'frame';
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: item.equipped
+              ? _gold.withValues(alpha: 0.55)
+              : Colors.white.withValues(alpha: 0.08),
+        ),
+      ),
+      child: Row(
+        children: [
+          Text(item.emoji, style: const TextStyle(fontSize: 26)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.name,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  item.description,
+                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  item.durationDays == null
+                      ? '${item.priceChips}칩 · 영구'
+                      : '${item.priceChips}칩 · ${item.durationDays}일',
+                  style: TextStyle(
+                    color: item.affordable ? _gold : Colors.white38,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (item.owned && equippable)
+            OutlinedButton(
+              onPressed: busy ? null : () => _toggleEquip(item),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: item.equipped ? _gold : Colors.white70,
+                side: BorderSide(
+                  color: item.equipped
+                      ? _gold
+                      : Colors.white.withValues(alpha: 0.25),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+              ),
+              child: Text(
+                busy
+                    ? '...'
+                    : item.equipped
+                    ? '해제'
+                    : '장착',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            )
+          else if (item.owned)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: _mint.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: const Text(
+                '사용 중',
+                style: TextStyle(
+                  color: _mint,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            )
+          else
+            FilledButton(
+              onPressed: busy || !item.affordable ? null : () => _unlock(item),
+              style: FilledButton.styleFrom(
+                backgroundColor: _purple,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: Text(
+                busy ? '...' : '구매',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HonorItem {
+  const _HonorItem({
+    required this.id,
+    required this.name,
+    required this.emoji,
+    required this.type,
+    required this.priceChips,
+    required this.durationDays,
+    required this.description,
+    required this.owned,
+    required this.equipped,
+    required this.affordable,
+  });
+
+  final String id;
+  final String name;
+  final String emoji;
+  final String type;
+  final int priceChips;
+  final int? durationDays;
+  final String description;
+  final bool owned;
+  final bool equipped;
+  final bool affordable;
+
+  factory _HonorItem.fromJson(Map<String, dynamic> json) {
+    return _HonorItem(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      emoji: json['emoji']?.toString() ?? '🎖️',
+      type: json['type']?.toString() ?? 'title',
+      priceChips: (json['price_chips'] as num?)?.toInt() ?? 0,
+      durationDays: (json['duration_days'] as num?)?.toInt(),
+      description: json['description']?.toString() ?? '',
+      owned: json['owned'] == true,
+      equipped: json['equipped'] == true,
+      affordable: json['affordable'] == true,
+    );
+  }
+}
+
 class _CommunityProfile {
   const _CommunityProfile({
     required this.points,
@@ -3256,6 +3888,9 @@ class _CommunityPost {
     required this.reactions,
     required this.commentCount,
     required this.comments,
+    this.category,
+    this.returnPct,
+    this.verificationNote,
   });
 
   final String id;
@@ -3268,6 +3903,9 @@ class _CommunityPost {
   final Map<String, int> reactions;
   final int commentCount;
   final List<_CommunityComment> comments;
+  final String? category;
+  final double? returnPct;
+  final String? verificationNote;
 
   factory _CommunityPost.fromJson(Map<String, dynamic> json) {
     final rawReactions = json['reactions'];
@@ -3300,6 +3938,9 @@ class _CommunityPost {
       reactions: reactions,
       commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
       comments: comments,
+      category: json['category']?.toString(),
+      returnPct: (json['return_pct'] as num?)?.toDouble(),
+      verificationNote: json['verification_note']?.toString(),
     );
   }
 

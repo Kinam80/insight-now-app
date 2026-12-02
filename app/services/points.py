@@ -72,6 +72,9 @@ ACCOUNT_STATUSES = frozenset({ACCOUNT_ACTIVE, ACCOUNT_FLAGGED, ACCOUNT_BLOCKED})
 # - 게임/게시글은 베팅·일일 상한으로 관리하므로 기본 쿨타임을 두지 않습니다.
 EVENT_COOLDOWNS: dict[str, int] = {
     "live_message": 12,
+    # 보상형 광고: 광고 1편 시청 후 최소 30초를 두어 연타 적립을 막습니다.
+    # (광고 SDK 콜백은 네트워크 지연으로 여러 번 올 수 있습니다.)
+    "rewarded_ad": 30,
 }
 
 # 이벤트별 일일 적립 상한(KST, posted 행만 합산).
@@ -80,6 +83,8 @@ DAILY_EARN_CAPS: dict[str, int] = {
     "community_post": DAILY_POINT_CAP,
     "community_comment": DAILY_POINT_CAP,
     "live_message": 40,
+    # 보상형 광고: 5P × 하루 5회 = 25P 상한
+    "rewarded_ad": 25,
 }
 
 # 한 건 적립 상한. 넘으면 지급 보류(flagged).

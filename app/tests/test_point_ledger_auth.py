@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.core.security import create_access_token  # noqa: E402
 from app.routers import chat  # noqa: E402
-from app.services import points  # noqa: E402
+from app.services import chips, points  # noqa: E402
 from app.tests.fake_env import DB, reset  # noqa: E402
 
 app = FastAPI()
@@ -78,6 +78,22 @@ def balance_of(account: dict) -> int:
     return points.profile(account["account"])["points"]
 
 
+def seed_chips(account: dict, amount: int) -> None:
+    acc = account["account"]
+    chips.ensure_starter(acc)
+    chips.append(
+        acc,
+        amount,
+        "seed",
+        reason="테스트 칩 지급",
+        dedupe_key=f"chip-seed:{account['id']}:{amount}",
+    )
+
+
+def chips_of(account: dict) -> int:
+    return chips.balance(account["account"])
+
+
 @pytest.fixture(autouse=True)
 def _reset() -> None:
     reset()
@@ -92,11 +108,14 @@ def test_game_endpoint_requires_login() -> None:
     assert profile.status_code == 401
 
 
-def test_forged_nickname_does_not_move_points() -> None:
+def test_forged_nickname_does_not_move_chips() -> None:
     victim = make_account("피해자개미")
     attacker = make_account("공격자개미")
     seed_ledger(victim, 500)
     seed_ledger(attacker, 100)
+    seed_chips(attacker, 100)
+    attacker_chips_before = chips_of(attacker)
+    victim_chips_before = chips_of(victim)
 
     response = client.post(
         "/api/chat/community/game/slot777",
@@ -107,11 +126,17 @@ def test_forged_nickname_does_not_move_points() -> None:
     game = response.json()["game"]
     assert game["profile"]["nickname"] == attacker["nickname"]
 
-    # 요청 본문의 닉네임은 무시되고, 토큰 주인(공격자)의 잔액만 움직입니다.
+    # 요청 본문의 닉네임은 무시되고, 토큰 주인(공격자)의 칩만 움직입니다.
+    assert chips_of(victim) == victim_chips_before
+    assert chips_of(attacker) == attacker_chips_before + game["net"]
+    # 리워드 포인트는 게임으로 움직이지 않습니다.
     assert balance_of(victim) == 500
-    assert balance_of(attacker) == 100 + game["net"]
-    assert any(row["action"] == "slot_spin" for row in DB.ledger_rows(f"user:{attacker['id']}"))
-    assert not any(row["action"] == "slot_spin" for row in DB.ledger_rows(f"user:{victim['id']}"))
+    assert balance_of(attacker) == 100
+    assert any(row["action"] == "slot_spin" for row in DB.chip_rows(f"user:{attacker['id']}"))
+    assert not any(row["action"] == "slot_spin" for row in DB.chip_rows(f"user:{victim['id']}"))
+    assert not any(
+        row["action"] == "slot_spin" for row in DB.ledger_rows(f"user:{attacker['id']}")
+    )
 
 
 def test_points_survive_beyond_recent_240_messages() -> None:
@@ -165,14 +190,19 @@ def test_falls_back_to_legacy_storage_when_table_missing() -> None:
     )
     assert response.status_code == 200, response.text
     game = response.json()["game"]
-    assert game["profile"]["points"] == 100 + game["net"]
+    # 게임은 칩으로 정산되고(시작 칩 500 + 결과), 리워드 포인트는 그대로입니다.
+    assert game["chips"]["balance"] == 500 + game["net"]
+    assert game["profile"]["points"] == 100
     assert len(DB.tables["point_ledger"]) == 0
     rewards = [
         row
         for row in DB.tables["chat_messages"]
         if '"type": "reward"' in row["content"] and '"action": "slot_spin"' in row["content"]
     ]
-    assert rewards
+    assert not rewards, "게임 결과는 리워드 포인트 저장소에 남지 않습니다."
+    assert any(
+        row["action"] == "slot_spin" for row in DB.tables["chip_ledger"]
+    )
 
 
 def test_ledger_mode_reports_health() -> None:
@@ -220,7 +250,8 @@ def test_runner_open_cannot_be_rerolled() -> None:
 
 def test_runner_bust_is_settled_once_in_ledger() -> None:
     account = make_account("폭탄개미")
-    seed_ledger(account, 100)
+    seed_chips(account, 100)
+    before = chips_of(account)
 
     original_open = chat.arcade_engine.open_runner_box
 
@@ -243,8 +274,8 @@ def test_runner_bust_is_settled_once_in_ledger() -> None:
             headers=account["headers"],
         ).json()["game"]
         assert step["result"] == "bust"
-        assert balance_of(account) == 90
-        settled = [row for row in DB.ledger_rows(f"user:{account['id']}") if row.get("stage") == "bust"]
+        assert chips_of(account) == before - 10
+        settled = [row for row in DB.chip_rows(f"user:{account['id']}") if row.get("stage") == "bust"]
         assert len(settled) == 1
         again = client.post(
             "/api/chat/community/game/runner/open",
@@ -252,7 +283,7 @@ def test_runner_bust_is_settled_once_in_ledger() -> None:
             headers=account["headers"],
         )
         assert again.status_code == 422
-        assert balance_of(account) == 90
+        assert chips_of(account) == before - 10
     finally:
         chat.arcade_engine.open_runner_box = original_open
 

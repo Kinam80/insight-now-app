@@ -1,0 +1,6 @@
+# 개발·검증용 의존성 (Render 런타임에는 필요 없음)
+#   python3 -m pip install -r requirements-dev.txt
+#   python3 -m pytest app/tests -q
+-r requirements.txt
+pytest>=8.0
+pglast>=6.0
