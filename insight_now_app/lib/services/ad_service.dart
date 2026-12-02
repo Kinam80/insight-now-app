@@ -8,6 +8,7 @@ class AdService {
 
   RewardedAd? _rewardedAd;
   Future<RewardedAd?>? _rewardedLoad;
+  bool _disposed = false;
 
   void loadInterstitialAd(String adUnitId) {
     if (adUnitId.isEmpty || _isLoading || _interstitialAd != null) {
@@ -55,7 +56,7 @@ class AdService {
   /// 보상형 광고 1편을 불러옵니다(이미 받아 둔 광고가 있으면 그대로 돌려줍니다).
   /// 광고 단위가 없거나 채우지 못하면 null을 돌려주며, 예외를 밖으로 던지지 않습니다.
   Future<RewardedAd?> loadRewardedAd(String adUnitId) {
-    if (adUnitId.isEmpty) {
+    if (_disposed || adUnitId.isEmpty) {
       return Future<RewardedAd?>.value(null);
     }
     final cached = _rewardedAd;
@@ -73,10 +74,15 @@ class AdService {
     void finish(RewardedAd? ad) {
       _rewardedLoad = null;
       if (ad != null) {
-        _rewardedAd = ad;
+        // 화면이 이미 닫혔으면 받아 둔 광고를 바로 정리합니다.
+        if (_disposed) {
+          ad.dispose();
+        } else {
+          _rewardedAd = ad;
+        }
       }
       if (!completer.isCompleted) {
-        completer.complete(ad);
+        completer.complete(_disposed ? null : ad);
       }
     }
 
@@ -136,6 +142,7 @@ class AdService {
   }
 
   void dispose() {
+    _disposed = true;
     _interstitialAd?.dispose();
     _interstitialAd = null;
     _rewardedAd?.dispose();
