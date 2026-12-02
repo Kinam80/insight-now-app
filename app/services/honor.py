@@ -374,6 +374,60 @@ def unlock(account: Account, item_id: str, request_id: str | None = None) -> dic
     }
 
 
+def grant(
+    account: Account,
+    item_id: str,
+    *,
+    days: int | None = None,
+    source: str = "grant",
+    equipped: bool = True,
+) -> dict[str, Any]:
+    """칩을 받지 않고 아이템을 선물합니다(주간 랭킹 우승 칭호 등).
+
+    기간형 아이템이 이미 남아 있으면 남은 기간에 이어 붙입니다.
+    """
+    item = _item(item_id)
+    now = _now()
+    duration = days if days is not None else item["duration_days"]
+    expires_at = (
+        now + timedelta(days=int(duration)) if duration is not None else None
+    )
+    rows = _rows(account)
+    existing = next((row for row in rows if row["item_id"] == item["id"]), None)
+    if existing and duration is not None and _is_active(existing):
+        base = _parse(existing.get("expires_at")) or now
+        expires_at = base + timedelta(days=int(duration))
+
+    if equipped and item["type"] in EQUIPPABLE_TYPES:
+        for other in rows:
+            other_item = _CATALOG_BY_ID.get(other["item_id"])
+            if (
+                other["item_id"] != item["id"]
+                and other.get("equipped")
+                and other_item
+                and other_item["type"] == item["type"]
+            ):
+                _save(account, {**other, "equipped": False})
+
+    row = {
+        "item_id": item["id"],
+        "equipped": bool(equipped and item["type"] in EQUIPPABLE_TYPES),
+        "price_paid": 0,
+        "purchase_key": f"{source}:{account.key}:{item['id']}:{now.strftime('%Y%m%d%H%M')}",
+        "unlocked_at": now.isoformat(),
+        "expires_at": expires_at.isoformat() if expires_at else None,
+    }
+    _save(account, row)
+    summary = overview(account)
+    return {
+        "item": next(entry for entry in summary["items"] if entry["id"] == item["id"]),
+        "equipped": summary["equipped"],
+        "chips": summary["chips"],
+        "granted": True,
+        "source": source,
+    }
+
+
 def equip(account: Account, item_id: str, equipped: bool = True) -> dict[str, Any]:
     """칭호/프레임을 장착하거나 해제합니다. 같은 종류는 하나만 장착됩니다."""
     item = _item(item_id)

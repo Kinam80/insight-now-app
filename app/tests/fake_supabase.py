@@ -118,6 +118,22 @@ class FakeQuery:
                 }
             )
 
+        if self.table == "reward_redemptions" and not db.redemption_voucher_column:
+            touched = (
+                (self.columns and "voucher_code" in self.columns)
+                or (self.insert_payload and "voucher_code" in self.insert_payload)
+                or (self.update_payload and "voucher_code" in self.update_payload)
+                or (self.update_payload and "refunded_points" in self.update_payload)
+            )
+            if touched:
+                raise Exception(
+                    {
+                        "code": "PGRST204",
+                        "message": "Could not find the 'voucher_code' column of "
+                        "'reward_redemptions' in the schema cache",
+                    }
+                )
+
         if self.insert_payload is not None:
             payload = dict(self.insert_payload)
             payload.setdefault("id", db.next_id(self.table))
@@ -213,6 +229,7 @@ class FakeSupabase:
             "chip_ledger": [],
             "user_honor_items": [],
             "reward_redemptions": [],
+            "weekly_leaderboard_awards": [],
         }
         self.ledger_present = True
         self.ledger_status_column = True
@@ -220,6 +237,8 @@ class FakeSupabase:
         self.chips_present = True
         self.honor_present = True
         self.redemptions_present = True
+        self.redemption_voucher_column = True
+        self.awards_present = True
         self.rpc_enabled = True
         self._ids: dict[str, itertools.count] = {}
         self.supabase_users: dict[str, Any] = {}
@@ -241,6 +260,8 @@ class FakeSupabase:
             raise _MissingTableError(name)
         if name == "reward_redemptions" and not self.redemptions_present:
             raise _MissingTableError(name)
+        if name == "weekly_leaderboard_awards" and not self.awards_present:
+            raise _MissingTableError(name)
         return FakeQuery(self, name)
 
     def rpc(self, name: str, params: dict[str, Any] | None = None) -> FakeRpc:
@@ -257,6 +278,8 @@ class FakeSupabase:
         self.chips_present = True
         self.honor_present = True
         self.redemptions_present = True
+        self.redemption_voucher_column = True
+        self.awards_present = True
         self.rpc_enabled = True
 
     def clear_points(self) -> None:
@@ -266,6 +289,7 @@ class FakeSupabase:
         self.tables["chip_ledger"].clear()
         self.tables["user_honor_items"].clear()
         self.tables["reward_redemptions"].clear()
+        self.tables["weekly_leaderboard_awards"].clear()
 
     def add_user(self, user_id: str, email: str, nickname: str, role: str = "free") -> None:
         self.tables["users"].append(
