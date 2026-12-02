@@ -10,7 +10,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from app.core.auth import account_from_token, get_current_account, get_optional_account
+from app.core.auth import (
+    account_from_token,
+    get_active_account,
+    get_current_account,
+    get_optional_account,
+)
 from app.core.security import JWT_SECRET
 from app.database import supabase_admin as supabase
 from app.services import arcade_engine, points
@@ -171,7 +176,10 @@ def _account_profile(account: Account, current_balance: int | None = None) -> di
 
 
 def admin_adjust_points(nickname: str, delta: int, reason: str) -> dict[str, Any]:
-    """관리자 전용의 비현금성 명예 포인트 수동 조정입니다."""
+    """관리자 전용의 비현금성 명예 포인트 수동 조정입니다.
+
+    관리자 조정은 이상 상한·차단 검사·쿨타임을 적용하지 않습니다(정정 목적).
+    """
     safe_nickname = _clean_text(nickname, 18)
     safe_reason = _clean_text(reason, 80)
     if not delta:
@@ -189,6 +197,9 @@ def admin_adjust_points(nickname: str, delta: int, reason: str) -> dict[str, Any
             "admin_adjustment",
             reason=f"관리자 조정: {safe_reason}",
             min_balance=0,
+            enforce_limits=False,
+            enforce_account_status=False,
+            force_status=points.ENTRY_POSTED,
         )
         balance_after = outcome.balance
     except points.InsufficientPoints as exc:
@@ -226,7 +237,10 @@ def _create_live_message(account: Account, body: str) -> dict[str, Any]:
             detail=f"라운지 메시지는 {LIVE_MESSAGE_COOLDOWN_SECONDS}초 간격으로 보낼 수 있습니다.",
         )
     _recent_live_messages[account.key] = now_monotonic
-    reward = points.award_points(account, "live_message")
+    try:
+        reward = points.award_points(account, "live_message")
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
     response = supabase.table("chat_messages").insert(
         {
             "user_email": account.nickname,
@@ -344,9 +358,48 @@ def get_community_feed(limit: int = 40):
 
 
 @router.get("/community/points/health")
-def get_points_storage_health():
-    """포인트 저장소가 원장(point_ledger)인지 레거시 저장소인지 알려줍니다."""
+def get_points_storage_health(refresh: bool = False):
+    """포인트 저장소 모드와 이상 징후 규칙(쿨타임·상한·차단) 설정을 알려줍니다.
+
+    SQL 마이그레이션 직후라면 `?refresh=true`로 60초 캐시를 건너뛸 수 있습니다.
+    """
+    if refresh:
+        points.storage_mode(force=True)
+        points.ledger_features(force=True)
     return {"status": "success", **points.storage_detail()}
+
+
+@router.get("/community/points/status")
+def get_my_points_status(account: Account = Depends(get_current_account)):
+    """내 포인트 계정 상태(active/flagged/blocked)와 오늘 출석 상태입니다."""
+    return {
+        "status": "success",
+        "storage": points.storage_mode(),
+        "account": points.account_status(account),
+        "checkin": points.checkin_status(account),
+    }
+
+
+@router.get("/community/checkin")
+def get_my_checkin(account: Account = Depends(get_current_account)):
+    """오늘(KST) 출석 여부입니다."""
+    return {
+        "status": "success",
+        "checkin": points.checkin_status(account),
+        "account_status": points.account_status(account)["status"],
+    }
+
+
+@router.post("/community/checkin")
+def post_my_checkin(account: Account = Depends(get_active_account)):
+    """일일 출석 포인트(10P, KST 하루 1회)를 받습니다."""
+    try:
+        result = points.checkin(account)
+    except points.AlreadyCheckedIn as exc:
+        raise HTTPException(status_code=409, detail="오늘은 이미 출석했습니다. 내일 다시 만나요!") from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+    return {"status": "created", "checkin": result}
 
 
 @router.get("/community/me")
@@ -432,6 +485,9 @@ def _game_response(account: Account, result: dict[str, Any], wager: int, reason:
         raise HTTPException(
             status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다."
         ) from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+    held = outcome.held
     return {
         **result,
         "wager": wager,
@@ -439,6 +495,10 @@ def _game_response(account: Account, result: dict[str, Any], wager: int, reason:
         "daily_wager_used": points.wager_used_today(account),
         "daily_wager_cap": None,
         "daily_wager_used_before": used_before,
+        "entry_status": outcome.status,
+        "held": held,
+        "hold_reason": outcome.status_reason,
+        "hold_message": points.hold_reason_text(outcome.status_reason) if held else None,
         "profile": _account_profile(account, outcome.balance),
     }
 
@@ -570,6 +630,8 @@ def start_runner(account: Account, wager: int, animal: str) -> dict[str, Any]:
         ) from exc
     except points.DuplicateEntry as exc:
         raise HTTPException(status_code=409, detail="이미 참가한 게임입니다.") from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
     return {
         **session,
         "rules": GAME_RULES["runner"],
@@ -605,35 +667,43 @@ def open_runner(account: Account, session_token: str) -> dict[str, Any]:
             )
         except points.DuplicateEntry as exc:
             raise ValueError("이미 연 상자입니다. 화면을 새로 고친 뒤 이어서 진행해 주세요.") from exc
+        except points.AccountBlocked as exc:
+            raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
         result = arcade_engine.open_runner_box(session_token, secret)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if result["result"] == "bust":
-        points.append_points(
-            account,
-            0,
-            "runner",
-            reason=f"러닝 배틀 · {result['opened']}번째 상자 폭탄",
-            game="runner",
-            session_id=session_id,
-            stage="bust",
-            dedupe_key=f"runner:{session_id}:settle",
-            metadata={"opened": result["opened"]},
-        )
+        try:
+            points.append_points(
+                account,
+                0,
+                "runner",
+                reason=f"러닝 배틀 · {result['opened']}번째 상자 폭탄",
+                game="runner",
+                session_id=session_id,
+                stage="bust",
+                dedupe_key=f"runner:{session_id}:settle",
+                metadata={"opened": result["opened"]},
+            )
+        except points.AccountBlocked as exc:
+            raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
     elif result.get("auto_cashout"):
-        points.append_points(
-            account,
-            int(result.get("payout") or 0),
-            "runner",
-            reason=f"러닝 배틀 · {result['opened']}개 통과 자동 정산",
-            game="runner",
-            payout=int(result.get("payout") or 0),
-            session_id=session_id,
-            stage="cashout",
-            dedupe_key=f"runner:{session_id}:settle",
-            metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
-        )
+        try:
+            points.append_points(
+                account,
+                int(result.get("payout") or 0),
+                "runner",
+                reason=f"러닝 배틀 · {result['opened']}개 통과 자동 정산",
+                game="runner",
+                payout=int(result.get("payout") or 0),
+                session_id=session_id,
+                stage="cashout",
+                dedupe_key=f"runner:{session_id}:settle",
+                metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
+            )
+        except points.AccountBlocked as exc:
+            raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
     return {
         **result,
         "rules": GAME_RULES["runner"],
@@ -669,6 +739,8 @@ def cashout_runner(account: Account, session_token: str) -> dict[str, Any]:
         )
     except points.DuplicateEntry as exc:
         raise HTTPException(status_code=422, detail="이미 정산이 끝난 게임입니다.") from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
     return {
         **result,
         "rules": GAME_RULES["runner"],
@@ -688,38 +760,38 @@ def get_game_rules():
 
 
 @router.post("/community/game/slot")
-def spin_money_slot(data: SlotSpinRequest, account: Account = Depends(get_current_account)):
+def spin_money_slot(data: SlotSpinRequest, account: Account = Depends(get_active_account)):
     # 기존 3칸 API 경로는 새 9칸 게임으로 연결합니다.
     return {"status": "created", "game": play_slot777(account, data.wager)}
 
 
 @router.post("/community/game/slot777")
-def spin_slot777(data: SlotSpinRequest, account: Account = Depends(get_current_account)):
+def spin_slot777(data: SlotSpinRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": play_slot777(account, data.wager)}
 
 
 @router.post("/community/game/dropball")
-def spin_dropball(data: DropballRequest, account: Account = Depends(get_current_account)):
+def spin_dropball(data: DropballRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": play_dropball(account, data.wager)}
 
 
 @router.post("/community/game/runner")
-def run_runner(data: RunnerRequest, account: Account = Depends(get_current_account)):
+def run_runner(data: RunnerRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": play_runner(account, data.wager, data.animal)}
 
 
 @router.post("/community/game/runner/start")
-def runner_start(data: RunnerRequest, account: Account = Depends(get_current_account)):
+def runner_start(data: RunnerRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": start_runner(account, data.wager, data.animal)}
 
 
 @router.post("/community/game/runner/open")
-def runner_open(data: RunnerSessionRequest, account: Account = Depends(get_current_account)):
+def runner_open(data: RunnerSessionRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": open_runner(account, data.session)}
 
 
 @router.post("/community/game/runner/cashout")
-def runner_cashout(data: RunnerSessionRequest, account: Account = Depends(get_current_account)):
+def runner_cashout(data: RunnerSessionRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": cashout_runner(account, data.session)}
 
 
@@ -733,7 +805,7 @@ def get_live_messages(limit: int = 50):
 
 
 @router.post("/community/live/messages")
-async def send_live_message(data: LiveMessageRequest, account: Account = Depends(get_current_account)):
+async def send_live_message(data: LiveMessageRequest, account: Account = Depends(get_active_account)):
     message = await asyncio.to_thread(_create_live_message, account, data.body)
     await live_connections.broadcast(
         {"type": "live_message", "message": message, "online_count": live_connections.online_count}
@@ -754,6 +826,16 @@ async def live_lounge_socket(websocket: WebSocket):
         await websocket.accept()
         await websocket.send_json({"type": "error", "message": "로그인이 필요합니다."})
         await websocket.close(code=4401)
+        return
+
+    try:
+        status = await asyncio.to_thread(points.account_status_value, account)
+    except Exception:  # noqa: BLE001 - 상태 조회 실패는 입장을 막지 않습니다.
+        status = points.ACCOUNT_ACTIVE
+    if status == points.ACCOUNT_BLOCKED:
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "message": "포인트 이용이 제한된 계정입니다."})
+        await websocket.close(code=4403)
         return
 
     await live_connections.connect(websocket)
@@ -801,7 +883,7 @@ async def live_lounge_socket(websocket: WebSocket):
 
 
 @router.post("/community/posts")
-def create_community_post(data: CommunityPostRequest, account: Account = Depends(get_current_account)):
+def create_community_post(data: CommunityPostRequest, account: Account = Depends(get_active_account)):
     body = _clean_text(data.body, 700)
     ticker = re.sub(r"[^A-Za-z0-9.^=-]", "", data.ticker or "").upper()[:16] or None
     payload = {
@@ -815,16 +897,22 @@ def create_community_post(data: CommunityPostRequest, account: Account = Depends
     response = supabase.table("chat_messages").insert(
         {"user_email": account.nickname, "content": _encode_payload(payload)}
     ).execute()
-    reward = points.award_points(account, "community_post")
+    post = _decode_row((response.data or [{}])[0])
+    # 같은 게시글에 대한 이중 지급을 막기 위해 글 id를 dedupe_key로 씁니다.
+    reward = points.award_points(
+        account,
+        "community_post",
+        dedupe_key=f"post:{post['id']}:reward" if post.get("id") else None,
+    )
     return {
         "status": "created",
-        "post": _decode_row((response.data or [{}])[0]),
+        "post": post,
         "reward": reward,
     }
 
 
 @router.post("/community/reactions")
-def add_community_reaction(data: CommunityReactionRequest, account: Account = Depends(get_current_account)):
+def add_community_reaction(data: CommunityReactionRequest, account: Account = Depends(get_active_account)):
     if data.reaction not in REACTION_EMOJIS:
         raise HTTPException(status_code=422, detail="지원하지 않는 반응입니다.")
     snapshot = _community_snapshot(60)
@@ -857,12 +945,12 @@ def add_community_reaction(data: CommunityReactionRequest, account: Account = De
 
 
 @router.post("/community/comments")
-def add_community_comment(data: CommunityCommentRequest, account: Account = Depends(get_current_account)):
+def add_community_comment(data: CommunityCommentRequest, account: Account = Depends(get_active_account)):
     body = _clean_text(data.body, 400)
     snapshot = _community_snapshot(60)
     if not any(post["id"] == data.post_id for post in snapshot["posts"]):
         raise HTTPException(status_code=404, detail="게시글을 찾을 수 없습니다.")
-    supabase.table("chat_messages").insert(
+    inserted = supabase.table("chat_messages").insert(
         {
             "user_email": account.nickname,
             "content": _encode_payload(
@@ -875,5 +963,10 @@ def add_community_comment(data: CommunityCommentRequest, account: Account = Depe
             ),
         }
     ).execute()
-    reward = points.award_points(account, "community_comment")
+    comment_id = str((inserted.data or [{}])[0].get("id") or "")
+    reward = points.award_points(
+        account,
+        "community_comment",
+        dedupe_key=f"comment:{comment_id}:reward" if comment_id else None,
+    )
     return {"status": "created", "feed": _community_snapshot(40), "reward": reward}

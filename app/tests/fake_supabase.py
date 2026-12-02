@@ -7,9 +7,19 @@
 from __future__ import annotations
 
 import itertools
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
+
+KST = timezone(timedelta(hours=9))
+
+
+def _parse(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 class FakeResponse(SimpleNamespace):
@@ -90,10 +100,25 @@ class FakeQuery:
 
         rows = db.tables[self.table]
 
+        if (
+            self.table == "point_ledger"
+            and not db.ledger_status_column
+            and self.columns
+            and "status" in [part.strip() for part in self.columns.split(",")]
+        ):
+            raise Exception(
+                {
+                    "code": "PGRST204",
+                    "message": "Could not find the 'status' column of 'point_ledger' in the schema cache",
+                }
+            )
+
         if self.insert_payload is not None:
             payload = dict(self.insert_payload)
             payload.setdefault("id", db.next_id(self.table))
             payload.setdefault("created_at", datetime.now(timezone.utc).isoformat())
+            if self.table == "point_ledger":
+                payload.setdefault("status", "posted")
             if self.table == "point_ledger" and payload.get("dedupe_key"):
                 for existing in rows:
                     if existing.get("dedupe_key") == payload["dedupe_key"]:
@@ -177,8 +202,11 @@ class FakeSupabase:
             "chat_messages": [],
             "users": [],
             "point_ledger": [],
+            "user_point_status": [],
         }
         self.ledger_present = True
+        self.ledger_status_column = True
+        self.status_table_present = True
         self.rpc_enabled = True
         self._ids: dict[str, itertools.count] = {}
         self.supabase_users: dict[str, Any] = {}
@@ -192,6 +220,8 @@ class FakeSupabase:
     def table(self, name: str) -> FakeQuery:
         if name == "point_ledger" and not self.ledger_present:
             raise _MissingTableError(name)
+        if name == "user_point_status" and not self.status_table_present:
+            raise _MissingTableError(name)
         return FakeQuery(self, name)
 
     def rpc(self, name: str, params: dict[str, Any] | None = None) -> FakeRpc:
@@ -203,11 +233,14 @@ class FakeSupabase:
         self._ids.clear()
         self.supabase_users.clear()
         self.ledger_present = True
+        self.ledger_status_column = True
+        self.status_table_present = True
         self.rpc_enabled = True
 
     def clear_points(self) -> None:
         self.tables["chat_messages"].clear()
         self.tables["point_ledger"].clear()
+        self.tables["user_point_status"].clear()
 
     def add_user(self, user_id: str, email: str, nickname: str, role: str = "free") -> None:
         self.tables["users"].append(
@@ -229,16 +262,20 @@ class FakeSupabase:
     def balances(self) -> list[dict[str, Any]]:
         totals: dict[str, int] = {}
         nicknames: dict[str, str] = {}
+        entries: dict[str, int] = {}
         for row in self.tables["point_ledger"]:
+            if str(row.get("status") or "posted") != "posted":
+                continue
             key = str(row.get("account_key"))
             totals[key] = totals.get(key, 0) + int(row.get("delta") or 0)
+            entries[key] = entries.get(key, 0) + 1
             if row.get("nickname"):
                 nicknames[key] = str(row["nickname"])
         result = [
             {
                 "account_key": key,
                 "balance": value,
-                "entries": len([r for r in self.tables["point_ledger"] if r.get("account_key") == key]),
+                "entries": entries.get(key, 0),
                 "nickname": nicknames.get(key),
             }
             for key, value in totals.items()
@@ -246,22 +283,123 @@ class FakeSupabase:
         result.sort(key=lambda item: item["balance"], reverse=True)
         return result
 
+    # --- 계정 상태(user_point_status) ---
+    def status_row(self, account_key: str) -> dict[str, Any] | None:
+        if not self.status_table_present:
+            return None
+        for row in self.tables["user_point_status"]:
+            if row.get("account_key") == account_key:
+                return row
+        return None
+
+    def account_status_value(self, account_key: str) -> str:
+        row = self.status_row(account_key)
+        return str(row.get("status") or "active") if row else "active"
+
+    def flag_account(self, account_key: str, reason: str | None, *, hard: bool = False) -> None:
+        if not self.status_table_present:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        row = self.status_row(account_key)
+        if row is not None:
+            row["flag_count"] = int(row.get("flag_count") or 0) + (0 if hard else 1)
+            row["status"] = "blocked" if hard else ("blocked" if row.get("status") == "blocked" else "flagged")
+            row["reason"] = reason or row.get("reason")
+            row["updated_at"] = now
+            return
+        self.tables["user_point_status"].append(
+            {
+                "account_key": account_key,
+                "status": "blocked" if hard else "flagged",
+                "flag_count": 1,
+                "reason": reason,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+
+    def _posted(self, account_key: str) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in self.tables["point_ledger"]
+            if row.get("account_key") == account_key
+            and str(row.get("status") or "posted") == "posted"
+        ]
+
     def append_ledger(self, params: dict[str, Any]) -> dict[str, Any]:
         account_key = params["p_account_key"]
         delta = int(params.get("p_delta") or 0)
-        current = sum(int(row.get("delta") or 0) for row in self.tables["point_ledger"] if row.get("account_key") == account_key)
+        action = params.get("p_action")
+        payout = int(params.get("p_payout") or 0)
+        now = datetime.now(timezone.utc)
+
+        account_status = self.account_status_value(account_key)
+        if bool(params.get("p_enforce_account_status", True)) and account_status == "blocked":
+            raise Exception({"code": "P0001", "message": "ACCOUNT_BLOCKED"})
+
+        current = sum(int(row.get("delta") or 0) for row in self._posted(account_key))
         min_balance = params.get("p_min_balance")
         if min_balance is not None and current + delta < int(min_balance):
             raise Exception({"code": "P0001", "message": "INSUFFICIENT_POINTS"})
+
+        cooldown = params.get("p_cooldown_seconds")
+        if cooldown and int(cooldown) > 0:
+            latest: datetime | None = None
+            for row in self.tables["point_ledger"]:
+                if row.get("account_key") != account_key or row.get("action") != action:
+                    continue
+                if str(row.get("status") or "posted") == "reversed":
+                    continue
+                created = _parse(row.get("created_at"))
+                if created is not None and (latest is None or created > latest):
+                    latest = created
+            if latest is not None and (now - latest).total_seconds() < int(cooldown):
+                raise Exception({"code": "P0001", "message": "EVENT_COOLDOWN"})
+
+        status_value = str(params.get("p_force_status") or "posted")
+        status_reason: str | None = None
+        if bool(params.get("p_enforce_limits", True)) and status_value == "posted" and delta > 0:
+            hard = params.get("p_hard_award_limit")
+            single = params.get("p_max_single_award")
+            max_payout = params.get("p_max_payout")
+            max_daily = params.get("p_max_daily_earn")
+            if account_status == "flagged":
+                status_value, status_reason = "flagged", "account_flagged"
+            elif hard is not None and delta > int(hard):
+                status_value, status_reason = "flagged", "hard_award_limit"
+            elif single is not None and delta > int(single):
+                status_value, status_reason = "flagged", "single_award_limit"
+            elif max_payout is not None and payout > int(max_payout):
+                status_value, status_reason = "flagged", "payout_limit"
+            elif max_daily is not None:
+                today = now.astimezone(KST).date()
+                used = 0
+                for row in self._posted(account_key):
+                    if row.get("action") != action:
+                        continue
+                    created = _parse(row.get("created_at"))
+                    if created is None or created.astimezone(KST).date() != today:
+                        continue
+                    used += max(0, int(row.get("delta") or 0))
+                if used + delta > int(max_daily):
+                    status_value, status_reason = "flagged", "daily_earn_limit"
+
         dedupe_key = params.get("p_dedupe_key")
         if dedupe_key and any(row.get("dedupe_key") == dedupe_key for row in self.tables["point_ledger"]):
-            return {"balance": current, "entry_id": None, "applied": False}
+            return {
+                "balance": current,
+                "entry_id": None,
+                "applied": False,
+                "entry_status": None,
+                "status_reason": None,
+            }
+
         row = {
             "id": self.next_id("point_ledger"),
             "account_key": account_key,
             "nickname": params.get("p_nickname"),
             "delta": delta,
-            "action": params.get("p_action"),
+            "action": action,
             "reason": params.get("p_reason"),
             "game": params.get("p_game"),
             "wager": params.get("p_wager"),
@@ -270,7 +408,22 @@ class FakeSupabase:
             "stage": params.get("p_stage"),
             "dedupe_key": dedupe_key,
             "metadata": params.get("p_metadata") or {},
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": status_value,
+            "flag_reason": status_reason,
+            "created_at": now.isoformat(),
         }
         self.tables["point_ledger"].append(row)
-        return {"balance": current + delta, "entry_id": row["id"], "applied": True}
+
+        if status_value == "flagged":
+            hard_limit = params.get("p_hard_award_limit")
+            hard_hit = hard_limit is not None and delta > int(hard_limit)
+            self.flag_account(account_key, status_reason, hard=hard_hit)
+
+        balance = sum(int(item.get("delta") or 0) for item in self._posted(account_key))
+        return {
+            "balance": balance,
+            "entry_id": row["id"],
+            "applied": True,
+            "entry_status": status_value,
+            "status_reason": status_reason,
+        }

@@ -21,6 +21,7 @@ from fastapi import Header, HTTPException
 
 from app.core.security import try_decode_access_token
 from app.database import supabase_admin as supabase
+from app.services import points
 from app.services.points import Account
 
 _SUPABASE_TOKEN_TTL_SECONDS = 300.0
@@ -186,3 +187,19 @@ def get_optional_account(authorization: str | None = Header(default=None)) -> Ac
         return account_from_identity(identity)
     except HTTPException:
         return None
+
+
+def get_active_account(authorization: str | None = Header(default=None)) -> Account:
+    """로그인 + 포인트 계정 차단 여부까지 확인하는 의존성입니다.
+
+    차단(blocked)된 계정은 적립·게임·사용 API에서 403으로 거절합니다.
+    """
+    account = get_current_account(authorization)
+    try:
+        points.require_active(account)
+    except points.AccountBlocked as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="포인트 이용이 제한된 계정입니다. 고객센터에 문의해 주세요.",
+        ) from exc
+    return account
