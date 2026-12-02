@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../constants/api_constants.dart';
+import '../services/session.dart';
 
 class CommunityTab extends StatefulWidget {
   const CommunityTab({super.key});
@@ -62,7 +63,7 @@ class _CommunityTabState extends State<CommunityTab>
     final response = await http
         .get(
           Uri.parse('${ApiConstants.baseUrl}/api/chat/community/feed?limit=40'),
-          headers: const {'Accept': 'application/json'},
+          headers: Session.headers(),
         )
         .timeout(const Duration(seconds: 18));
     if (response.statusCode != 200) {
@@ -81,18 +82,68 @@ class _CommunityTabState extends State<CommunityTab>
     if (savedNickname != null && savedNickname.length >= 2) {
       _nickname = savedNickname;
     }
-    await Future.wait([_loadProfile(), _loadLiveHistory()]);
+    // 서버가 확인한 내 계정 닉네임·포인트를 먼저 읽고, 실패하면 저장된 닉네임을 씁니다.
+    await Future.wait([_loadIdentity(), _loadLiveHistory()]);
     _connectLiveLounge();
+  }
+
+  /// 로그인 토큰 기준의 내 프로필(닉네임·포인트)을 읽습니다.
+  Future<void> _loadIdentity() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
+            headers: Session.headers(),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode == 200 && body is Map && body['profile'] is Map) {
+        final serverNickname = (body['nickname'] ?? '').toString().trim();
+        if (mounted) {
+          setState(() {
+            if (serverNickname.length >= 2) _nickname = serverNickname;
+            _profile = _CommunityProfile.fromJson(
+              Map<String, dynamic>.from(body['profile'] as Map),
+            );
+          });
+        }
+        if (serverNickname.length >= 2) {
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.setString('moneytalk_nickname', serverNickname);
+        }
+      }
+    } catch (_) {
+      // 네트워크 오류 시 저장된 닉네임과 기존 프로필을 그대로 사용합니다.
+    }
   }
 
   Future<void> _saveNickname(String nickname) async {
     final clean = nickname.trim();
     if (clean.length < 2) return;
+    try {
+      final response = await http
+          .patch(
+            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
+            headers: Session.headers(json: true),
+            body: jsonEncode({'nickname': clean}),
+          )
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (response.statusCode < 300 && body is Map && body['profile'] is Map) {
+        if (!mounted) return;
+        setState(() {
+          _nickname = (body['nickname'] ?? clean).toString();
+          _profile = _CommunityProfile.fromJson(
+            Map<String, dynamic>.from(body['profile'] as Map),
+          );
+        });
+      }
+    } catch (_) {
+      // 서버 저장에 실패해도 화면 표시는 유지합니다.
+      if (mounted) setState(() => _nickname = clean);
+    }
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString('moneytalk_nickname', clean);
-    if (!mounted) return;
-    setState(() => _nickname = clean);
-    await _loadProfile();
   }
 
   Future<void> _loadProfile() async {
@@ -102,6 +153,7 @@ class _CommunityTabState extends State<CommunityTab>
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/profile/${Uri.encodeComponent(_nickname)}',
             ),
+            headers: Session.headers(),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
@@ -126,6 +178,7 @@ class _CommunityTabState extends State<CommunityTab>
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/live/messages?limit=50',
             ),
+            headers: Session.headers(),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
@@ -155,7 +208,7 @@ class _CommunityTabState extends State<CommunityTab>
     return base.replace(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
       path: '/api/chat/community/live',
-      query: null,
+      query: Session.queryToken.isEmpty ? null : Session.queryToken,
     );
   }
 
@@ -266,7 +319,7 @@ class _CommunityTabState extends State<CommunityTab>
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/live/messages',
             ),
-            headers: const {'Content-Type': 'application/json'},
+            headers: Session.headers(json: true),
             body: jsonEncode({'nickname': _nickname, 'body': body}),
           )
           .timeout(const Duration(seconds: 15));
@@ -306,7 +359,7 @@ class _CommunityTabState extends State<CommunityTab>
       final response = await http
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/reactions'),
-            headers: const {'Content-Type': 'application/json'},
+            headers: Session.headers(json: true),
             body: jsonEncode({
               'nickname': nickname,
               'post_id': post.id,
@@ -1182,7 +1235,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
       final response = await http
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/posts'),
-            headers: const {'Content-Type': 'application/json'},
+            headers: Session.headers(json: true),
             body: jsonEncode({
               'nickname': _nickname.text.trim(),
               'kind': _kind,
@@ -1414,7 +1467,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
       final response = await http
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/comments'),
-            headers: const {'Content-Type': 'application/json'},
+            headers: Session.headers(json: true),
             body: jsonEncode({
               'nickname': _nickname.text.trim(),
               'post_id': widget.post.id,
@@ -1667,6 +1720,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/game/profile/${Uri.encodeComponent(_nickname)}',
             ),
+            headers: Session.headers(),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
@@ -1717,7 +1771,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           Uri.parse(
             '${ApiConstants.baseUrl}/api/chat/community/game/$endpoint',
           ),
-          headers: const {'Content-Type': 'application/json'},
+          headers: Session.headers(json: true),
           body: jsonEncode(payload),
         )
         .timeout(const Duration(seconds: 20));

@@ -1,27 +1,28 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from app.core.auth import account_from_token, get_current_account, get_optional_account
 from app.core.security import JWT_SECRET
 from app.database import supabase_admin as supabase
-from app.services import arcade_engine
+from app.services import arcade_engine, points
+from app.services.points import Account
 
 router = APIRouter(prefix="/chat", tags=["투자 커뮤니티"])
 
-MAX_POSTS = 240
+MAX_POSTS = points.MAX_POSTS
 REACTION_EMOJIS = {"🔥", "👏", "📌", "🚀"}
 BLOCKED_TERMS = ("자살", "죽어", "죽여", "한강 가", "혐오")
 LIVE_MESSAGE_COOLDOWN_SECONDS = 12
-DAILY_POINT_CAP = 60
+DAILY_POINT_CAP = points.DAILY_POINT_CAP
 GAME_MAX_WAGER = arcade_engine.MAX_WAGER
 # 일일 게임 사용 제한은 운영 정책에서 제거했습니다.
 # 1회 베팅 상한과 잔액 검증은 유지합니다.
@@ -30,18 +31,8 @@ SLOT_MAX_WAGER = GAME_MAX_WAGER
 SLOT_DAILY_WAGER_CAP = GAME_DAILY_WAGER_CAP
 # 확률표·배율표·궤적 계산은 app/services/arcade_engine.py 한 곳에서 관리합니다.
 GAME_RULES = arcade_engine.GAME_RULES
-POINT_RULES = {
-    "community_post": (20, "투자 기록 작성"),
-    "community_comment": (5, "건설적 대화 참여"),
-    "live_message": (2, "실시간 라운지 참여"),
-}
-LEVELS: tuple[tuple[int, str, str], ...] = (
-    (0, "새싹 개미", "🌱"),
-    (60, "시장 관찰자", "🔎"),
-    (180, "인사이트 메이커", "💡"),
-    (420, "수익 인증러", "📈"),
-    (900, "머니톡 마스터", "🏆"),
-)
+POINT_RULES = points.POINT_RULES
+LEVELS = points.LEVELS
 _recent_live_messages: dict[str, float] = {}
 
 
@@ -84,8 +75,13 @@ class MessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=700)
 
 
-class CommunityPostRequest(BaseModel):
+class NicknameUpdateRequest(BaseModel):
     nickname: str = Field(min_length=2, max_length=18)
+
+
+class CommunityPostRequest(BaseModel):
+    # nickname은 구버전 앱 호환용입니다. 실제 작성자는 Authorization 토큰으로 확인합니다.
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     kind: Literal["proof", "lounge", "prediction"]
     body: str = Field(min_length=1, max_length=700)
     ticker: str | None = Field(default=None, max_length=16)
@@ -93,40 +89,40 @@ class CommunityPostRequest(BaseModel):
 
 
 class CommunityReactionRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     post_id: str = Field(min_length=1, max_length=64)
     reaction: str = Field(min_length=1, max_length=2)
 
 
 class CommunityCommentRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     post_id: str = Field(min_length=1, max_length=64)
     body: str = Field(min_length=1, max_length=400)
 
 
 class LiveMessageRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     body: str = Field(min_length=1, max_length=300)
 
 
 class SlotSpinRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     wager: int = Field(ge=1, le=GAME_MAX_WAGER)
 
 
 class DropballRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     wager: int = Field(ge=1, le=GAME_MAX_WAGER)
 
 
 class RunnerRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     wager: int = Field(ge=1, le=GAME_MAX_WAGER)
     animal: Literal["고양이", "강아지", "여우", "토끼"] = "고양이"
 
 
 class RunnerSessionRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
     session: str = Field(min_length=8, max_length=2048)
 
 
@@ -145,15 +141,8 @@ def _clean_text(value: str, limit: int) -> str:
 
 def _read_rows(limit: int = MAX_POSTS) -> list[dict[str, Any]]:
     try:
-        response = (
-            supabase.table("chat_messages")
-            .select("id,user_email,content,created_at")
-            .order("created_at", desc=True)
-            .limit(limit)
-            .execute()
-        )
-        return list(response.data or [])
-    except Exception as exc:
+        return points.read_rows(limit)
+    except Exception as exc:  # noqa: BLE001
         raise HTTPException(
             status_code=503,
             detail="커뮤니티 저장소를 준비 중입니다. 잠시 후 다시 시도해 주세요.",
@@ -161,113 +150,24 @@ def _read_rows(limit: int = MAX_POSTS) -> list[dict[str, Any]]:
 
 
 def _decode_row(row: dict[str, Any]) -> dict[str, Any]:
-    raw_content = str(row.get("content") or "")
-    try:
-        payload = json.loads(raw_content)
-        if isinstance(payload, dict) and payload.get("source") == "insight_now_community":
-            return {**payload, "id": str(row.get("id") or ""), "created_at": row.get("created_at")}
-    except (TypeError, ValueError):
-        pass
-
-    # 예전 일반 채팅도 라운지 글로 표시해 기존 대화가 사라지지 않도록 합니다.
-    return {
-        "id": str(row.get("id") or ""),
-        "type": "post",
-        "kind": "lounge",
-        "nickname": str(row.get("user_email") or "익명 개미"),
-        "body": raw_content,
-        "ticker": None,
-        "performance": None,
-        "created_at": row.get("created_at"),
-    }
+    return points.decode_row(row)
 
 
 def _encode_payload(payload: dict[str, Any]) -> str:
-    return json.dumps({"source": "insight_now_community", "v": 1, **payload}, ensure_ascii=False)
+    return points.encode_payload(payload)
 
 
-def _level_for(points: int) -> dict[str, Any]:
-    level_index = 0
-    for index, (minimum, _, _) in enumerate(LEVELS):
-        if points >= minimum:
-            level_index = index
-    minimum, title, badge = LEVELS[level_index]
-    next_minimum = LEVELS[level_index + 1][0] if level_index + 1 < len(LEVELS) else None
-    return {
-        "level": level_index + 1,
-        "title": title,
-        "badge": badge,
-        "points": points,
-        "current_level_min": minimum,
-        "next_level_points": next_minimum,
-    }
+def _level_for(point_value: int) -> dict[str, Any]:
+    return points.level_for(point_value)
 
 
 def _reward_profile(nickname: str) -> dict[str, Any]:
-    safe_nickname = _clean_text(nickname, 18)
-    rewards = [
-        row
-        for row in (_decode_row(item) for item in _read_rows(MAX_POSTS))
-        if row.get("type") == "reward" and row.get("nickname") == safe_nickname
-    ]
-    total = sum(int(row.get("points") or 0) for row in rewards)
-    return {"nickname": safe_nickname, **_level_for(total)}
+    """닉네임 기준 프로필(관리자·구버전 호환)."""
+    return points.profile(points.resolve_account(_clean_text(nickname, 18)))
 
 
-def _award_points(nickname: str, action: str) -> dict[str, Any]:
-    """동일 일자에 과도한 반복 활동으로 포인트가 쌓이지 않도록 상한을 적용합니다."""
-    safe_nickname = _clean_text(nickname, 18)
-    requested, reason = POINT_RULES[action]
-    today = datetime.now(timezone.utc).date()
-    today_earned = 0
-    for row in (_decode_row(item) for item in _read_rows(MAX_POSTS)):
-        if row.get("type") != "reward" or row.get("nickname") != safe_nickname:
-            continue
-        try:
-            created = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if created.date() == today:
-            today_earned += max(0, int(row.get("points") or 0))
-    awarded = max(0, min(requested, DAILY_POINT_CAP - today_earned))
-    if awarded:
-        supabase.table("chat_messages").insert(
-            {
-                "user_email": safe_nickname,
-                "content": _encode_payload(
-                    {
-                        "type": "reward",
-                        "nickname": safe_nickname,
-                        "points": awarded,
-                        "reason": reason,
-                        "action": action,
-                    }
-                ),
-            }
-        ).execute()
-    profile = _reward_profile(safe_nickname)
-    return {**profile, "awarded": awarded, "reason": reason}
-
-
-def _community_leaderboard(limit: int = 20) -> list[dict[str, Any]]:
-    """최근 활동 기준의 명예 포인트 순위를 제공합니다.
-
-    현행 레거시 저장 구조는 chat_messages를 사용하므로, 대규모 공개 런칭 전에는
-    별도 reward ledger 테이블과 인증 사용자 ID로 이전해야 합니다.
-    """
-    totals: dict[str, int] = {}
-    for row in (_decode_row(item) for item in _read_rows(MAX_POSTS)):
-        if row.get("type") != "reward":
-            continue
-        nickname = str(row.get("nickname") or "").strip()
-        if nickname:
-            totals[nickname] = totals.get(nickname, 0) + int(row.get("points") or 0)
-    leaderboard = [
-        {"nickname": nickname, **_level_for(max(0, points))}
-        for nickname, points in totals.items()
-    ]
-    leaderboard.sort(key=lambda profile: int(profile["points"]), reverse=True)
-    return leaderboard[: min(max(limit, 1), 50)]
+def _account_profile(account: Account, current_balance: int | None = None) -> dict[str, Any]:
+    return points.profile(account, current_balance)
 
 
 def admin_adjust_points(nickname: str, delta: int, reason: str) -> dict[str, Any]:
@@ -276,31 +176,34 @@ def admin_adjust_points(nickname: str, delta: int, reason: str) -> dict[str, Any
     safe_reason = _clean_text(reason, 80)
     if not delta:
         raise HTTPException(status_code=422, detail="조정할 포인트를 입력해 주세요.")
-    current = max(0, int(_reward_profile(safe_nickname)["points"]))
+    account = points.resolve_account(safe_nickname)
+    current = max(0, points.balance(account))
     # 차감은 현재 잔액을 넘지 않도록 음수 방향으로 제한합니다.
     applied_delta = max(-current, delta) if delta < 0 else delta
     if not applied_delta:
         raise HTTPException(status_code=422, detail="현재 포인트보다 더 많이 차감할 수 없습니다.")
-    supabase.table("chat_messages").insert(
-        {
-            "user_email": safe_nickname,
-            "content": _encode_payload(
-                {
-                    "type": "reward",
-                    "nickname": safe_nickname,
-                    "points": applied_delta,
-                    "reason": f"관리자 조정: {safe_reason}",
-                    "action": "admin_adjustment",
-                }
-            ),
-        }
-    ).execute()
+    try:
+        outcome = points.append_points(
+            account,
+            applied_delta,
+            "admin_adjustment",
+            reason=f"관리자 조정: {safe_reason}",
+            min_balance=0,
+        )
+        balance_after = outcome.balance
+    except points.InsufficientPoints as exc:
+        raise HTTPException(status_code=422, detail="현재 포인트보다 더 많이 차감할 수 없습니다.") from exc
     return {
-        "nickname": safe_nickname,
+        "nickname": account.nickname,
         "adjusted": applied_delta,
         "reason": safe_reason,
-        **_reward_profile(safe_nickname),
+        **_account_profile(account, balance_after),
     }
+
+
+def _community_leaderboard(limit: int = 20) -> list[dict[str, Any]]:
+    """명예 포인트 순위를 돌려줍니다(원장 합계 기준)."""
+    return points.leaderboard(limit)
 
 
 def _live_message_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -313,25 +216,24 @@ def _live_message_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _create_live_message(nickname: str, body: str) -> dict[str, Any]:
-    safe_nickname = _clean_text(nickname, 18)
+def _create_live_message(account: Account, body: str) -> dict[str, Any]:
     safe_body = _clean_text(body, 300)
     now_monotonic = time.monotonic()
-    last_sent = _recent_live_messages.get(safe_nickname, 0.0)
+    last_sent = _recent_live_messages.get(account.key, 0.0)
     if now_monotonic - last_sent < LIVE_MESSAGE_COOLDOWN_SECONDS:
         raise HTTPException(
             status_code=429,
             detail=f"라운지 메시지는 {LIVE_MESSAGE_COOLDOWN_SECONDS}초 간격으로 보낼 수 있습니다.",
         )
-    _recent_live_messages[safe_nickname] = now_monotonic
-    reward = _award_points(safe_nickname, "live_message")
+    _recent_live_messages[account.key] = now_monotonic
+    reward = points.award_points(account, "live_message")
     response = supabase.table("chat_messages").insert(
         {
-            "user_email": safe_nickname,
+            "user_email": account.nickname,
             "content": _encode_payload(
                 {
                     "type": "live_chat",
-                    "nickname": safe_nickname,
+                    "nickname": account.nickname,
                     "body": safe_body,
                     "profile": _level_for(int(reward["points"])),
                 }
@@ -441,89 +343,132 @@ def get_community_feed(limit: int = 40):
     return {"status": "success", **snapshot, "updated_at": datetime.now(timezone.utc).isoformat()}
 
 
+@router.get("/community/points/health")
+def get_points_storage_health():
+    """포인트 저장소가 원장(point_ledger)인지 레거시 저장소인지 알려줍니다."""
+    return {"status": "success", **points.storage_detail()}
+
+
+@router.get("/community/me")
+def get_my_community_profile(account: Account = Depends(get_current_account)):
+    """로그인한 계정의 커뮤니티 프로필(닉네임·잔액·레벨)입니다."""
+    return {
+        "status": "success",
+        "nickname": account.nickname,
+        "email": account.email,
+        "role": account.role,
+        "profile": _account_profile(account),
+        "storage": points.storage_mode(),
+    }
+
+
+@router.patch("/community/me")
+def update_my_community_profile(
+    data: NicknameUpdateRequest, account: Account = Depends(get_current_account)
+):
+    """커뮤니티 표시 닉네임을 계정에 저장합니다(포인트·레벨은 계정에 그대로 남습니다)."""
+    new_nickname = _clean_text(data.nickname, 18)
+    if len(new_nickname) < 2:
+        raise HTTPException(status_code=422, detail="닉네임은 2자 이상이어야 합니다.")
+    if not account.user_id:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    try:
+        response = (
+            supabase.table("users")
+            .update({"nickname": new_nickname})
+            .eq("id", account.user_id)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="닉네임을 변경하지 못했습니다.") from exc
+    if not response.data:
+        raise HTTPException(status_code=404, detail="계정을 찾을 수 없습니다.")
+    updated = Account(
+        key=account.key,
+        nickname=new_nickname,
+        user_id=account.user_id,
+        email=account.email,
+        role=account.role,
+    )
+    return {"status": "updated", "nickname": updated.nickname, "profile": _account_profile(updated)}
+
+
 @router.get("/community/profile/{nickname}")
-def get_community_profile(nickname: str):
-    return {"status": "success", "profile": _reward_profile(nickname)}
-
-
-def _game_wager_used_today(nickname: str) -> int:
-    today = datetime.now(timezone.utc).date()
-    used = 0
-    for row in (_decode_row(item) for item in _read_rows(MAX_POSTS)):
-        if row.get("type") != "reward" or row.get("action") not in {"slot_spin", "dropball", "runner"}:
-            continue
-        if row.get("nickname") != nickname:
-            continue
-        try:
-            created = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if created.date() == today:
-            used += max(0, int(row.get("wager") or 0))
-    return used
-
-
-# 이전 이름을 유지해 기존 테스트·클라이언트와 호환합니다.
-def _slot_wager_used_today(nickname: str) -> int:
-    return _game_wager_used_today(nickname)
-
-
-def _validate_game_wager(nickname: str, wager: int) -> tuple[str, dict[str, Any], int]:
+def get_community_profile(nickname: str, account: Account | None = Depends(get_optional_account)):
+    """닉네임의 공개 포인트 프로필입니다. 로그인한 본인 닉네임이면 계정 프로필을 씁니다."""
     safe_nickname = _clean_text(nickname, 18)
+    is_self = account is not None and account.nickname.lower() == safe_nickname.lower()
+    target = account if (account is not None and is_self) else points.resolve_account(safe_nickname)
+    # 남의 프로필을 보는 것만으로 상대 계정에 원장 행을 쓰지 않습니다.
+    return {"status": "success", "profile": points.profile(target, allow_import=is_self)}
+
+
+def _validate_game_wager(account: Account, wager: int) -> tuple[int, int]:
     if wager < 1 or wager > GAME_MAX_WAGER:
         raise HTTPException(status_code=422, detail=f"한 번에 {GAME_MAX_WAGER}P까지 사용할 수 있습니다.")
-    profile = _reward_profile(safe_nickname)
-    balance = max(0, int(profile["points"]))
-    if balance < wager:
-        raise HTTPException(status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {balance}P입니다.")
-    used_today = _game_wager_used_today(safe_nickname)
-    # 일일 제한은 제거했습니다. 잔액과 1회 베팅 상한만 검증합니다.
-    return safe_nickname, profile, used_today
+    current = max(0, points.balance(account))
+    if current < wager:
+        raise HTTPException(status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다.")
+    return current, points.wager_used_today(account)
 
 
-def _record_game(nickname: str, game: str, wager: int, net: int, payload: dict[str, Any]) -> dict[str, Any]:
-    supabase.table("chat_messages").insert(
-        {
-            "user_email": nickname,
-            "content": _encode_payload(
-                {
-                    "type": "reward",
-                    "nickname": nickname,
-                    "points": net,
-                    "reason": payload.get("reason", GAME_RULES[game]["name"]),
-                    "action": game if game != "slot777" else "slot_spin",
-                    "game": game,
-                    "wager": wager,
-                    "payout": max(0, int(payload.get("payout") or 0)),
-                    **payload,
-                }
-            ),
-        }
-    ).execute()
-    used_today = _game_wager_used_today(nickname)
-    return {**payload, "wager": wager, "net": net, "daily_wager_used": used_today, "daily_wager_cap": None, "profile": _reward_profile(nickname)}
+def _game_response(account: Account, result: dict[str, Any], wager: int, reason: str, used_before: int, game: str) -> dict[str, Any]:
+    """게임 1회 결과를 원장에 기록하고 앱이 쓰는 형태로 돌려줍니다."""
+    net = int(result["net"])
+    payout = int(result.get("payout") or 0)
+    try:
+        outcome = points.append_points(
+            account,
+            net,
+            game,
+            reason=reason,
+            game=game,
+            wager=wager,
+            payout=max(0, payout),
+            min_balance=0,
+        )
+    except points.InsufficientPoints as exc:
+        current = max(0, points.balance(account))
+        raise HTTPException(
+            status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다."
+        ) from exc
+    return {
+        **result,
+        "wager": wager,
+        "net": net,
+        "daily_wager_used": points.wager_used_today(account),
+        "daily_wager_cap": None,
+        "daily_wager_used_before": used_before,
+        "profile": _account_profile(account, outcome.balance),
+    }
 
 
-def play_slot777(nickname: str, wager: int) -> dict[str, Any]:
-    safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
+def play_slot777(account: Account, wager: int) -> dict[str, Any]:
+    _, used_today = _validate_game_wager(account, wager)
     result = arcade_engine.spin_slot(wager)
-    return _record_game(safe_nickname, "slot777", wager, result["net"], {**result, "reason": f"9칸 777 · {result['multiplier']}배" if result["hit"] else "9칸 777 · 꽝", "rules": GAME_RULES["slot777"], "daily_wager_used_before": used_today})
+    reason = f"9칸 777 · {result['multiplier']}배" if result["hit"] else "9칸 777 · 꽝"
+    return _game_response(
+        account, {**result, "reason": reason, "rules": GAME_RULES["slot777"]}, wager, reason, used_today, "slot_spin"
+    )
 
 
-def play_dropball(nickname: str, wager: int) -> dict[str, Any]:
-    safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
+def play_dropball(account: Account, wager: int) -> dict[str, Any]:
+    _, used_today = _validate_game_wager(account, wager)
     result = arcade_engine.drop_ball(wager)
-    return _record_game(safe_nickname, "dropball", wager, result["net"], {**result, "reason": f"드랍볼 · {result['bucket_label']}", "rules": GAME_RULES["dropball"], "daily_wager_used_before": used_today})
+    reason = f"드랍볼 · {result['bucket_label']}"
+    return _game_response(
+        account, {**result, "reason": reason, "rules": GAME_RULES["dropball"]}, wager, reason, used_today, "dropball"
+    )
 
 
-def play_runner(nickname: str, wager: int, animal: str) -> dict[str, Any]:
+def play_runner(account: Account, wager: int, animal: str) -> dict[str, Any]:
     """이전 앱 버전 호환용 한 번에 끝내기 실행.
 
     새 앱은 /community/game/runner/start → /open → /cashout으로 한 상자씩
     도전/멈춤을 선택합니다. 이 엔드포인트는 세션을 만들고 3번 상자까지만
     도전한 뒤 자동 정산하는 것과 같은 결과를 돌려줍니다.
     """
-    safe_nickname, profile, used_today = _validate_game_wager(nickname, wager)
+    _, used_today = _validate_game_wager(account, wager)
     rng = random.SystemRandom()
     events: list[dict[str, Any]] = []
     bomb = False
@@ -539,18 +484,26 @@ def play_runner(nickname: str, wager: int, animal: str) -> dict[str, Any]:
             break
     payout = 0 if bomb else arcade_engine.runner_payout(wager, opened)
     net = payout - wager
-    return _record_game(safe_nickname, "runner", wager, net, {
-        "animal": animal,
-        "events": events,
-        "game_over": bomb,
-        "opened": opened,
-        "multiplier": 0 if bomb else arcade_engine.RUNNER_MULTIPLIERS[opened - 1],
-        "payout": payout,
-        "reason": "러닝 배틀 · 폭탄 상자" if bomb else f"러닝 배틀 · {opened}개 통과 정산",
-        "rules": GAME_RULES["runner"],
-        "daily_wager_used_before": used_today,
-        "legacy_compat": True,
-    })
+    reason = "러닝 배틀 · 폭탄 상자" if bomb else f"러닝 배틀 · {opened}개 통과 정산"
+    return _game_response(
+        account,
+        {
+            "animal": animal,
+            "events": events,
+            "game_over": bomb,
+            "opened": opened,
+            "multiplier": 0 if bomb else arcade_engine.RUNNER_MULTIPLIERS[opened - 1],
+            "payout": payout,
+            "net": net,
+            "reason": reason,
+            "rules": GAME_RULES["runner"],
+            "legacy_compat": True,
+        },
+        wager,
+        reason,
+        used_today,
+        "runner",
+    )
 
 
 RUNNER_SECRET = JWT_SECRET or ""
@@ -562,7 +515,15 @@ def _runner_secret() -> str:
     return RUNNER_SECRET
 
 
-def _record_runner_row(nickname: str, points: int, reason: str, **extra: Any) -> None:
+def _runner_owns(state: dict[str, Any], account: Account) -> bool:
+    owner_key = state.get("u")
+    if owner_key:
+        return str(owner_key) == account.key
+    return str(state.get("n") or "") == account.nickname
+
+
+def _record_runner_row(nickname: str, point_value: int, reason: str, **extra: Any) -> None:
+    """구버전 호환용 레거시 저장(테스트·복구 스크립트에서 사용)."""
     supabase.table("chat_messages").insert(
         {
             "user_email": nickname,
@@ -570,7 +531,7 @@ def _record_runner_row(nickname: str, points: int, reason: str, **extra: Any) ->
                 {
                     "type": "reward",
                     "nickname": nickname,
-                    "points": points,
+                    "points": point_value,
                     "reason": reason,
                     "action": "runner",
                     "game": "runner",
@@ -581,80 +542,144 @@ def _record_runner_row(nickname: str, points: int, reason: str, **extra: Any) ->
     ).execute()
 
 
-def _runner_session_settled(nickname: str, session_id: str) -> bool:
-    """같은 세션으로 두 번 정산하지 못하게 이미 끝난 세션인지 확인합니다."""
-    for row in (_decode_row(item) for item in _read_rows(MAX_POSTS)):
-        if row.get("type") != "reward" or row.get("nickname") != nickname:
-            continue
-        if row.get("session_id") == session_id and row.get("stage") in {"cashout", "bust"}:
-            return True
-    return False
-
-
-def start_runner(nickname: str, wager: int, animal: str) -> dict[str, Any]:
-    safe_nickname, _, used_today = _validate_game_wager(nickname, wager)
-    session = arcade_engine.create_runner_session(safe_nickname, wager, animal, _runner_secret())
+def start_runner(account: Account, wager: int, animal: str) -> dict[str, Any]:
+    _, used_today = _validate_game_wager(account, wager)
+    session = arcade_engine.create_runner_session(
+        account.nickname, wager, animal, _runner_secret(), account_key=account.key
+    )
     state = arcade_engine.read_runner_session(session["session"], _runner_secret())
-    # 참가 시점에 베팅 포인트를 차감해, 중간에 앱을 닫아도 정산이 어긋나지 않게 합니다.
-    _record_runner_row(safe_nickname, -wager, "러닝 배틀 · 참가", wager=wager, stage="start", session_id=state["j"])
+    session_id = str(state["j"])
+    try:
+        # 참가 시점에 베팅 포인트를 차감해, 중간에 앱을 닫아도 정산이 어긋나지 않게 합니다.
+        outcome = points.append_points(
+            account,
+            -wager,
+            "runner",
+            reason="러닝 배틀 · 참가",
+            game="runner",
+            wager=wager,
+            session_id=session_id,
+            stage="start",
+            dedupe_key=f"runner:{session_id}:bet",
+            min_balance=0,
+        )
+    except points.InsufficientPoints as exc:
+        current = max(0, points.balance(account))
+        raise HTTPException(
+            status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다."
+        ) from exc
+    except points.DuplicateEntry as exc:
+        raise HTTPException(status_code=409, detail="이미 참가한 게임입니다.") from exc
     return {
         **session,
         "rules": GAME_RULES["runner"],
-        "daily_wager_used": _game_wager_used_today(safe_nickname),
+        "daily_wager_used": points.wager_used_today(account),
         "daily_wager_used_before": used_today,
-        "profile": _reward_profile(safe_nickname),
+        "profile": _account_profile(account, outcome.balance),
     }
 
 
-def open_runner(nickname: str, session: str) -> dict[str, Any]:
-    safe_nickname = _clean_text(nickname, 18)
+def open_runner(account: Account, session_token: str) -> dict[str, Any]:
     secret = _runner_secret()
     try:
-        state = arcade_engine.read_runner_session(session, secret)
-        if state.get("n") != safe_nickname:
+        state = arcade_engine.read_runner_session(session_token, secret)
+        if not _runner_owns(state, account):
             raise ValueError("다른 사용자의 게임 세션입니다.")
-        if _runner_session_settled(safe_nickname, str(state.get("j"))):
+        session_id = str(state.get("j"))
+        if points.has_settlement(account, session_id):
             raise ValueError("이미 정산이 끝난 게임입니다.")
-        result = arcade_engine.open_runner_box(session, secret)
+        box_index = int(state.get("s") or 0) + 1
+        # 상자를 열기 전에 "이 순번은 이미 썼다"를 원자적으로 기록합니다.
+        # 같은 세션 토큰으로 결과가 나올 때까지 다시 굴리는 것을 막습니다.
+        try:
+            points.append_points(
+                account,
+                0,
+                "runner",
+                reason=f"러닝 배틀 · {box_index}번째 상자 도전",
+                game="runner",
+                session_id=session_id,
+                stage="open",
+                dedupe_key=f"runner:{session_id}:open:{box_index}",
+                metadata={"opened": box_index},
+            )
+        except points.DuplicateEntry as exc:
+            raise ValueError("이미 연 상자입니다. 화면을 새로 고친 뒤 이어서 진행해 주세요.") from exc
+        result = arcade_engine.open_runner_box(session_token, secret)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    session_id = str(state.get("j"))
     if result["result"] == "bust":
-        _record_runner_row(safe_nickname, 0, f"러닝 배틀 · {result['opened']}번째 상자 폭탄", wager=0, stage="bust", opened=result["opened"], session_id=session_id)
+        points.append_points(
+            account,
+            0,
+            "runner",
+            reason=f"러닝 배틀 · {result['opened']}번째 상자 폭탄",
+            game="runner",
+            session_id=session_id,
+            stage="bust",
+            dedupe_key=f"runner:{session_id}:settle",
+            metadata={"opened": result["opened"]},
+        )
     elif result.get("auto_cashout"):
-        _record_runner_row(safe_nickname, int(result.get("payout") or 0), f"러닝 배틀 · {result['opened']}개 통과 자동 정산", wager=0, stage="cashout", opened=result["opened"], multiplier=result["multiplier"], session_id=session_id)
+        points.append_points(
+            account,
+            int(result.get("payout") or 0),
+            "runner",
+            reason=f"러닝 배틀 · {result['opened']}개 통과 자동 정산",
+            game="runner",
+            payout=int(result.get("payout") or 0),
+            session_id=session_id,
+            stage="cashout",
+            dedupe_key=f"runner:{session_id}:settle",
+            metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
+        )
     return {
         **result,
         "rules": GAME_RULES["runner"],
-        "profile": _reward_profile(safe_nickname),
+        "profile": _account_profile(account),
     }
 
 
-def cashout_runner(nickname: str, session: str) -> dict[str, Any]:
-    safe_nickname = _clean_text(nickname, 18)
+def cashout_runner(account: Account, session_token: str) -> dict[str, Any]:
     secret = _runner_secret()
     try:
-        state = arcade_engine.read_runner_session(session, secret)
-        if state.get("n") != safe_nickname:
+        state = arcade_engine.read_runner_session(session_token, secret)
+        if not _runner_owns(state, account):
             raise ValueError("다른 사용자의 게임 세션입니다.")
-        if _runner_session_settled(safe_nickname, str(state.get("j"))):
+        session_id = str(state.get("j"))
+        if points.has_settlement(account, session_id):
             raise ValueError("이미 정산이 끝난 게임입니다.")
-        result = arcade_engine.cashout_runner(session, secret)
+        result = arcade_engine.cashout_runner(session_token, secret)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    _record_runner_row(safe_nickname, int(result["payout"]), f"러닝 배틀 · {result['opened']}개 통과 정산", wager=0, stage="cashout", opened=result["opened"], multiplier=result["multiplier"], session_id=str(state.get("j")))
+    try:
+        points.append_points(
+            account,
+            int(result["payout"]),
+            "runner",
+            reason=f"러닝 배틀 · {result['opened']}개 통과 정산",
+            game="runner",
+            payout=int(result["payout"]),
+            session_id=session_id,
+            stage="cashout",
+            dedupe_key=f"runner:{session_id}:settle",
+            metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
+        )
+    except points.DuplicateEntry as exc:
+        raise HTTPException(status_code=422, detail="이미 정산이 끝난 게임입니다.") from exc
     return {
         **result,
         "rules": GAME_RULES["runner"],
-        "profile": _reward_profile(safe_nickname),
+        "profile": _account_profile(account),
     }
 
 
 @router.get("/community/game/profile/{nickname}")
-def get_game_profile(nickname: str):
-    return {"status": "success", "profile": _reward_profile(nickname), "rules": list(GAME_RULES.values())}
+def get_game_profile(nickname: str, account: Account = Depends(get_current_account)):
+    """아케이드 잔액은 로그인한 계정 기준으로만 돌려줍니다(닉네임 위조 방지)."""
+    return {"status": "success", "profile": _account_profile(account), "rules": list(GAME_RULES.values())}
 
 
 @router.get("/community/game/rules")
@@ -663,39 +688,39 @@ def get_game_rules():
 
 
 @router.post("/community/game/slot")
-def spin_money_slot(data: SlotSpinRequest):
+def spin_money_slot(data: SlotSpinRequest, account: Account = Depends(get_current_account)):
     # 기존 3칸 API 경로는 새 9칸 게임으로 연결합니다.
-    return {"status": "created", "game": play_slot777(data.nickname, data.wager)}
+    return {"status": "created", "game": play_slot777(account, data.wager)}
 
 
 @router.post("/community/game/slot777")
-def spin_slot777(data: SlotSpinRequest):
-    return {"status": "created", "game": play_slot777(data.nickname, data.wager)}
+def spin_slot777(data: SlotSpinRequest, account: Account = Depends(get_current_account)):
+    return {"status": "created", "game": play_slot777(account, data.wager)}
 
 
 @router.post("/community/game/dropball")
-def spin_dropball(data: DropballRequest):
-    return {"status": "created", "game": play_dropball(data.nickname, data.wager)}
+def spin_dropball(data: DropballRequest, account: Account = Depends(get_current_account)):
+    return {"status": "created", "game": play_dropball(account, data.wager)}
 
 
 @router.post("/community/game/runner")
-def run_runner(data: RunnerRequest):
-    return {"status": "created", "game": play_runner(data.nickname, data.wager, data.animal)}
+def run_runner(data: RunnerRequest, account: Account = Depends(get_current_account)):
+    return {"status": "created", "game": play_runner(account, data.wager, data.animal)}
 
 
 @router.post("/community/game/runner/start")
-def runner_start(data: RunnerRequest):
-    return {"status": "created", "game": start_runner(data.nickname, data.wager, data.animal)}
+def runner_start(data: RunnerRequest, account: Account = Depends(get_current_account)):
+    return {"status": "created", "game": start_runner(account, data.wager, data.animal)}
 
 
 @router.post("/community/game/runner/open")
-def runner_open(data: RunnerSessionRequest):
-    return {"status": "created", "game": open_runner(data.nickname, data.session)}
+def runner_open(data: RunnerSessionRequest, account: Account = Depends(get_current_account)):
+    return {"status": "created", "game": open_runner(account, data.session)}
 
 
 @router.post("/community/game/runner/cashout")
-def runner_cashout(data: RunnerSessionRequest):
-    return {"status": "created", "game": cashout_runner(data.nickname, data.session)}
+def runner_cashout(data: RunnerSessionRequest, account: Account = Depends(get_current_account)):
+    return {"status": "created", "game": cashout_runner(account, data.session)}
 
 
 @router.get("/community/live/messages")
@@ -708,8 +733,8 @@ def get_live_messages(limit: int = 50):
 
 
 @router.post("/community/live/messages")
-async def send_live_message(data: LiveMessageRequest):
-    message = await asyncio.to_thread(_create_live_message, data.nickname, data.body)
+async def send_live_message(data: LiveMessageRequest, account: Account = Depends(get_current_account)):
+    message = await asyncio.to_thread(_create_live_message, account, data.body)
     await live_connections.broadcast(
         {"type": "live_message", "message": message, "online_count": live_connections.online_count}
     )
@@ -718,6 +743,19 @@ async def send_live_message(data: LiveMessageRequest):
 
 @router.websocket("/community/live")
 async def live_lounge_socket(websocket: WebSocket):
+    token = websocket.query_params.get("token") or ""
+    if not token:
+        header = websocket.headers.get("authorization") or ""
+        if header.lower().startswith("bearer "):
+            token = header.split(" ", 1)[1].strip()
+    account = await asyncio.to_thread(account_from_token, token)
+    if account is None:
+        # 인증이 없으면 라운지 입장을 거절합니다(포인트 적립·대화 위조 방지).
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "message": "로그인이 필요합니다."})
+        await websocket.close(code=4401)
+        return
+
     await live_connections.connect(websocket)
     try:
         history = await asyncio.to_thread(_live_history, 50)
@@ -727,6 +765,7 @@ async def live_lounge_socket(websocket: WebSocket):
                 "messages": history,
                 "online_count": live_connections.online_count,
                 "heartbeat_seconds": 25,
+                "nickname": account.nickname,
             }
         )
         await live_connections.broadcast(
@@ -744,7 +783,7 @@ async def live_lounge_socket(websocket: WebSocket):
             try:
                 message = await asyncio.to_thread(
                     _create_live_message,
-                    str(incoming.get("nickname") or ""),
+                    account,
                     str(incoming.get("body") or ""),
                 )
                 await live_connections.broadcast(
@@ -762,22 +801,21 @@ async def live_lounge_socket(websocket: WebSocket):
 
 
 @router.post("/community/posts")
-def create_community_post(data: CommunityPostRequest):
-    nickname = _clean_text(data.nickname, 18)
+def create_community_post(data: CommunityPostRequest, account: Account = Depends(get_current_account)):
     body = _clean_text(data.body, 700)
     ticker = re.sub(r"[^A-Za-z0-9.^=-]", "", data.ticker or "").upper()[:16] or None
     payload = {
         "type": "post",
         "kind": data.kind,
-        "nickname": nickname,
+        "nickname": account.nickname,
         "body": body,
         "ticker": ticker,
         "performance": data.performance if data.kind == "proof" else None,
     }
     response = supabase.table("chat_messages").insert(
-        {"user_email": nickname, "content": _encode_payload(payload)}
+        {"user_email": account.nickname, "content": _encode_payload(payload)}
     ).execute()
-    reward = _award_points(nickname, "community_post")
+    reward = points.award_points(account, "community_post")
     return {
         "status": "created",
         "post": _decode_row((response.data or [{}])[0]),
@@ -786,10 +824,9 @@ def create_community_post(data: CommunityPostRequest):
 
 
 @router.post("/community/reactions")
-def add_community_reaction(data: CommunityReactionRequest):
+def add_community_reaction(data: CommunityReactionRequest, account: Account = Depends(get_current_account)):
     if data.reaction not in REACTION_EMOJIS:
         raise HTTPException(status_code=422, detail="지원하지 않는 반응입니다.")
-    nickname = _clean_text(data.nickname, 18)
     snapshot = _community_snapshot(60)
     if not any(post["id"] == data.post_id for post in snapshot["posts"]):
         raise HTTPException(status_code=404, detail="게시글을 찾을 수 없습니다.")
@@ -799,15 +836,20 @@ def add_community_reaction(data: CommunityReactionRequest):
         if (
             row.get("type") == "reaction"
             and row.get("post_id") == data.post_id
-            and row.get("nickname") == nickname
+            and str(row.get("nickname") or "").lower() == account.nickname.lower()
         ):
             return {"status": "already_reacted", "feed": _community_snapshot(40)}
 
     supabase.table("chat_messages").insert(
         {
-            "user_email": nickname,
+            "user_email": account.nickname,
             "content": _encode_payload(
-                {"type": "reaction", "post_id": data.post_id, "nickname": nickname, "reaction": data.reaction}
+                {
+                    "type": "reaction",
+                    "post_id": data.post_id,
+                    "nickname": account.nickname,
+                    "reaction": data.reaction,
+                }
             ),
         }
     ).execute()
@@ -815,19 +857,23 @@ def add_community_reaction(data: CommunityReactionRequest):
 
 
 @router.post("/community/comments")
-def add_community_comment(data: CommunityCommentRequest):
-    nickname = _clean_text(data.nickname, 18)
+def add_community_comment(data: CommunityCommentRequest, account: Account = Depends(get_current_account)):
     body = _clean_text(data.body, 400)
     snapshot = _community_snapshot(60)
     if not any(post["id"] == data.post_id for post in snapshot["posts"]):
         raise HTTPException(status_code=404, detail="게시글을 찾을 수 없습니다.")
     supabase.table("chat_messages").insert(
         {
-            "user_email": nickname,
+            "user_email": account.nickname,
             "content": _encode_payload(
-                {"type": "comment", "post_id": data.post_id, "nickname": nickname, "body": body}
+                {
+                    "type": "comment",
+                    "post_id": data.post_id,
+                    "nickname": account.nickname,
+                    "body": body,
+                }
             ),
         }
     ).execute()
-    reward = _award_points(nickname, "community_comment")
+    reward = points.award_points(account, "community_comment")
     return {"status": "created", "feed": _community_snapshot(40), "reward": reward}
