@@ -285,3 +285,146 @@ def test_publisher_particle_matches_final_consonant():
 def test_fallback_summary_uses_natural_korean_particle():
     summary = news_service._fallback_summary("코스피 상승", "글로벌이코노믹", [])
     assert summary["summary"].startswith("글로벌이코노믹이 전한 금융 뉴스입니다.")
+
+
+def _news_row(news_id: int, created_at: datetime, category: str = "kr_market") -> dict:
+    return {
+        "id": news_id,
+        "title": f"코스피 관련 기사 {news_id}",
+        "summary": "요약",
+        "source_url": f"https://news.example.com/{news_id}",
+        "source_name": "연합뉴스",
+        "category": category,
+        "importance": 3,
+        "created_at": created_at.isoformat(),
+    }
+
+
+def test_prune_old_news_deletes_rows_older_than_retention():
+    DB.tables["ai_news"].extend(
+        [
+            _news_row(1, NOW - timedelta(days=31)),
+            _news_row(2, NOW - timedelta(days=45)),
+            _news_row(3, NOW - timedelta(days=120)),
+        ]
+    )
+
+    deleted = news_service.prune_old_news(days=30)
+
+    assert deleted == 3
+    assert DB.tables["ai_news"] == []
+
+
+def test_prune_old_news_keeps_recent_rows():
+    DB.tables["ai_news"].extend(
+        [
+            _news_row(1, NOW - timedelta(days=90)),
+            _news_row(2, NOW - timedelta(days=29)),
+            _news_row(3, NOW - timedelta(days=1)),
+            _news_row(4, NOW),
+        ]
+    )
+
+    deleted = news_service.prune_old_news(days=30)
+
+    assert deleted == 1
+    assert sorted(row["id"] for row in DB.tables["ai_news"]) == [2, 3, 4]
+
+
+def test_prune_old_news_compares_kst_timestamps_by_instant():
+    """save_news가 KST(+09:00)로 저장한 행도 UTC 기준 30일 보관 기간으로 판단해야 합니다."""
+    kst = timezone(timedelta(hours=9))
+    DB.tables["ai_news"].extend(
+        [
+            _news_row(1, (NOW - timedelta(days=31)).astimezone(kst)),
+            _news_row(2, (NOW - timedelta(days=3)).astimezone(kst)),
+        ]
+    )
+
+    deleted = news_service.prune_old_news(days=30)
+
+    assert deleted == 1
+    assert [row["id"] for row in DB.tables["ai_news"]] == [2]
+
+
+def test_prune_old_news_is_a_noop_when_nothing_is_old():
+    DB.tables["ai_news"].append(_news_row(1, NOW - timedelta(days=2)))
+
+    assert news_service.prune_old_news(days=30) == 0
+    assert len(DB.tables["ai_news"]) == 1
+
+
+def test_fetch_and_save_news_prunes_old_rows_after_saving(monkeypatch):
+    DB.tables["ai_news"].extend(
+        [
+            _news_row(1, NOW - timedelta(days=80)),
+            _news_row(2, NOW - timedelta(days=40)),
+            _news_row(3, NOW - timedelta(days=5)),
+        ]
+    )
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (
+            [
+                {
+                    "title": CATEGORY_TITLES[category],
+                    "link": f"https://news.google.com/rss/articles/{category}",
+                    "publisher": "연합뉴스",
+                    "relatedTickers": [],
+                    "published_at": None,
+                }
+            ]
+            if category == "kr_market"
+            else [],
+            0,
+        ),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == 1
+    assert result["pruned_count"] == 2
+    remaining_dates = sorted(datetime.fromisoformat(row["created_at"]) for row in DB.tables["ai_news"])
+    assert len(remaining_dates) == 2
+    assert all(NOW - date < timedelta(days=30) for date in remaining_dates)
+
+
+def test_prune_failure_does_not_break_news_ingestion(monkeypatch):
+    original_table = DB.table
+
+    def table_with_failing_delete(name):
+        query = original_table(name)
+        if name == "ai_news":
+
+            def _raise(**kwargs):
+                raise RuntimeError("delete is not allowed")
+
+            query.delete = _raise
+        return query
+
+    monkeypatch.setattr(DB, "table", table_with_failing_delete)
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (
+            [
+                {
+                    "title": CATEGORY_TITLES[category],
+                    "link": f"https://news.google.com/rss/articles/{category}",
+                    "publisher": "연합뉴스",
+                    "relatedTickers": [],
+                    "published_at": None,
+                }
+            ]
+            if category == "kr_market"
+            else [],
+            0,
+        ),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == 1
+    assert result["pruned_count"] == 0
+    assert len(DB.tables["ai_news"]) == 1

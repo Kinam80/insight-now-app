@@ -23,8 +23,10 @@ def _parse(value: Any) -> datetime | None:
 
 
 class FakeResponse(SimpleNamespace):
-    def __init__(self, data: list[dict[str, Any]] | None = None) -> None:
-        super().__init__(data=data or [], count=len(data or []))
+    def __init__(
+        self, data: list[dict[str, Any]] | None = None, count: int | None = None
+    ) -> None:
+        super().__init__(data=data or [], count=len(data or []) if count is None else count)
 
 
 class _MissingTableError(Exception):
@@ -47,6 +49,13 @@ def _matches(row: dict[str, Any], filters: list[tuple[str, str, Any]]) -> bool:
         if op == "gte":
             if current is None or str(current) < str(value):
                 return False
+        if op == "lt":
+            current_time, value_time = _parse(current), _parse(value)
+            if current_time is not None and value_time is not None:
+                if not current_time < value_time:
+                    return False
+            elif current is None or str(current) >= str(value):
+                return False
     return True
 
 
@@ -60,6 +69,8 @@ class FakeQuery:
         self.update_payload: dict[str, Any] | None = None
         self.order_by: tuple[str, bool] | None = None
         self.limit_value: int | None = None
+        self.delete_mode = False
+        self.delete_returning = "representation"
 
     # --- builder ---
     def select(self, columns: str = "*") -> "FakeQuery":
@@ -74,6 +85,13 @@ class FakeQuery:
         self.update_payload = payload
         return self
 
+    def delete(
+        self, *, count: str | None = None, returning: str = "representation"
+    ) -> "FakeQuery":
+        self.delete_mode = True
+        self.delete_returning = returning
+        return self
+
     def eq(self, column: str, value: Any) -> "FakeQuery":
         self.filters.append(("eq", column, value))
         return self
@@ -84,6 +102,10 @@ class FakeQuery:
 
     def gte(self, column: str, value: Any) -> "FakeQuery":
         self.filters.append(("gte", column, value))
+        return self
+
+    def lt(self, column: str, value: Any) -> "FakeQuery":
+        self.filters.append(("lt", column, value))
         return self
 
     def order(self, column: str, desc: bool = False) -> "FakeQuery":
@@ -139,6 +161,12 @@ class FakeQuery:
                         "'reward_redemptions' in the schema cache",
                     }
                 )
+
+        if self.delete_mode:
+            removed = [dict(row) for row in rows if _matches(row, self.filters)]
+            rows[:] = [row for row in rows if not _matches(row, self.filters)]
+            keep_body = self.delete_returning != "minimal"
+            return FakeResponse(removed if keep_body else [], count=len(removed))
 
         if self.insert_payload is not None:
             payload = dict(self.insert_payload)

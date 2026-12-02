@@ -55,6 +55,8 @@ MAX_ITEMS_PER_QUERY = 8
 # 한 번의 수집에서 카테고리별로 저장할 최대 기사 수(번역 비용·실행 시간을 제한합니다).
 MAX_ITEMS_PER_CATEGORY = 6
 MAX_ARTICLE_AGE_DAYS = 3
+# 화면·레포트에 쓰이지 않는 오래된 기사는 저장소에 계속 쌓이므로 30일이 지나면 정리합니다.
+NEWS_RETENTION_DAYS = 30
 # 시장 전반·상장기업·핵심 산업에 직접 관련되지 않은 Yahoo 제휴 보도자료는 앱에 저장하지 않습니다.
 MARKET_RELEVANCE_KEYWORDS = (
     "stock", "stocks", "shares", "equity", "earnings", "revenue", "profit", "guidance",
@@ -488,7 +490,39 @@ def _refresh_existing_korean_news(limit: int = 20) -> int:
     return updated_count
 
 
+def prune_old_news(days: int = NEWS_RETENTION_DAYS) -> int:
+    """보관 기간(days)이 지난 ai_news 행을 삭제하고 삭제 건수를 돌려줍니다.
+
+    정리는 수집을 보조하는 작업이므로 실패해도 예외를 올리지 않습니다.
+    뉴스 수집이 실패하거나 새 기사가 없어도 호출되어 저장소가 무한히 커지지 않게 합니다.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    try:
+        response = (
+            supabase.table("ai_news")
+            .delete(count="exact", returning="minimal")
+            .lt("created_at", cutoff)
+            .execute()
+        )
+    except Exception as exc:
+        print(f"⚠️ 오래된 뉴스 정리 실패: {type(exc).__name__}")
+        return 0
+    deleted = getattr(response, "count", None)
+    if deleted is None:
+        deleted = len(getattr(response, "data", None) or [])
+    deleted_count = int(deleted or 0)
+    print(f"🧹 {days}일이 지난 뉴스 {deleted_count}건 정리 완료")
+    return deleted_count
+
+
 def fetch_and_save_news() -> dict[str, int]:
+    """최신 금융 뉴스를 수집·저장한 뒤 보관 기간이 지난 기사를 정리합니다."""
+    result = _ingest_news()
+    result["pruned_count"] = prune_old_news()
+    return result
+
+
+def _ingest_news() -> dict[str, int]:
     """구글 뉴스·Yahoo Finance 최신 금융 뉴스를 수집하고 Gemini 한국어 요약을 저장합니다.
 
     중복 확인과 저장을 배치화하여 서버 시작 직후의 일시적인 DB 연결 오류가
