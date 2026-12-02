@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.core.security import create_access_token  # noqa: E402
 from app.routers import chat  # noqa: E402
-from app.services import points  # noqa: E402
+from app.services import chips, points  # noqa: E402
 from app.tests.fake_env import DB, reset  # noqa: E402
 
 app = FastAPI()
@@ -46,21 +46,39 @@ def make_account(nickname: str, *, role: str = "free") -> dict:
     }
 
 
-def seed_balance(account: dict, amount: int) -> None:
-    """원장에 시작 잔액을 넣습니다(레거시 저장소가 아닌 원장 직접 기록)."""
-    points.append_points(
-        points.Account(key=f"user:{account['id']}", nickname=account["nickname"], user_id=account["id"]),
-        amount,
-        "seed",
-        reason="테스트 지급",
-        dedupe_key=f"seed:{account['id']}:{amount}",
+def account_of(account: dict) -> points.Account:
+    return points.Account(
+        key=f"user:{account['id']}", nickname=account["nickname"], user_id=account["id"]
     )
 
 
+def seed_chips(account: dict, amount: int) -> None:
+    """게임 칩을 넣습니다(시작 칩 500은 자동 지급되므로 그 위에 더합니다)."""
+    acc = account_of(account)
+    chips.ensure_starter(acc)
+    chips.append(
+        acc,
+        amount,
+        "seed",
+        reason="테스트 칩 지급",
+        dedupe_key=f"chip-seed:{account['id']}:{amount}",
+    )
+
+
+def drain_chips(account: dict) -> None:
+    acc = account_of(account)
+    current = chips.balance(acc)
+    if current:
+        chips.append(acc, -current, "seed_drain", reason="테스트 칩 소진")
+
+
 def balance_of(account: dict) -> int:
-    return points.profile(
-        points.Account(key=f"user:{account['id']}", nickname=account["nickname"], user_id=account["id"])
-    )["points"]
+    """리워드 포인트 잔액."""
+    return points.profile(account_of(account))["points"]
+
+
+def chips_of(account: dict) -> int:
+    return chips.balance(account_of(account))
 
 
 def _reset_db() -> None:
@@ -81,8 +99,9 @@ def test_rules_are_public() -> None:
 def test_slot_spin_records_ledger_and_board() -> None:
     _reset_db()
     account = make_account("테스트개미")
-    seed_balance(account, 100)
-    before = balance_of(account)
+    seed_chips(account, 100)
+    before = chips_of(account)
+    points_before = balance_of(account)
     response = client.post(
         "/api/chat/community/game/slot777",
         json={"nickname": account["nickname"], "wager": 5},
@@ -92,7 +111,11 @@ def test_slot_spin_records_ledger_and_board() -> None:
     game = response.json()["game"]
     assert len(game["board"]) == 9
     assert game["net"] == game["payout"] - 5
-    assert game["profile"]["points"] == before + game["net"]
+    # 게임은 칩으로만 정산되고, 리워드 포인트는 그대로입니다.
+    assert game["chips"]["balance"] == before + game["net"]
+    assert game["chip_balance"] == before + game["net"]
+    assert game["profile"]["points"] == points_before
+    assert balance_of(account) == points_before
     assert game["profile"]["nickname"] == account["nickname"]
     if game["winning_line"]:
         symbols = {game["board"][index] for index in game["winning_line"]}
@@ -100,14 +123,15 @@ def test_slot_spin_records_ledger_and_board() -> None:
         assert game["payout"] == 5 * game["multiplier"]
     else:
         assert game["payout"] == 0
-    ledger = DB.ledger_rows(f"user:{account['id']}")
+    ledger = DB.chip_rows(f"user:{account['id']}")
     assert any(row["action"] == "slot_spin" and row["wager"] == 5 for row in ledger)
+    assert not any(row["action"] == "slot_spin" for row in DB.ledger_rows(f"user:{account['id']}"))
 
 
 def test_dropball_endpoint_path_matches_bucket() -> None:
     _reset_db()
     account = make_account("드랍개미")
-    seed_balance(account, 100)
+    seed_chips(account, 100)
     game = client.post(
         "/api/chat/community/game/dropball",
         json={"nickname": account["nickname"], "wager": 5},
@@ -121,12 +145,14 @@ def test_dropball_endpoint_path_matches_bucket() -> None:
 def test_wager_cannot_exceed_balance_or_cap() -> None:
     _reset_db()
     account = make_account("가난개미")
+    drain_chips(account)
     response = client.post(
         "/api/chat/community/game/slot777",
         json={"nickname": account["nickname"], "wager": 5},
         headers=account["headers"],
     )
     assert response.status_code == 422, response.text
+    assert "칩이 부족" in response.json()["detail"]
     over = client.post(
         "/api/chat/community/game/slot777",
         json={"nickname": account["nickname"], "wager": 50},
@@ -138,7 +164,8 @@ def test_wager_cannot_exceed_balance_or_cap() -> None:
 def test_runner_decision_flow_settles_once() -> None:
     _reset_db()
     account = make_account("러너개미")
-    seed_balance(account, 100)
+    seed_chips(account, 100)
+    before = chips_of(account)
 
     start = client.post(
         "/api/chat/community/game/runner/start",
@@ -146,7 +173,7 @@ def test_runner_decision_flow_settles_once() -> None:
         headers=account["headers"],
     ).json()["game"]
     assert start["opened"] == 0
-    assert balance_of(account) == 90, "참가 시점에 베팅이 차감되어야 합니다."
+    assert chips_of(account) == before - 10, "참가 시점에 베팅 칩이 차감되어야 합니다."
 
     session = start["session"]
     for _ in range(chat.arcade_engine.RUNNER_BOXES):
@@ -157,12 +184,12 @@ def test_runner_decision_flow_settles_once() -> None:
         ).json()["game"]
         if step["result"] == "bust":
             assert step["net"] == -10
-            assert balance_of(account) == 90
+            assert chips_of(account) == before - 10
             return
         opened = step["opened"]
         assert step["multiplier"] == chat.arcade_engine.RUNNER_MULTIPLIERS[opened - 1]
         if step["auto_cashout"]:
-            assert balance_of(account) == 90 + step["payout"]
+            assert chips_of(account) == before - 10 + step["payout"]
             return
         session = step["session"]
 
@@ -172,13 +199,13 @@ def test_runner_decision_flow_settles_once() -> None:
         headers=account["headers"],
     ).json()["game"]
     assert cash["payout"] == chat.arcade_engine.runner_payout(10, cash["opened"])
-    assert balance_of(account) == 90 + cash["payout"]
+    assert chips_of(account) == before - 10 + cash["payout"]
 
 
 def test_runner_double_cashout_is_rejected() -> None:
     _reset_db()
     account = make_account("정산개미")
-    seed_balance(account, 100)
+    seed_chips(account, 100)
 
     original_open = chat.arcade_engine.open_runner_box
 
@@ -207,14 +234,14 @@ def test_runner_double_cashout_is_rejected() -> None:
             headers=account["headers"],
         )
         assert first.status_code == 200, first.text
-        paid = balance_of(account)
+        paid = chips_of(account)
         second = client.post(
             "/api/chat/community/game/runner/cashout",
             json={"nickname": account["nickname"], "session": step["session"]},
             headers=account["headers"],
         )
         assert second.status_code == 422, "같은 세션으로 두 번 정산되면 안 됩니다."
-        assert balance_of(account) == paid
+        assert chips_of(account) == paid
     finally:
         chat.arcade_engine.open_runner_box = original_open
 
@@ -222,7 +249,8 @@ def test_runner_double_cashout_is_rejected() -> None:
 def test_runner_auto_cashout_on_last_box() -> None:
     _reset_db()
     account = make_account("완주개미")
-    seed_balance(account, 100)
+    seed_chips(account, 100)
+    before = chips_of(account)
 
     original_open = chat.arcade_engine.open_runner_box
 
@@ -249,7 +277,7 @@ def test_runner_auto_cashout_on_last_box() -> None:
             session = step.get("session") or session
         assert step["auto_cashout"] is True
         assert step["payout"] == chat.arcade_engine.runner_payout(10, chat.arcade_engine.RUNNER_BOXES)
-        assert balance_of(account) == 90 + step["payout"]
+        assert chips_of(account) == before - 10 + step["payout"]
         again = client.post(
             "/api/chat/community/game/runner/open",
             json={"nickname": account["nickname"], "session": session},
@@ -264,7 +292,7 @@ def test_runner_rejects_other_users_session() -> None:
     _reset_db()
     owner = make_account("주인개미")
     thief = make_account("다른개미")
-    seed_balance(owner, 100)
+    seed_chips(owner, 100)
     start = client.post(
         "/api/chat/community/game/runner/start",
         json={"nickname": owner["nickname"], "wager": 5, "animal": "고양이"},
@@ -281,7 +309,7 @@ def test_runner_rejects_other_users_session() -> None:
 def test_runner_session_tampering_rejected() -> None:
     _reset_db()
     account = make_account("해커개미")
-    seed_balance(account, 100)
+    seed_chips(account, 100)
     start = client.post(
         "/api/chat/community/game/runner/start",
         json={"nickname": account["nickname"], "wager": 5, "animal": "고양이"},
@@ -300,7 +328,7 @@ def test_runner_session_tampering_rejected() -> None:
 def test_legacy_runner_endpoint_still_works() -> None:
     _reset_db()
     account = make_account("구버전개미")
-    seed_balance(account, 100)
+    seed_chips(account, 100)
     game = client.post(
         "/api/chat/community/game/runner",
         json={"nickname": account["nickname"], "wager": 5, "animal": "토끼"},

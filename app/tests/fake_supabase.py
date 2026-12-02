@@ -96,6 +96,11 @@ class FakeQuery:
                     : self.limit_value
                 ]
                 return FakeResponse(selected)
+            if self.table == "chip_balances" and db.chips_present:
+                selected = [row for row in db.chip_balances() if _matches(row, self.filters)][
+                    : self.limit_value
+                ]
+                return FakeResponse(selected)
             raise _MissingTableError(self.table)
 
         rows = db.tables[self.table]
@@ -168,6 +173,8 @@ class FakeRpc:
             )
         if self.name == "point_ledger_append":
             return FakeResponse([self.db.append_ledger(self.params)])
+        if self.name == "chip_ledger_append":
+            return FakeResponse([self.db.append_chip_ledger(self.params)])
         if self.name == "point_leaderboard":
             limit = int(self.params.get("p_limit") or 20)
             return FakeResponse(
@@ -203,10 +210,16 @@ class FakeSupabase:
             "users": [],
             "point_ledger": [],
             "user_point_status": [],
+            "chip_ledger": [],
+            "user_honor_items": [],
+            "reward_redemptions": [],
         }
         self.ledger_present = True
         self.ledger_status_column = True
         self.status_table_present = True
+        self.chips_present = True
+        self.honor_present = True
+        self.redemptions_present = True
         self.rpc_enabled = True
         self._ids: dict[str, itertools.count] = {}
         self.supabase_users: dict[str, Any] = {}
@@ -222,6 +235,12 @@ class FakeSupabase:
             raise _MissingTableError(name)
         if name == "user_point_status" and not self.status_table_present:
             raise _MissingTableError(name)
+        if name == "chip_ledger" and not self.chips_present:
+            raise _MissingTableError(name)
+        if name == "user_honor_items" and not self.honor_present:
+            raise _MissingTableError(name)
+        if name == "reward_redemptions" and not self.redemptions_present:
+            raise _MissingTableError(name)
         return FakeQuery(self, name)
 
     def rpc(self, name: str, params: dict[str, Any] | None = None) -> FakeRpc:
@@ -235,12 +254,18 @@ class FakeSupabase:
         self.ledger_present = True
         self.ledger_status_column = True
         self.status_table_present = True
+        self.chips_present = True
+        self.honor_present = True
+        self.redemptions_present = True
         self.rpc_enabled = True
 
     def clear_points(self) -> None:
         self.tables["chat_messages"].clear()
         self.tables["point_ledger"].clear()
         self.tables["user_point_status"].clear()
+        self.tables["chip_ledger"].clear()
+        self.tables["user_honor_items"].clear()
+        self.tables["reward_redemptions"].clear()
 
     def add_user(self, user_id: str, email: str, nickname: str, role: str = "free") -> None:
         self.tables["users"].append(
@@ -426,4 +451,81 @@ class FakeSupabase:
             "applied": True,
             "entry_status": status_value,
             "status_reason": status_reason,
+        }
+
+    # --- 게임 칩(chip_ledger) ---
+    def chip_balances(self) -> list[dict[str, Any]]:
+        totals: dict[str, int] = {}
+        nicknames: dict[str, str] = {}
+        entries: dict[str, int] = {}
+        for row in self.tables["chip_ledger"]:
+            key = str(row.get("account_key"))
+            totals[key] = totals.get(key, 0) + int(row.get("delta") or 0)
+            entries[key] = entries.get(key, 0) + 1
+            if row.get("nickname"):
+                nicknames[key] = str(row["nickname"])
+        result = [
+            {
+                "account_key": key,
+                "balance": value,
+                "entries": entries.get(key, 0),
+                "nickname": nicknames.get(key),
+            }
+            for key, value in totals.items()
+        ]
+        result.sort(key=lambda item: item["balance"], reverse=True)
+        return result
+
+    def chip_rows(self, account_key: str | None = None) -> list[dict[str, Any]]:
+        rows = self.tables["chip_ledger"]
+        if account_key is None:
+            return rows
+        return [row for row in rows if row.get("account_key") == account_key]
+
+    def chip_balance_of(self, account_key: str) -> int:
+        return sum(
+            int(row.get("delta") or 0)
+            for row in self.tables["chip_ledger"]
+            if row.get("account_key") == account_key
+        )
+
+    def append_chip_ledger(self, params: dict[str, Any]) -> dict[str, Any]:
+        account_key = params["p_account_key"]
+        delta = int(params.get("p_delta") or 0)
+        current = self.chip_balance_of(account_key)
+        min_balance = params.get("p_min_balance")
+        if min_balance is not None and current + delta < int(min_balance):
+            raise Exception({"code": "P0001", "message": "INSUFFICIENT_CHIPS"})
+
+        dedupe_key = params.get("p_dedupe_key")
+        if dedupe_key and any(
+            row.get("dedupe_key") == dedupe_key for row in self.tables["chip_ledger"]
+        ):
+            return {
+                "balance": current,
+                "entry_id": None,
+                "applied": False,
+            }
+
+        row = {
+            "id": self.next_id("chip_ledger"),
+            "account_key": account_key,
+            "nickname": params.get("p_nickname"),
+            "delta": delta,
+            "action": params.get("p_action"),
+            "reason": params.get("p_reason"),
+            "game": params.get("p_game"),
+            "wager": params.get("p_wager"),
+            "payout": params.get("p_payout"),
+            "session_id": params.get("p_session_id"),
+            "stage": params.get("p_stage"),
+            "dedupe_key": dedupe_key,
+            "metadata": params.get("p_metadata") or {},
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.tables["chip_ledger"].append(row)
+        return {
+            "balance": self.chip_balance_of(account_key),
+            "entry_id": row["id"],
+            "applied": True,
         }

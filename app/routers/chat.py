@@ -18,7 +18,7 @@ from app.core.auth import (
 )
 from app.core.security import JWT_SECRET
 from app.database import supabase_admin as supabase
-from app.services import arcade_engine, points
+from app.services import arcade_engine, blackjack, chips, honor, points, rewards
 from app.services.points import Account
 
 router = APIRouter(prefix="/chat", tags=["투자 커뮤니티"])
@@ -38,6 +38,13 @@ SLOT_DAILY_WAGER_CAP = GAME_DAILY_WAGER_CAP
 GAME_RULES = arcade_engine.GAME_RULES
 POINT_RULES = points.POINT_RULES
 LEVELS = points.LEVELS
+
+# 보상형 광고 정책 — 1회 5P, 30초 쿨다운, 하루 5회(25P) 상한.
+ADS_ACTION = "rewarded_ad"
+ADS_REWARD_POINTS = 5
+ADS_COOLDOWN_SECONDS = 30
+ADS_DAILY_CAP = points.DAILY_EARN_CAPS[ADS_ACTION]
+ADS_DAILY_LIMIT = ADS_DAILY_CAP // ADS_REWARD_POINTS
 _recent_live_messages: dict[str, float] = {}
 
 
@@ -87,10 +94,14 @@ class NicknameUpdateRequest(BaseModel):
 class CommunityPostRequest(BaseModel):
     # nickname은 구버전 앱 호환용입니다. 실제 작성자는 Authorization 토큰으로 확인합니다.
     nickname: str | None = Field(default=None, min_length=2, max_length=18)
-    kind: Literal["proof", "lounge", "prediction"]
+    kind: Literal["proof", "lounge", "prediction", "stock_brag"]
     body: str = Field(min_length=1, max_length=700)
     ticker: str | None = Field(default=None, max_length=16)
     performance: float | None = Field(default=None, ge=-100.0, le=10000.0)
+    # 수익 자랑 글의 구조화 필드(구앱은 performance만 보냅니다).
+    return_pct: float | None = Field(default=None, ge=-100.0, le=10000.0)
+    ticker_or_label: str | None = Field(default=None, max_length=24)
+    verification_note: str | None = Field(default=None, max_length=200)
 
 
 class CommunityReactionRequest(BaseModel):
@@ -129,6 +140,37 @@ class RunnerRequest(BaseModel):
 class RunnerSessionRequest(BaseModel):
     nickname: str | None = Field(default=None, min_length=2, max_length=18)
     session: str = Field(min_length=8, max_length=2048)
+
+
+class BlackjackStartRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    wager: int = Field(ge=arcade_engine.BLACKJACK_MIN_WAGER, le=arcade_engine.BLACKJACK_MAX_WAGER)
+
+
+class BlackjackSessionRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    session: str = Field(min_length=8, max_length=64)
+
+
+class AdRewardRequest(BaseModel):
+    # 광고 SDK가 발급한 1회용 식별자. 같은 값으로는 한 번만 적립됩니다.
+    ad_session: str = Field(min_length=4, max_length=64)
+    ad_unit: str | None = Field(default=None, max_length=40)
+
+
+class RedemptionRequest(BaseModel):
+    reward_id: str = Field(min_length=1, max_length=40)
+    note: str | None = Field(default=None, max_length=200)
+
+
+class HonorUnlockRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=40)
+    request_id: str | None = Field(default=None, max_length=64)
+
+
+class HonorEquipRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=40)
+    equipped: bool = True
 
 
 def _clean_text(value: str, limit: int) -> str:
@@ -319,6 +361,9 @@ def _community_snapshot(limit: int = 40) -> dict[str, Any]:
                 "body": post.get("body", ""),
                 "ticker": post.get("ticker"),
                 "performance": post.get("performance"),
+                "category": post.get("category"),
+                "return_pct": post.get("return_pct"),
+                "verification_note": post.get("verification_note"),
                 "created_at": post.get("created_at"),
                 "reactions": counts,
                 "reaction_total": reaction_total,
@@ -404,13 +449,19 @@ def post_my_checkin(account: Account = Depends(get_active_account)):
 
 @router.get("/community/me")
 def get_my_community_profile(account: Account = Depends(get_current_account)):
-    """로그인한 계정의 커뮤니티 프로필(닉네임·잔액·레벨)입니다."""
+    """로그인한 계정의 커뮤니티 프로필(닉네임·리워드 포인트·게임 칩·명예 아이템)입니다."""
     return {
         "status": "success",
         "nickname": account.nickname,
         "email": account.email,
         "role": account.role,
         "profile": _account_profile(account),
+        "chips": {
+            "balance": chips.balance(account),
+            "storage": chips.storage_mode(),
+            "daily": chips.daily_status(account),
+        },
+        "honor": honor.equipped_summary(account),
         "storage": points.storage_mode(),
     }
 
@@ -456,21 +507,36 @@ def get_community_profile(nickname: str, account: Account | None = Depends(get_o
     return {"status": "success", "profile": points.profile(target, allow_import=is_self)}
 
 
-def _validate_game_wager(account: Account, wager: int) -> tuple[int, int]:
-    if wager < 1 or wager > GAME_MAX_WAGER:
-        raise HTTPException(status_code=422, detail=f"한 번에 {GAME_MAX_WAGER}P까지 사용할 수 있습니다.")
-    current = max(0, points.balance(account))
+def _validate_game_wager(account: Account, wager: int, max_wager: int = GAME_MAX_WAGER) -> tuple[int, int]:
+    """게임 베팅은 리워드 포인트가 아니라 게임 칩으로 검증합니다."""
+    if wager < 1 or wager > max_wager:
+        raise HTTPException(status_code=422, detail=f"한 번에 {max_wager}칩까지 사용할 수 있습니다.")
+    try:
+        points.require_active(account)
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+    current = max(0, chips.balance(account))
     if current < wager:
-        raise HTTPException(status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다.")
-    return current, points.wager_used_today(account)
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"게임 칩이 부족합니다. 현재 {current}칩입니다. "
+                "매일 무료 칩을 받으면 계속 즐길 수 있습니다."
+            ),
+        )
+    return current, chips.wager_used_today(account)
 
 
 def _game_response(account: Account, result: dict[str, Any], wager: int, reason: str, used_before: int, game: str) -> dict[str, Any]:
-    """게임 1회 결과를 원장에 기록하고 앱이 쓰는 형태로 돌려줍니다."""
+    """게임 1회 결과를 칩 원장에 기록하고 앱이 쓰는 형태로 돌려줍니다.
+
+    리워드 포인트(`point_ledger`)에는 어떤 행도 쓰지 않습니다. 응답의
+    `profile`은 리워드 포인트 프로필(변동 없음)이고, 게임 잔액은 `chips`입니다.
+    """
     net = int(result["net"])
     payout = int(result.get("payout") or 0)
     try:
-        outcome = points.append_points(
+        outcome = chips.append(
             account,
             net,
             game,
@@ -480,26 +546,26 @@ def _game_response(account: Account, result: dict[str, Any], wager: int, reason:
             payout=max(0, payout),
             min_balance=0,
         )
-    except points.InsufficientPoints as exc:
-        current = max(0, points.balance(account))
+    except chips.InsufficientChips as exc:
+        current = max(0, chips.balance(account))
         raise HTTPException(
-            status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다."
+            status_code=422, detail=f"게임 칩이 부족합니다. 현재 {current}칩입니다."
         ) from exc
-    except points.AccountBlocked as exc:
-        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
-    held = outcome.held
+    chip_balance = outcome.balance
     return {
         **result,
         "wager": wager,
         "net": net,
-        "daily_wager_used": points.wager_used_today(account),
+        "chips": {"balance": chip_balance, "storage": chips.storage_mode()},
+        "chip_balance": chip_balance,
+        "daily_wager_used": chips.wager_used_today(account),
         "daily_wager_cap": None,
         "daily_wager_used_before": used_before,
-        "entry_status": outcome.status,
-        "held": held,
-        "hold_reason": outcome.status_reason,
-        "hold_message": points.hold_reason_text(outcome.status_reason) if held else None,
-        "profile": _account_profile(account, outcome.balance),
+        "entry_status": points.ENTRY_POSTED,
+        "held": False,
+        "hold_reason": None,
+        "hold_message": None,
+        "profile": _account_profile(account),
     }
 
 
@@ -610,8 +676,8 @@ def start_runner(account: Account, wager: int, animal: str) -> dict[str, Any]:
     state = arcade_engine.read_runner_session(session["session"], _runner_secret())
     session_id = str(state["j"])
     try:
-        # 참가 시점에 베팅 포인트를 차감해, 중간에 앱을 닫아도 정산이 어긋나지 않게 합니다.
-        outcome = points.append_points(
+        # 참가 시점에 베팅 칩을 차감해, 중간에 앱을 닫아도 정산이 어긋나지 않게 합니다.
+        outcome = chips.append(
             account,
             -wager,
             "runner",
@@ -623,21 +689,21 @@ def start_runner(account: Account, wager: int, animal: str) -> dict[str, Any]:
             dedupe_key=f"runner:{session_id}:bet",
             min_balance=0,
         )
-    except points.InsufficientPoints as exc:
-        current = max(0, points.balance(account))
+    except chips.InsufficientChips as exc:
+        current = max(0, chips.balance(account))
         raise HTTPException(
-            status_code=422, detail=f"포인트가 부족합니다. 현재 잔액은 {current}P입니다."
+            status_code=422, detail=f"게임 칩이 부족합니다. 현재 {current}칩입니다."
         ) from exc
-    except points.DuplicateEntry as exc:
+    except chips.DuplicateChipEntry as exc:
         raise HTTPException(status_code=409, detail="이미 참가한 게임입니다.") from exc
-    except points.AccountBlocked as exc:
-        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
     return {
         **session,
         "rules": GAME_RULES["runner"],
-        "daily_wager_used": points.wager_used_today(account),
+        "chips": {"balance": outcome.balance, "storage": chips.storage_mode()},
+        "chip_balance": outcome.balance,
+        "daily_wager_used": chips.wager_used_today(account),
         "daily_wager_used_before": used_today,
-        "profile": _account_profile(account, outcome.balance),
+        "profile": _account_profile(account),
     }
 
 
@@ -648,13 +714,13 @@ def open_runner(account: Account, session_token: str) -> dict[str, Any]:
         if not _runner_owns(state, account):
             raise ValueError("다른 사용자의 게임 세션입니다.")
         session_id = str(state.get("j"))
-        if points.has_settlement(account, session_id):
+        if chips.has_dedupe(account, f"runner:{session_id}:settle"):
             raise ValueError("이미 정산이 끝난 게임입니다.")
         box_index = int(state.get("s") or 0) + 1
         # 상자를 열기 전에 "이 순번은 이미 썼다"를 원자적으로 기록합니다.
         # 같은 세션 토큰으로 결과가 나올 때까지 다시 굴리는 것을 막습니다.
         try:
-            points.append_points(
+            chips.append(
                 account,
                 0,
                 "runner",
@@ -665,48 +731,43 @@ def open_runner(account: Account, session_token: str) -> dict[str, Any]:
                 dedupe_key=f"runner:{session_id}:open:{box_index}",
                 metadata={"opened": box_index},
             )
-        except points.DuplicateEntry as exc:
+        except chips.DuplicateChipEntry as exc:
             raise ValueError("이미 연 상자입니다. 화면을 새로 고친 뒤 이어서 진행해 주세요.") from exc
-        except points.AccountBlocked as exc:
-            raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
         result = arcade_engine.open_runner_box(session_token, secret)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if result["result"] == "bust":
-        try:
-            points.append_points(
-                account,
-                0,
-                "runner",
-                reason=f"러닝 배틀 · {result['opened']}번째 상자 폭탄",
-                game="runner",
-                session_id=session_id,
-                stage="bust",
-                dedupe_key=f"runner:{session_id}:settle",
-                metadata={"opened": result["opened"]},
-            )
-        except points.AccountBlocked as exc:
-            raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+        chips.append(
+            account,
+            0,
+            "runner",
+            reason=f"러닝 배틀 · {result['opened']}번째 상자 폭탄",
+            game="runner",
+            session_id=session_id,
+            stage="bust",
+            dedupe_key=f"runner:{session_id}:settle",
+            metadata={"opened": result["opened"]},
+        )
     elif result.get("auto_cashout"):
-        try:
-            points.append_points(
-                account,
-                int(result.get("payout") or 0),
-                "runner",
-                reason=f"러닝 배틀 · {result['opened']}개 통과 자동 정산",
-                game="runner",
-                payout=int(result.get("payout") or 0),
-                session_id=session_id,
-                stage="cashout",
-                dedupe_key=f"runner:{session_id}:settle",
-                metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
-            )
-        except points.AccountBlocked as exc:
-            raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+        chips.append(
+            account,
+            int(result.get("payout") or 0),
+            "runner",
+            reason=f"러닝 배틀 · {result['opened']}개 통과 자동 정산",
+            game="runner",
+            payout=int(result.get("payout") or 0),
+            session_id=session_id,
+            stage="cashout",
+            dedupe_key=f"runner:{session_id}:settle",
+            metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
+        )
+    chip_balance = chips.balance(account)
     return {
         **result,
         "rules": GAME_RULES["runner"],
+        "chips": {"balance": chip_balance, "storage": chips.storage_mode()},
+        "chip_balance": chip_balance,
         "profile": _account_profile(account),
     }
 
@@ -718,14 +779,14 @@ def cashout_runner(account: Account, session_token: str) -> dict[str, Any]:
         if not _runner_owns(state, account):
             raise ValueError("다른 사용자의 게임 세션입니다.")
         session_id = str(state.get("j"))
-        if points.has_settlement(account, session_id):
+        if chips.has_dedupe(account, f"runner:{session_id}:settle"):
             raise ValueError("이미 정산이 끝난 게임입니다.")
         result = arcade_engine.cashout_runner(session_token, secret)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     try:
-        points.append_points(
+        chips.append(
             account,
             int(result["payout"]),
             "runner",
@@ -737,26 +798,46 @@ def cashout_runner(account: Account, session_token: str) -> dict[str, Any]:
             dedupe_key=f"runner:{session_id}:settle",
             metadata={"opened": result["opened"], "multiplier": result["multiplier"]},
         )
-    except points.DuplicateEntry as exc:
+    except chips.DuplicateChipEntry as exc:
         raise HTTPException(status_code=422, detail="이미 정산이 끝난 게임입니다.") from exc
-    except points.AccountBlocked as exc:
-        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+    chip_balance = chips.balance(account)
     return {
         **result,
         "rules": GAME_RULES["runner"],
+        "chips": {"balance": chip_balance, "storage": chips.storage_mode()},
+        "chip_balance": chip_balance,
         "profile": _account_profile(account),
     }
 
 
 @router.get("/community/game/profile/{nickname}")
 def get_game_profile(nickname: str, account: Account = Depends(get_current_account)):
-    """아케이드 잔액은 로그인한 계정 기준으로만 돌려줍니다(닉네임 위조 방지)."""
-    return {"status": "success", "profile": _account_profile(account), "rules": list(GAME_RULES.values())}
+    """아케이드 이용 상태를 로그인한 계정 기준으로만 돌려줍니다(닉네임 위조 방지)."""
+    return {
+        "status": "success",
+        "profile": _account_profile(account),
+        "chips": {
+            "balance": chips.balance(account),
+            "storage": chips.storage_mode(),
+            "daily": chips.daily_status(account),
+            "wager_used_today": chips.wager_used_today(account),
+        },
+        "rules": list(GAME_RULES.values()),
+    }
 
 
 @router.get("/community/game/rules")
 def get_game_rules():
-    return {"status": "success", "games": GAME_RULES, "notice": "현금화·환전·양도 불가 포인트 전용 게임이며, 1회 베팅 상한과 잔액 범위 안에서 이용합니다."}
+    return {
+        "status": "success",
+        "games": GAME_RULES,
+        "currency": "game_chips",
+        "reward_points_usable": False,
+        "notice": (
+            "게임은 리워드 포인트와 분리된 게임 칩으로만 이용합니다. "
+            "칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다."
+        ),
+    }
 
 
 @router.post("/community/game/slot")
@@ -793,6 +874,374 @@ def runner_open(data: RunnerSessionRequest, account: Account = Depends(get_activ
 @router.post("/community/game/runner/cashout")
 def runner_cashout(data: RunnerSessionRequest, account: Account = Depends(get_active_account)):
     return {"status": "created", "game": cashout_runner(account, data.session)}
+
+
+def _blackjack_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, blackjack.NotSessionOwner):
+        return HTTPException(status_code=403, detail=str(exc))
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+def _blackjack_response(account: Account, view: dict[str, Any], used_before: int | None = None) -> dict[str, Any]:
+    """블랙잭 세션 상태를 앱 형태로 돌려주고, 정산된 판은 칩으로 지급합니다.
+
+    지급은 세션 id 기반 dedupe 키로 한 번만 기록되므로, 응답이 유실되어 같은
+    요청이 다시 와도 칩이 중복 지급되지 않습니다.
+    """
+    if view["state"] == "settled" and int(view.get("payout") or 0) > 0:
+        try:
+            chips.append(
+                account,
+                int(view["payout"]),
+                "blackjack",
+                reason=f"블랙잭 · {view.get('result')}",
+                game="blackjack",
+                wager=int(view["wager"]),
+                payout=int(view["payout"]),
+                session_id=view["session"],
+                stage="settle",
+                dedupe_key=f"blackjack:{view['session']}:settle",
+                metadata={"result": view.get("result"), "bet": int(view["bet"])},
+            )
+        except chips.DuplicateChipEntry:
+            pass
+    chip_balance = chips.balance(account)
+    response = {
+        **view,
+        "chips": {"balance": chip_balance, "storage": chips.storage_mode()},
+        "chip_balance": chip_balance,
+        "profile": _account_profile(account),
+    }
+    if used_before is not None:
+        response["daily_wager_used"] = chips.wager_used_today(account)
+        response["daily_wager_used_before"] = used_before
+    return response
+
+
+def _start_blackjack(account: Account, wager: int) -> dict[str, Any]:
+    _, used_before = _validate_game_wager(account, wager, arcade_engine.BLACKJACK_MAX_WAGER)
+    try:
+        view = blackjack.start(account.key, wager)
+    except blackjack.InvalidAction as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        chips.append(
+            account,
+            -wager,
+            "blackjack",
+            reason="블랙잭 · 베팅",
+            game="blackjack",
+            wager=wager,
+            session_id=view["session"],
+            stage="bet",
+            dedupe_key=f"blackjack:{view['session']}:bet",
+            min_balance=0,
+        )
+    except chips.InsufficientChips as exc:
+        blackjack.drop(view["session"])
+        current = max(0, chips.balance(account))
+        raise HTTPException(
+            status_code=422, detail=f"게임 칩이 부족합니다. 현재 {current}칩입니다."
+        ) from exc
+    return {"status": "created", "game": _blackjack_response(account, view, used_before)}
+
+
+@router.post("/community/game/blackjack/start")
+def blackjack_start(data: BlackjackStartRequest, account: Account = Depends(get_active_account)):
+    return _start_blackjack(account, data.wager)
+
+
+@router.post("/community/game/blackjack/hit")
+def blackjack_hit(data: BlackjackSessionRequest, account: Account = Depends(get_active_account)):
+    try:
+        view = blackjack.hit(account.key, data.session)
+    except (blackjack.SessionNotFound, blackjack.NotSessionOwner, blackjack.InvalidAction) as exc:
+        raise _blackjack_error(exc) from exc
+    return {"status": "created", "game": _blackjack_response(account, view)}
+
+
+@router.post("/community/game/blackjack/stand")
+def blackjack_stand(data: BlackjackSessionRequest, account: Account = Depends(get_active_account)):
+    try:
+        view = blackjack.stand(account.key, data.session)
+    except (blackjack.SessionNotFound, blackjack.NotSessionOwner, blackjack.InvalidAction) as exc:
+        raise _blackjack_error(exc) from exc
+    return {"status": "created", "game": _blackjack_response(account, view)}
+
+
+@router.post("/community/game/blackjack/double")
+def blackjack_double(data: BlackjackSessionRequest, account: Account = Depends(get_active_account)):
+    """베팅 2배 + 카드 한 장. 추가 베팅 칩은 이 시점에 차감합니다."""
+    session_id = data.session
+    try:
+        current = blackjack.peek(account.key, session_id)
+    except (blackjack.SessionNotFound, blackjack.NotSessionOwner, blackjack.InvalidAction) as exc:
+        raise _blackjack_error(exc) from exc
+    if not current["can_double"]:
+        raise HTTPException(status_code=422, detail="더블 다운은 첫 두 장에서만 할 수 있습니다.")
+    extra_bet = int(current["bet"])
+    try:
+        chips.append(
+            account,
+            -extra_bet,
+            "blackjack",
+            reason="블랙잭 · 더블 다운",
+            game="blackjack",
+            wager=extra_bet,
+            session_id=session_id,
+            stage="double",
+            dedupe_key=f"blackjack:{session_id}:double",
+            min_balance=0,
+        )
+    except chips.DuplicateChipEntry as exc:
+        raise HTTPException(status_code=409, detail="이미 더블 다운한 게임입니다.") from exc
+    except chips.InsufficientChips as exc:
+        balance_now = max(0, chips.balance(account))
+        raise HTTPException(
+            status_code=422, detail=f"더블 다운에 필요한 칩이 부족합니다. 현재 {balance_now}칩입니다."
+        ) from exc
+    try:
+        view = blackjack.double(account.key, session_id)
+    except (blackjack.SessionNotFound, blackjack.NotSessionOwner, blackjack.InvalidAction) as exc:
+        # 세션이 그사이 끝났다면 추가 베팅을 돌려줍니다.
+        chips.append(
+            account,
+            extra_bet,
+            "blackjack",
+            reason="블랙잭 · 더블 다운 취소",
+            dedupe_key=f"blackjack:{session_id}:double-refund",
+        )
+        raise _blackjack_error(exc) from exc
+    if not view.get("doubled"):
+        chips.append(
+            account,
+            extra_bet,
+            "blackjack",
+            reason="블랙잭 · 더블 다운 취소",
+            dedupe_key=f"blackjack:{session_id}:double-refund",
+        )
+    return {"status": "created", "game": _blackjack_response(account, view)}
+
+
+@router.get("/community/chips")
+def get_my_chips(account: Account = Depends(get_current_account)):
+    """내 게임 칩 잔액과 오늘 무료 칩 수령 여부입니다."""
+    return {
+        "status": "success",
+        "chips": {
+            "balance": chips.balance(account),
+            "storage": chips.storage_mode(),
+            "starter_granted": chips.starter_granted(account),
+            "daily": chips.daily_status(account),
+            "wager_used_today": chips.wager_used_today(account),
+            # 재화 분리 정책을 앱·운영 화면이 그대로 표시할 수 있게 함께 내려 줍니다.
+            "convertible_to_points": False,
+            "convertible_to_gift_cards": False,
+        },
+    }
+
+
+@router.get("/community/chips/health")
+def get_chips_health(refresh: bool = False):
+    """칩 저장 모드(SQL 적용 여부)와 무료 지급 정책입니다."""
+    if refresh:
+        chips.storage_mode(force=True)
+    return {"status": "success", "current_mode": chips.storage_mode(), **chips.storage_detail()}
+
+
+@router.post("/community/chips/starter")
+def post_chips_starter(account: Account = Depends(get_active_account)):
+    """시작 칩(500)을 한 번만 지급합니다(이미 받았으면 already_granted)."""
+    granted = chips.ensure_starter(account)
+    return {
+        "status": "created" if granted else "already_granted",
+        "granted": granted,
+        "amount": chips.STARTER_CHIPS if granted else 0,
+        "chips": {"balance": chips.balance(account), "storage": chips.storage_mode()},
+    }
+
+
+@router.post("/community/chips/daily")
+def post_chips_daily(account: Account = Depends(get_active_account)):
+    """매일(KST) 1회 무료 게임 칩 200개를 받습니다."""
+    try:
+        result = chips.claim_daily(account)
+    except chips.DuplicateChipEntry as exc:
+        raise HTTPException(status_code=409, detail="오늘의 무료 칩은 이미 받았습니다. 내일 다시 만나요!") from exc
+    return {"status": "created", "claim": result}
+
+
+@router.get("/community/ads/policy")
+def get_ads_policy():
+    return {
+        "status": "success",
+        "action": ADS_ACTION,
+        "reward_points": ADS_REWARD_POINTS,
+        "cooldown_seconds": ADS_COOLDOWN_SECONDS,
+        "daily_cap_points": ADS_DAILY_CAP,
+        "daily_limit": ADS_DAILY_LIMIT,
+        "currency": "reward_points",
+        "notice": "보상형 광고는 리워드 포인트로만 적립됩니다(게임 칩 아님).",
+    }
+
+
+@router.post("/community/ads/reward")
+def post_ad_reward(data: AdRewardRequest, account: Account = Depends(get_active_account)):
+    """보상형 광고 시청 완료 적립 — 30초 쿨다운, 하루 5회(25P) 상한."""
+    ad_session = _clean_text(data.ad_session, 64)
+    dedupe_key = f"ad:{account.key}:{ad_session}"
+    try:
+        outcome = points.append_points(
+            account,
+            ADS_REWARD_POINTS,
+            ADS_ACTION,
+            reason="보상형 광고 시청",
+            dedupe_key=dedupe_key,
+            cooldown_seconds=ADS_COOLDOWN_SECONDS,
+            max_daily_earn=ADS_DAILY_CAP,
+            max_single_award=ADS_REWARD_POINTS,
+            metadata={"ad_unit": data.ad_unit, "ad_session": ad_session},
+        )
+    except points.CooldownActive as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=f"광고 적립은 {ADS_COOLDOWN_SECONDS}초 간격으로 가능합니다.",
+            headers={"Retry-After": str(ADS_COOLDOWN_SECONDS)},
+        ) from exc
+    except points.DuplicateEntry as exc:
+        raise HTTPException(status_code=409, detail="이미 적립된 광고입니다.") from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+
+    awarded = 0 if outcome.held else ADS_REWARD_POINTS
+    used_today = points.earned_today(account, [ADS_ACTION])
+    return {
+        "status": "created",
+        "awarded": awarded,
+        "entry_status": outcome.status,
+        "held": outcome.held,
+        "hold_reason": outcome.status_reason,
+        "hold_message": points.hold_reason_text(outcome.status_reason) if outcome.held else None,
+        "daily_used": used_today,
+        "daily_cap": ADS_DAILY_CAP,
+        "daily_limit": ADS_DAILY_LIMIT,
+        "remaining": max(0, ADS_DAILY_CAP - used_today),
+        "cooldown_seconds": ADS_COOLDOWN_SECONDS,
+        "profile": _account_profile(account, outcome.balance),
+    }
+
+
+@router.get("/community/rewards/catalog")
+def get_rewards_catalog(account: Account = Depends(get_current_account)):
+    """리워드 포인트로 교환할 수 있는 기프티콘 목록입니다."""
+    return {"status": "success", **rewards.catalog(account)}
+
+
+@router.post("/community/rewards/redeem")
+def post_reward_redemption(data: RedemptionRequest, account: Account = Depends(get_active_account)):
+    """리워드 포인트로 기프티콘 교환을 요청합니다(게임 칩 사용 불가)."""
+    note = _clean_text(data.note, 200) if data.note else None
+    try:
+        result = rewards.request_redemption(account, data.reward_id, note)
+    except rewards.UnknownReward as exc:
+        raise HTTPException(status_code=404, detail="없는 기프티콘입니다.") from exc
+    except points.InsufficientPoints as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+    return {"status": "created", **result}
+
+
+@router.get("/community/rewards/redemptions")
+def get_my_redemptions(account: Account = Depends(get_current_account), limit: int = 20):
+    return {
+        "status": "success",
+        "storage": rewards.storage_mode(),
+        "redemptions": rewards.list_redemptions(account, limit),
+    }
+
+
+@router.get("/community/honor/items")
+def get_honor_items(account: Account = Depends(get_current_account)):
+    """명예 상점 아이템과 내 보유·장착 상태입니다(게임 칩 전용)."""
+    return {"status": "success", **honor.overview(account)}
+
+
+@router.post("/community/honor/items")
+def post_honor_item_alias(data: HonorUnlockRequest, account: Account = Depends(get_active_account)):
+    """(호환) POST /honor/items 로도 아이템을 구매할 수 있게 합니다."""
+    return post_honor_unlock(data, account)
+
+
+@router.post("/community/honor/items/unlock")
+def post_honor_unlock(data: HonorUnlockRequest, account: Account = Depends(get_active_account)):
+    """게임 칩으로 칭호·프레임·부스트를 삽니다."""
+    try:
+        result = honor.unlock(account, data.item_id, data.request_id)
+    except honor.UnknownItem as exc:
+        raise HTTPException(status_code=404, detail="없는 상점 아이템입니다.") from exc
+    except honor.AlreadyOwned as exc:
+        raise HTTPException(status_code=409, detail="이미 보유한 아이템입니다.") from exc
+    except chips.InsufficientChips as exc:
+        balance_now = max(0, chips.balance(account))
+        raise HTTPException(
+            status_code=422, detail=f"게임 칩이 부족합니다. 현재 {balance_now}칩입니다."
+        ) from exc
+    except points.AccountBlocked as exc:
+        raise HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.") from exc
+    return {"status": "created", **result}
+
+
+@router.post("/community/honor/items/equip")
+def post_honor_equip(data: HonorEquipRequest, account: Account = Depends(get_active_account)):
+    """칭호·프로필 프레임을 장착하거나 해제합니다."""
+    try:
+        result = honor.equip(account, data.item_id, data.equipped)
+    except honor.UnknownItem as exc:
+        raise HTTPException(status_code=404, detail="없는 상점 아이템입니다.") from exc
+    except honor.NotOwned as exc:
+        raise HTTPException(status_code=422, detail="보유하지 않은 아이템은 장착할 수 없습니다.") from exc
+    return {"status": "updated", **result}
+
+
+@router.get("/community/phase2/health")
+def get_phase2_health(refresh: bool = False):
+    """2단계(재화 분리·블랙잭·자랑/보상) 저장소와 정책 상태입니다."""
+    if refresh:
+        points.storage_mode(force=True)
+        points.ledger_features(force=True)
+        chips.storage_mode(force=True)
+        honor.storage_mode(force=True)
+        rewards.storage_mode(force=True)
+    return {
+        "status": "success",
+        "phase": 2,
+        "name": "자랑 + 게임 + 앱테크 구조",
+        "points": points.storage_detail(),
+        "chips": chips.storage_detail(),
+        "honor": honor.storage_detail(),
+        "rewards": rewards.storage_detail(),
+        "ads": {
+            "reward_points": ADS_REWARD_POINTS,
+            "cooldown_seconds": ADS_COOLDOWN_SECONDS,
+            "daily_cap_points": ADS_DAILY_CAP,
+            "daily_limit": ADS_DAILY_LIMIT,
+        },
+        "blackjack": {
+            "max_wager": arcade_engine.BLACKJACK_MAX_WAGER,
+            "dealer_stands_on": arcade_engine.BLACKJACK_DEALER_STANDS_ON,
+            "payout": "3:2",
+            "session_seconds": arcade_engine.BLACKJACK_SESSION_SECONDS,
+        },
+        "currency_policy": {
+            "reward_points": ["checkin", "community_post", "rewarded_ad"],
+            "reward_points_use": ["gift_card_redemption"],
+            "game_chips": ["slot777", "dropball", "runner", "blackjack"],
+            "game_chips_use": ["arcade_games", "honor_shop"],
+            "chips_to_points": False,
+            "chips_to_gift_cards": False,
+        },
+    }
 
 
 @router.get("/community/live/messages")
@@ -886,13 +1335,28 @@ async def live_lounge_socket(websocket: WebSocket):
 def create_community_post(data: CommunityPostRequest, account: Account = Depends(get_active_account)):
     body = _clean_text(data.body, 700)
     ticker = re.sub(r"[^A-Za-z0-9.^=-]", "", data.ticker or "").upper()[:16] or None
+    if ticker is None and data.ticker_or_label:
+        # 종목 코드 대신 "삼성전자" 같은 한글 라벨도 자랑 글에 쓸 수 있게 합니다.
+        label = re.sub(r"[\x00-\x1f\x7f]", " ", data.ticker_or_label)
+        ticker = re.sub(r"\s+", " ", label).strip()[:24] or None
+    return_pct = data.return_pct if data.return_pct is not None else data.performance
+    is_brag = data.kind == "stock_brag"
+    verification_note = None
+    if data.verification_note:
+        verification_note = re.sub(
+            r"[\x00-\x1f\x7f]", " ", data.verification_note
+        )
+        verification_note = re.sub(r"\s+", " ", verification_note).strip()[:200] or None
     payload = {
         "type": "post",
         "kind": data.kind,
+        "category": "stock_brag" if is_brag else ("proof" if data.kind == "proof" else None),
         "nickname": account.nickname,
         "body": body,
         "ticker": ticker,
-        "performance": data.performance if data.kind == "proof" else None,
+        "performance": return_pct if data.kind in ("proof", "stock_brag") else None,
+        "return_pct": return_pct if is_brag else None,
+        "verification_note": verification_note if is_brag else None,
     }
     response = supabase.table("chat_messages").insert(
         {"user_email": account.nickname, "content": _encode_payload(payload)}
@@ -904,10 +1368,20 @@ def create_community_post(data: CommunityPostRequest, account: Account = Depends
         "community_post",
         dedupe_key=f"post:{post['id']}:reward" if post.get("id") else None,
     )
+    chip_bonus = 0
+    if is_brag and post.get("id"):
+        # 수익 자랑 글은 하루 3회까지 보너스 칩을 함께 지급합니다(칩 저장소 오류가
+        # 글 작성을 막지 않도록 조용히 0으로 처리).
+        try:
+            chip_bonus = chips.brag_bonus(account, str(post["id"]))
+        except Exception:  # noqa: BLE001
+            chip_bonus = 0
     return {
         "status": "created",
         "post": post,
         "reward": reward,
+        "chip_bonus": chip_bonus,
+        "chips": {"balance": chips.balance(account), "storage": chips.storage_mode()},
     }
 
 
