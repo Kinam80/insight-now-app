@@ -224,8 +224,14 @@ def create_runner_session(
     secret: str,
     *,
     now: float | None = None,
+    account_key: str | None = None,
 ) -> dict[str, Any]:
-    """참가 시점의 상태를 서명 토큰으로 돌려줍니다(서버 상태 저장 없이 진행)."""
+    """참가 시점의 상태를 서명 토큰으로 돌려줍니다(서버 상태 저장 없이 진행).
+
+    `account_key`는 인증 계정의 고유 키입니다. 세션 소유자를 닉네임 문자열이
+    아니라 계정으로 확인해, 닉네임을 바꾸거나 같은 닉네임을 쓰는 다른 계정이
+    남의 게임을 정산하지 못하게 합니다.
+    """
     if not secret:
         raise ValueError("runner session secret is empty")
     issued = int(now if now is not None else time.time())
@@ -238,6 +244,8 @@ def create_runner_session(
         "i": issued,
         "j": secrets.token_hex(4),
     }
+    if account_key:
+        state["u"] = account_key
     body = _b64(json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     token = f"{body}.{_sign(body, secret)}"
     return {

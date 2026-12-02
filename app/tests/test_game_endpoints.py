@@ -1,14 +1,12 @@
 """게임 API 통합 테스트 — Supabase 대신 메모리 저장소를 사용합니다.
 
-실행: `python3 app/tests/test_game_endpoints.py`
+실행: `python3 -m pytest app/tests -q`
 """
 
 from __future__ import annotations
 
-import json
 import os
 import sys
-from datetime import datetime, timezone
 
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_ANON_KEY", "sb_publishable_test")
@@ -21,61 +19,56 @@ sys.path.insert(0, ROOT)
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.core.security import create_access_token  # noqa: E402
 from app.routers import chat  # noqa: E402
-
-STORE: list[dict] = []
-
-
-class _FakeQuery:
-    def __init__(self, store: list[dict]) -> None:
-        self.store = store
-        self._payload = None
-
-    def insert(self, payload):  # noqa: ANN001
-        self._payload = payload
-        return self
-
-    def execute(self):  # noqa: ANN201
-        if self._payload is not None:
-            self.store.append(
-                {
-                    "id": str(len(self.store) + 1),
-                    "user_email": self._payload["user_email"],
-                    "content": self._payload["content"],
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-            self._payload = None
-        return type("_R", (), {"data": []})()
-
-
-class _FakeSupabase:
-    def __init__(self, store: list[dict]) -> None:
-        self.store = store
-
-    def table(self, name: str):  # noqa: ANN201
-        assert name == "chat_messages"
-        return _FakeQuery(self.store)
-
-
-def _read_rows(limit: int = 240) -> list[dict]:
-    rows = sorted(STORE, key=lambda row: row["created_at"], reverse=True)
-    return rows[:limit]
-
-
-chat.supabase = _FakeSupabase(STORE)
-chat._read_rows = _read_rows
+from app.services import points  # noqa: E402
+from app.tests.fake_env import DB, reset  # noqa: E402
 
 app = FastAPI()
 app.include_router(chat.router, prefix="/api")
 client = TestClient(app)
 
+_USER_SEQ = {"n": 0}
 
-def _points(nickname: str) -> int:
-    return chat._reward_profile(nickname)["points"]
+
+def make_account(nickname: str, *, role: str = "free") -> dict:
+    """테스트 계정을 만들고 인증 헤더를 돌려줍니다."""
+    _USER_SEQ["n"] += 1
+    user_id = f"user-{_USER_SEQ['n']}"
+    email = f"user{_USER_SEQ['n']}@example.com"
+    DB.add_user(user_id, email, nickname, role)
+    token = create_access_token({"sub": user_id, "role": role})
+    return {
+        "id": user_id,
+        "nickname": nickname,
+        "email": email,
+        "headers": {"Authorization": f"Bearer {token}"},
+    }
+
+
+def seed_balance(account: dict, amount: int) -> None:
+    """원장에 시작 잔액을 넣습니다(레거시 저장소가 아닌 원장 직접 기록)."""
+    points.append_points(
+        points.Account(key=f"user:{account['id']}", nickname=account["nickname"], user_id=account["id"]),
+        amount,
+        "seed",
+        reason="테스트 지급",
+        dedupe_key=f"seed:{account['id']}:{amount}",
+    )
+
+
+def balance_of(account: dict) -> int:
+    return points.profile(
+        points.Account(key=f"user:{account['id']}", nickname=account["nickname"], user_id=account["id"])
+    )["points"]
+
+
+def _reset_db() -> None:
+    reset()
 
 
 def test_rules_are_public() -> None:
+    _reset_db()
     body = client.get("/api/chat/community/game/rules").json()
     games = body["games"]
     assert games["slot777"]["rtp"] == 0.96
@@ -86,83 +79,106 @@ def test_rules_are_public() -> None:
 
 
 def test_slot_spin_records_ledger_and_board() -> None:
-    nickname = "테스트개미"
-    STORE.clear()
-    # 잔액 100P 만들기
-    chat._record_runner_row(nickname, 100, "테스트 지급", stage="seed")
-    before = _points(nickname)
-    body = client.post("/api/chat/community/game/slot777", json={"nickname": nickname, "wager": 5}).json()
-    game = body["game"]
+    _reset_db()
+    account = make_account("테스트개미")
+    seed_balance(account, 100)
+    before = balance_of(account)
+    response = client.post(
+        "/api/chat/community/game/slot777",
+        json={"nickname": account["nickname"], "wager": 5},
+        headers=account["headers"],
+    )
+    assert response.status_code == 200, response.text
+    game = response.json()["game"]
     assert len(game["board"]) == 9
     assert game["net"] == game["payout"] - 5
     assert game["profile"]["points"] == before + game["net"]
+    assert game["profile"]["nickname"] == account["nickname"]
     if game["winning_line"]:
         symbols = {game["board"][index] for index in game["winning_line"]}
         assert len(symbols) == 1
         assert game["payout"] == 5 * game["multiplier"]
     else:
         assert game["payout"] == 0
+    ledger = DB.ledger_rows(f"user:{account['id']}")
+    assert any(row["action"] == "slot_spin" and row["wager"] == 5 for row in ledger)
 
 
 def test_dropball_endpoint_path_matches_bucket() -> None:
-    nickname = "드랍개미"
-    STORE.clear()
-    chat._record_runner_row(nickname, 100, "테스트 지급", stage="seed")
-    game = client.post("/api/chat/community/game/dropball", json={"nickname": nickname, "wager": 5}).json()["game"]
+    _reset_db()
+    account = make_account("드랍개미")
+    seed_balance(account, 100)
+    game = client.post(
+        "/api/chat/community/game/dropball",
+        json={"nickname": account["nickname"], "wager": 5},
+        headers=account["headers"],
+    ).json()["game"]
     assert abs(game["path"][-1]["x"] - (6.25 + game["bucket_index"] * 12.5)) < 0.01
     assert game["multiplier"] == [12, 4, 1, 0, 0, 1, 4, 12][game["bucket_index"]]
     assert game["net"] == game["payout"] - 5
 
 
 def test_wager_cannot_exceed_balance_or_cap() -> None:
-    nickname = "가난개미"
-    STORE.clear()
-    assert client.post("/api/chat/community/game/slot777", json={"nickname": nickname, "wager": 5}).status_code == 422
-    assert client.post("/api/chat/community/game/slot777", json={"nickname": nickname, "wager": 50}).status_code == 422
+    _reset_db()
+    account = make_account("가난개미")
+    response = client.post(
+        "/api/chat/community/game/slot777",
+        json={"nickname": account["nickname"], "wager": 5},
+        headers=account["headers"],
+    )
+    assert response.status_code == 422, response.text
+    over = client.post(
+        "/api/chat/community/game/slot777",
+        json={"nickname": account["nickname"], "wager": 50},
+        headers=account["headers"],
+    )
+    assert over.status_code == 422
 
 
 def test_runner_decision_flow_settles_once() -> None:
-    nickname = "러너개미"
-    STORE.clear()
-    chat._record_runner_row(nickname, 100, "테스트 지급", stage="seed")
+    _reset_db()
+    account = make_account("러너개미")
+    seed_balance(account, 100)
 
     start = client.post(
         "/api/chat/community/game/runner/start",
-        json={"nickname": nickname, "wager": 10, "animal": "여우"},
+        json={"nickname": account["nickname"], "wager": 10, "animal": "여우"},
+        headers=account["headers"],
     ).json()["game"]
     assert start["opened"] == 0
-    assert _points(nickname) == 90, "참가 시점에 베팅이 차감되어야 합니다."
+    assert balance_of(account) == 90, "참가 시점에 베팅이 차감되어야 합니다."
 
     session = start["session"]
-    opened = 0
     for _ in range(chat.arcade_engine.RUNNER_BOXES):
         step = client.post(
             "/api/chat/community/game/runner/open",
-            json={"nickname": nickname, "session": session},
+            json={"nickname": account["nickname"], "session": session},
+            headers=account["headers"],
         ).json()["game"]
         if step["result"] == "bust":
             assert step["net"] == -10
-            assert _points(nickname) == 90
+            assert balance_of(account) == 90
             return
         opened = step["opened"]
         assert step["multiplier"] == chat.arcade_engine.RUNNER_MULTIPLIERS[opened - 1]
         if step["auto_cashout"]:
-            assert _points(nickname) == 90 + step["payout"]
+            assert balance_of(account) == 90 + step["payout"]
             return
         session = step["session"]
 
     cash = client.post(
         "/api/chat/community/game/runner/cashout",
-        json={"nickname": nickname, "session": session},
+        json={"nickname": account["nickname"], "session": session},
+        headers=account["headers"],
     ).json()["game"]
     assert cash["payout"] == chat.arcade_engine.runner_payout(10, cash["opened"])
-    assert _points(nickname) == 90 + cash["payout"]
+    assert balance_of(account) == 90 + cash["payout"]
 
 
 def test_runner_double_cashout_is_rejected() -> None:
-    nickname = "정산개미"
-    STORE.clear()
-    chat._record_runner_row(nickname, 100, "테스트 지급", stage="seed")
+    _reset_db()
+    account = make_account("정산개미")
+    seed_balance(account, 100)
 
     original_open = chat.arcade_engine.open_runner_box
 
@@ -176,33 +192,37 @@ def test_runner_double_cashout_is_rejected() -> None:
     try:
         start = client.post(
             "/api/chat/community/game/runner/start",
-            json={"nickname": nickname, "wager": 10, "animal": "고양이"},
+            json={"nickname": account["nickname"], "wager": 10, "animal": "고양이"},
+            headers=account["headers"],
         ).json()["game"]
         step = client.post(
             "/api/chat/community/game/runner/open",
-            json={"nickname": nickname, "session": start["session"]},
+            json={"nickname": account["nickname"], "session": start["session"]},
+            headers=account["headers"],
         ).json()["game"]
         assert step["result"] == "safe"
         first = client.post(
             "/api/chat/community/game/runner/cashout",
-            json={"nickname": nickname, "session": step["session"]},
+            json={"nickname": account["nickname"], "session": step["session"]},
+            headers=account["headers"],
         )
         assert first.status_code == 200, first.text
-        paid = _points(nickname)
+        paid = balance_of(account)
         second = client.post(
             "/api/chat/community/game/runner/cashout",
-            json={"nickname": nickname, "session": step["session"]},
+            json={"nickname": account["nickname"], "session": step["session"]},
+            headers=account["headers"],
         )
         assert second.status_code == 422, "같은 세션으로 두 번 정산되면 안 됩니다."
-        assert _points(nickname) == paid
+        assert balance_of(account) == paid
     finally:
         chat.arcade_engine.open_runner_box = original_open
 
 
 def test_runner_auto_cashout_on_last_box() -> None:
-    nickname = "완주개미"
-    STORE.clear()
-    chat._record_runner_row(nickname, 100, "테스트 지급", stage="seed")
+    _reset_db()
+    account = make_account("완주개미")
+    seed_balance(account, 100)
 
     original_open = chat.arcade_engine.open_runner_box
 
@@ -216,21 +236,24 @@ def test_runner_auto_cashout_on_last_box() -> None:
     try:
         session = client.post(
             "/api/chat/community/game/runner/start",
-            json={"nickname": nickname, "wager": 10, "animal": "토끼"},
+            json={"nickname": account["nickname"], "wager": 10, "animal": "토끼"},
+            headers=account["headers"],
         ).json()["game"]["session"]
         for expected in range(1, chat.arcade_engine.RUNNER_BOXES + 1):
             step = client.post(
                 "/api/chat/community/game/runner/open",
-                json={"nickname": nickname, "session": session},
+                json={"nickname": account["nickname"], "session": session},
+                headers=account["headers"],
             ).json()["game"]
             assert step["opened"] == expected
             session = step.get("session") or session
         assert step["auto_cashout"] is True
         assert step["payout"] == chat.arcade_engine.runner_payout(10, chat.arcade_engine.RUNNER_BOXES)
-        assert _points(nickname) == 90 + step["payout"]
+        assert balance_of(account) == 90 + step["payout"]
         again = client.post(
             "/api/chat/community/game/runner/open",
-            json={"nickname": nickname, "session": session},
+            json={"nickname": account["nickname"], "session": session},
+            headers=account["headers"],
         )
         assert again.status_code == 422
     finally:
@@ -238,60 +261,51 @@ def test_runner_auto_cashout_on_last_box() -> None:
 
 
 def test_runner_rejects_other_users_session() -> None:
-    STORE.clear()
-    chat._record_runner_row("주인개미", 100, "테스트 지급", stage="seed")
+    _reset_db()
+    owner = make_account("주인개미")
+    thief = make_account("다른개미")
+    seed_balance(owner, 100)
     start = client.post(
         "/api/chat/community/game/runner/start",
-        json={"nickname": "주인개미", "wager": 5, "animal": "고양이"},
+        json={"nickname": owner["nickname"], "wager": 5, "animal": "고양이"},
+        headers=owner["headers"],
     ).json()["game"]
     stolen = client.post(
         "/api/chat/community/game/runner/cashout",
-        json={"nickname": "다른개미", "session": start["session"]},
+        json={"nickname": owner["nickname"], "session": start["session"]},
+        headers=thief["headers"],
     )
     assert stolen.status_code == 422
 
 
 def test_runner_session_tampering_rejected() -> None:
-    STORE.clear()
-    chat._record_runner_row("해커개미", 100, "테스트 지급", stage="seed")
+    _reset_db()
+    account = make_account("해커개미")
+    seed_balance(account, 100)
     start = client.post(
         "/api/chat/community/game/runner/start",
-        json={"nickname": "해커개미", "wager": 5, "animal": "고양이"},
+        json={"nickname": account["nickname"], "wager": 5, "animal": "고양이"},
+        headers=account["headers"],
     ).json()["game"]
     body, signature = start["session"].split(".", 1)
     forged = f"{body}.{signature[:-2]}00"
     response = client.post(
         "/api/chat/community/game/runner/open",
-        json={"nickname": "해커개미", "session": forged},
+        json={"nickname": account["nickname"], "session": forged},
+        headers=account["headers"],
     )
     assert response.status_code == 422
 
 
 def test_legacy_runner_endpoint_still_works() -> None:
-    nickname = "구버전개미"
-    STORE.clear()
-    chat._record_runner_row(nickname, 100, "테스트 지급", stage="seed")
+    _reset_db()
+    account = make_account("구버전개미")
+    seed_balance(account, 100)
     game = client.post(
         "/api/chat/community/game/runner",
-        json={"nickname": nickname, "wager": 5, "animal": "토끼"},
+        json={"nickname": account["nickname"], "wager": 5, "animal": "토끼"},
+        headers=account["headers"],
     ).json()["game"]
     assert game["legacy_compat"] is True
     assert isinstance(game["events"], list)
     assert game["net"] == game["payout"] - 5
-
-
-if __name__ == "__main__":
-    failures = 0
-    for name, func in sorted(globals().items()):
-        if name.startswith("test_") and callable(func):
-            try:
-                func()
-                print(f"PASS {name}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"FAIL {name}: {exc}")
-            except Exception as exc:  # noqa: BLE001
-                failures += 1
-                print(f"ERROR {name}: {type(exc).__name__}: {exc}")
-    print("실패:", failures)
-    sys.exit(1 if failures else 0)

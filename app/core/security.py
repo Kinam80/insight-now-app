@@ -45,3 +45,17 @@ def decode_access_token(token: str) -> dict:
     except JWTError as e:
         print(f"❌ 토큰 디코딩 상세 에러: {e}")
         return None
+
+
+def try_decode_access_token(token: str) -> dict | None:
+    """로그를 남기지 않고 이 서버가 발급한 토큰인지 확인합니다.
+
+    Supabase Auth가 발급한 토큰도 함께 받아야 하므로, 서명이 맞지 않는 것은
+    오류가 아니라 "다른 발급자"로 조용히 처리합니다.
+    """
+    if not token or not JWT_SECRET:
+        return None
+    try:
+        return jwt.decode(token, JWT_SECRET, algorithms=[ALGORITHM])
+    except JWTError:
+        return None

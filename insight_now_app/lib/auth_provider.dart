@@ -9,6 +9,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'constants/api_constants.dart';
 import 'navigation.dart';
 import 'screens/login_screen.dart';
+import 'services/session.dart';
 
 class AuthProvider with ChangeNotifier {
   bool _isAuthenticated = false;
@@ -25,6 +26,7 @@ class AuthProvider with ChangeNotifier {
       final savedToken = prefs.getString('auth_token');
       if (savedToken != null && savedToken.isNotEmpty) {
         _token = savedToken;
+        Session.token = savedToken;
         _isAuthenticated = true;
       }
     } finally {
@@ -69,6 +71,7 @@ class AuthProvider with ChangeNotifier {
     }
 
     _token = accessToken;
+    Session.token = accessToken;
     _isAuthenticated = true;
 
     final prefs = await SharedPreferences.getInstance();
@@ -82,6 +85,7 @@ class AuthProvider with ChangeNotifier {
 
   Future<void> logout() async {
     _token = null;
+    Session.token = null;
     _isAuthenticated = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../auth_provider.dart';
 import '../constants/api_constants.dart';
 import '../services/background_music_controller.dart';
+import '../services/session.dart';
 import '../tabs/settings_tab.dart';
 
 class MyPageScreen extends StatefulWidget {
@@ -37,20 +38,19 @@ class _MyPageScreenState extends State<MyPageScreen> {
     setState(() => _loading = true);
     try {
       final preferences = await SharedPreferences.getInstance();
-      final nickname = preferences.getString('moneytalk_nickname') ?? '투자러';
+      final savedNickname = preferences.getString('moneytalk_nickname') ?? '투자러';
       final response = await http
           .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/profile/${Uri.encodeComponent(nickname)}',
-            ),
-            headers: const {'Accept': 'application/json'},
+            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
+            headers: Session.headers(),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode == 200 && body is Map && body['profile'] is Map) {
+        final serverNickname = (body['nickname'] ?? '').toString().trim();
         _profile = _ProfileData.fromJson(
           Map<String, dynamic>.from(body['profile'] as Map),
-          nickname,
+          serverNickname.length >= 2 ? serverNickname : savedNickname,
         );
       }
     } catch (_) {
