@@ -7,10 +7,12 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 
-from app.core.security import decode_access_token, hash_password
+from app.core.auth import resolve_identity
+from app.core.security import hash_password
 from app.database import supabase_admin as supabase
 from app.routers.chat import _community_leaderboard, _community_snapshot, _live_history, admin_adjust_points
 from app.services import ledger_audit, leaderboard, points, rewards
+from app.services.auth_service import is_admin_email, normalize_email
 
 router = APIRouter(prefix="/admin", tags=["관리자 콘솔"])
 
@@ -50,27 +52,60 @@ class CancelRedemptionRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=200)
 
 
+def _user_row(**filters: str) -> dict | None:
+    """users 테이블에서 조건에 맞는 행 하나를 읽습니다."""
+    query = supabase.table("users").select("id, email, role")
+    for column, value in filters.items():
+        query = query.eq(column, value)
+    return (query.limit(1).execute().data or [None])[0]
+
+
+def _mark_admin(user_id: str) -> None:
+    """설정된 관리자 계정의 DB 역할이 뒤처졌을 때 고쳐 줍니다(실패해도 무시)."""
+    if not user_id:
+        return
+    try:
+        supabase.table("users").update({"role": "admin"}).eq("id", user_id).execute()
+    except Exception:
+        pass
+
+
 def require_admin(authorization: str | None = Header(default=None)) -> dict:
-    """JWT와 현재 DB 역할을 함께 검증하는 관리자 권한 의존성입니다."""
+    """관리자 권한을 검증합니다.
+
+    서버가 발급한 JWT(비밀번호 검증 통과) 또는 Supabase Auth 토큰을 받아
+    ① users.role == 'admin' 이면 통과,
+    ② 설정된 관리자 이메일(ADMIN_EMAILS/ADMIN_EMAIL, 기본 hancum2@gmail.com)이면
+       DB 역할이 뒤처져 있어도 통과시키고 역할을 고칩니다.
+    ③ 둘 다 아니면 403. (Supabase 토큰의 user_metadata 역할은 신뢰하지 않습니다.)
+    """
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="관리자 로그인이 필요합니다.")
-    payload = decode_access_token(authorization.split(" ", 1)[1].strip())
-    if not payload or not payload.get("sub") or payload.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="관리자 권한이 없습니다.")
+    identity = resolve_identity(authorization)
+    if not identity or not identity.get("sub"):
+        raise HTTPException(status_code=401, detail="관리자 로그인이 필요합니다.")
+    user_id = str(identity["sub"])
+    email = normalize_email(identity.get("email"))
     try:
-        result = (
-            supabase.table("users")
-            .select("id, email, role")
-            .eq("id", payload["sub"])
-            .limit(1)
-            .execute()
-        )
-        account = (result.data or [None])[0]
+        account = _user_row(id=user_id)
+        if account is None and email:
+            account = _user_row(email=email)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="관리자 권한을 확인할 수 없습니다.") from exc
-    if not account or account.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="현재 관리자 권한이 없습니다.")
-    return {**payload, "email": account.get("email")}
+    if account:
+        user_id = str(account.get("id") or user_id)
+        email = normalize_email(account.get("email")) or email
+    role = str((account or {}).get("role") or "")
+    configured_admin = bool(email) and is_admin_email(email)
+    signed_admin = identity.get("source") == "local" and identity.get("role") == "admin"
+    if role == "admin" or configured_admin or (account is None and signed_admin):
+        if configured_admin and role != "admin":
+            _mark_admin(user_id)
+        return {**identity, "sub": user_id, "role": "admin", "email": email or None}
+    raise HTTPException(
+        status_code=403,
+        detail=f"관리자 권한이 없습니다. (계정 역할: {role or '확인 불가'})",
+    )
 
 
 def _user_rows(limit: int = 200) -> list[dict]:

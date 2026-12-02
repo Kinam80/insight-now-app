@@ -46,7 +46,93 @@ def request_password_reset(email: str) -> None:
         pass
 
 
-ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "hancum2@gmail.com").strip().lower()
+# 운영자 계정 기본값. Render 환경변수(ADMIN_EMAILS/ADMIN_EMAIL)로 추가할 수 있습니다.
+DEFAULT_ADMIN_EMAIL = "hancum2@gmail.com"
+
+# 환경변수에 흔히 섞여 들어가는 도메인 오타를 바로잡습니다.
+# (이 저장소 커밋 이메일에 gmaim.com 오타가 많아, Render 환경변수에도 같은 오타가
+#  들어가 있으면 관리자 계정이 조용히 관리자 권한을 잃습니다.)
+# 주의: 이 표는 "환경변수 값"을 읽을 때만 사용합니다. 로그인한 계정의 이메일을
+#       오타 도메인에서 gmail.com으로 바꿔 주지 않습니다(타인이 오타 주소로 가입해
+#       관리자가 되는 것을 막기 위해서입니다).
+_ADMIN_EMAIL_DOMAIN_FIXES = {
+    "gmaim.com": "gmail.com",
+    "gmial.com": "gmail.com",
+    "gamil.com": "gmail.com",
+    "gmai.com": "gmail.com",
+    "gmail.co": "gmail.com",
+    "gmail.comm": "gmail.com",
+}
+
+
+def normalize_email(value: str | None) -> str:
+    return str(value or "").strip().lower()
+
+
+def _admin_config_email(value: str | None) -> str:
+    """환경변수에 적힌 관리자 이메일을 정규화합니다(도메인 오타 교정 포함)."""
+    email = normalize_email(value)
+    if "@" not in email:
+        return ""
+    local, _, domain = email.partition("@")
+    return f"{local}@{_ADMIN_EMAIL_DOMAIN_FIXES.get(domain, domain)}"
+
+
+def admin_emails() -> set[str]:
+    """관리자로 인정할 이메일 목록 (ADMIN_EMAILS 쉼표 목록 + ADMIN_EMAIL + 기본값)."""
+    raw = [
+        os.getenv("ADMIN_EMAILS", ""),
+        os.getenv("ADMIN_EMAIL", ""),
+        DEFAULT_ADMIN_EMAIL,
+    ]
+    emails: set[str] = set()
+    for item in raw:
+        for part in str(item or "").replace(";", ",").split(","):
+            email = _admin_config_email(part)
+            if email:
+                emails.add(email)
+    return emails
+
+
+def is_admin_email(email: str | None) -> bool:
+    """설정된 관리자 이메일과 정확히 일치하는지 확인합니다."""
+    return normalize_email(email) in admin_emails()
+
+
+def _persist_admin_role(user: dict, email: str) -> dict:
+    """관리자 계정의 DB 역할(users.role)을 'admin'으로 맞춥니다.
+
+    로그인은 비밀번호 검증만 통과하면 토큰을 발급하므로, DB 역할이 뒤처져 있으면
+    관리자 콘솔이 403으로 막혔습니다. 쓰기가 실패해도 토큰 발급은 계속합니다.
+    """
+    user_id = str(user.get("id") or "")
+    if user_id:
+        try:
+            updated = (
+                supabase_admin.table("users")
+                .update({"role": "admin"})
+                .eq("id", user_id)
+                .execute()
+            )
+            rows = getattr(updated, "data", None) or []
+            if rows:
+                return {**user, **rows[0], "role": "admin"}
+        except Exception:
+            pass
+    # 프로필 id가 인증 계정과 어긋난 경우를 대비해 같은 이메일 행도 맞춰 둡니다.
+    try:
+        updated = (
+            supabase_admin.table("users")
+            .update({"role": "admin"})
+            .eq("email", email)
+            .execute()
+        )
+        rows = getattr(updated, "data", None) or []
+        if rows:
+            return {**user, **rows[0], "role": "admin"}
+    except Exception:
+        pass
+    return {**user, "role": "admin"}
 
 
 def _supabase_auth_user(email: str, password: str):
@@ -69,6 +155,7 @@ def _supabase_auth_user(email: str, password: str):
 def authenticate_user(email, password):
     """Validate the profile password or Supabase Auth and issue an API token."""
     normalized_email = str(email).strip().lower()
+    admin_account = is_admin_email(normalized_email)
     user = None
     try:
         result = (
@@ -99,7 +186,7 @@ def authenticate_user(email, password):
             "id": str(auth_user.id) if auth_user is not None else "",
             "email": normalized_email,
             "nickname": normalized_email.split("@", 1)[0][:18],
-            "role": "admin" if normalized_email == ADMIN_EMAIL else "free",
+            "role": "admin" if admin_account else "free",
         }
         try:
             inserted = supabase_admin.table("users").insert(
@@ -110,18 +197,15 @@ def authenticate_user(email, password):
             # Token issuance remains valid even when profile persistence is unavailable.
             pass
 
-    if normalized_email == ADMIN_EMAIL and user.get("role") != "admin":
-        user = {**user, "role": "admin"}
-        try:
-            updated = (
-                supabase_admin.table("users")
-                .update({"role": "admin"})
-                .eq("id", user["id"])
-                .execute()
-            )
-            user = (updated.data or [user])[0]
-        except Exception:
-            pass
+    if admin_account:
+        # 관리자 계정은 로그인할 때마다 DB 역할을 'admin'으로 맞춰 둡니다.
+        user = _persist_admin_role(user, normalized_email)
 
-    token = create_access_token({"sub": user["id"], "role": user.get("role", "free")})
+    token = create_access_token(
+        {
+            "sub": str(user["id"]),
+            "role": user.get("role", "free"),
+            "email": user.get("email") or normalized_email,
+        }
+    )
     return token, user
