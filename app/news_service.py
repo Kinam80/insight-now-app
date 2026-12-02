@@ -116,11 +116,23 @@ def _is_market_relevant_news(entry: dict[str, Any]) -> bool:
     return has_market_keyword or has_listed_market_signal
 
 
+def _with_subject_particle(name: str) -> str:
+    """매체명 뒤에 받침에 맞는 주격 조사를 붙입니다(예: 연합뉴스가, 글로벌이코노믹이)."""
+    cleaned = name.strip()
+    if not cleaned:
+        return cleaned
+    last = cleaned[-1]
+    if "가" <= last <= "힣":
+        has_final_consonant = (ord(last) - ord("가")) % 28 != 0
+        return f"{cleaned}{'이' if has_final_consonant else '가'}"
+    return f"{cleaned}가"
+
+
 def _fallback_summary(title: str, publisher: str, tickers: list[str]) -> dict[str, Any]:
     ticker_text = f" 관련 종목: {', '.join(tickers[:4])}." if tickers else ""
     return {
         "headline": title,
-        "summary": f"{publisher}가 전한 금융 뉴스입니다. {title}{ticker_text}",
+        "summary": f"{_with_subject_particle(publisher)} 전한 금융 뉴스입니다. {title}{ticker_text}",
         "importance": 3,
     }
 
@@ -150,7 +162,7 @@ def _mymemory_korean_brief(
         ticker_text = f" 관련 종목: {', '.join(tickers[:4])}." if tickers else ""
         return {
             "headline": translated[:120],
-            "summary": f"{publisher}가 전한 금융 뉴스입니다. 원문 제목을 한국어로 옮겼습니다.{ticker_text}",
+            "summary": f"{_with_subject_particle(publisher)} 전한 금융 뉴스입니다. 원문 제목을 한국어로 옮겼습니다.{ticker_text}",
             "importance": 3,
         }
     except (requests.RequestException, ValueError, TypeError):
@@ -179,7 +191,7 @@ def _google_web_korean_brief(
         ticker_text = f" 관련 종목: {', '.join(tickers[:4])}." if tickers else ""
         return {
             "headline": translated[:120],
-            "summary": f"{publisher}가 전한 금융 뉴스입니다. 원문 제목을 한국어로 옮겼습니다.{ticker_text}",
+            "summary": f"{_with_subject_particle(publisher)} 전한 금융 뉴스입니다. 원문 제목을 한국어로 옮겼습니다.{ticker_text}",
             "importance": 3,
         }
     except (requests.RequestException, TypeError):
