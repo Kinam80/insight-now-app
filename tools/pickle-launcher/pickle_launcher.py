@@ -7,6 +7,11 @@
 - USB로 연결한 안드로이드 폰에 APK로 설치하거나
 - PC 브라우저에서 바로 실행할 수 있게 해 주는 GUI 도구입니다.
 
+자동 감시(Auto-Watch) 모드
+- 3분·5분마다 GitHub(origin/main)에 새 커밋이 있는지 스스로 확인합니다.
+- 새 커밋이 있으면 git pull → 빌드 → (웹) 미리보기 서버 재시작 / (플러터) APK → 폰에 자동 설치까지 무인으로 진행합니다.
+- 빌드가 실패하면 켜져 있던 서버는 그대로 두고, 실패 이유를 화면과 logs/auto_watch.log 에 남깁니다.
+
 설계 원칙
 - 외부 패키지 없이 파이썬 3.10+ 표준 라이브러리만 사용합니다 (pip install 불필요).
 - 화면(tkinter)과 로직(명령 생성·설정 저장·출력 해석)을 분리해,
@@ -36,7 +41,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 CONFIG_APP_DIR = "PickleLauncher"
 
 IS_WINDOWS = os.name == "nt"
@@ -116,6 +121,16 @@ REPOS: tuple[RepoSpec, ...] = (
         dev_command=("npm", "run", "dev"),
     ),
     RepoSpec(
+        key="quick-life-tools",
+        label="생활 유틸리티 6종",
+        slug="Kinam80/quick-life-tools",
+        kind="node",
+        web_url="http://localhost:5174",
+        note="React + Vite 생활 유틸 6종 (환율·단위·정산·글자수·랜덤·이름)",
+        web_port=5174,
+        dev_command=("npm", "run", "dev"),
+    ),
+    RepoSpec(
         key="webdrama-studio",
         label="웹드라마 스튜디오",
         slug="Kinam80/webdrama-studio",
@@ -162,6 +177,10 @@ DEFAULT_CONFIG: dict[str, object] = {
     "last_device": "",
     "window_geometry": "",
     "log_font_size": 9,
+    # 자동 감시(Auto-Watch) 설정
+    "watch_enabled": False,
+    "watch_interval_min": 3,
+    "watch_scope": "current",
 }
 
 
@@ -997,8 +1016,842 @@ def adb_devices(timeout: float = 20.0) -> tuple[list[dict[str, str]], str]:
 
 
 # ──────────────────────────────────────────────────────────────
-# 6. 화면 (tkinter)
+# 6. 자동 감시 · 무인 배포 (Auto-Watch & Unattended Deploy)
+#
+#     3분·5분마다 origin/main 을 확인해 새 커밋이 있으면 스스로 배포한다.
+#     - 화면(tkinter)과 분리된 순수 로직이라 화면 없이 테스트할 수 있다.
+#     - 여러 차례 확인이 겹쳐도 threading.Lock 으로 한 번에 하나만 실행한다.
+#     - 빌드가 실패하면 켜져 있던 서버를 건드리지 않고 실패 이유를 남긴다.
 # ──────────────────────────────────────────────────────────────
+
+WATCH_INTERVAL_CHOICES: tuple[int, ...] = (3, 5)  # 분
+DEFAULT_WATCH_INTERVAL = WATCH_INTERVAL_CHOICES[0]
+WATCH_SCOPE_CURRENT = "current"
+WATCH_SCOPE_ALL = "all"
+WATCH_SCOPE_LABELS: dict[str, str] = {
+    WATCH_SCOPE_CURRENT: "현재 프로젝트만",
+    WATCH_SCOPE_ALL: "작업 폴더의 모든 프로젝트",
+}
+AUTO_WATCH_LOG_NAME = "auto_watch.log"
+
+GIT_FETCH_TIMEOUT = 180.0
+GIT_PULL_TIMEOUT = 300.0
+NPM_INSTALL_TIMEOUT = 900.0
+NPM_BUILD_TIMEOUT = 900.0
+FLUTTER_BUILD_TIMEOUT = 1800.0
+ADB_INSTALL_TIMEOUT = 300.0
+
+# 자동 배포 결과 중 '사람이 봐야 하는' 상태
+FAILED_STATUSES = ("build-failed", "install-failed", "pull-failed", "fetch-failed", "error")
+UPDATED_STATUSES = ("updated", "build-only")
+STATUS_LABELS: dict[str, str] = {
+    "up-to-date": "최신 상태",
+    "updated": "자동 업데이트 완료",
+    "build-only": "APK만 생성",
+    "build-failed": "빌드 실패",
+    "install-failed": "설치 실패",
+    "pull-failed": "코드 받기 실패",
+    "fetch-failed": "GitHub 확인 실패",
+    "error": "오류",
+    "no-targets": "감시할 프로젝트 없음",
+}
+
+_WATCH_IMPORTANT_FILES = ("package.json", "package-lock.json", "npm-shrinkwrap.json")
+_PUB_FILES = ("pubspec.yaml", "pubspec.lock")
+
+
+def normalize_interval(value: object) -> int:
+    """설정에 저장된 값을 3분·5분 중 하나로 맞춘다."""
+    try:
+        minutes = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return DEFAULT_WATCH_INTERVAL
+    return minutes if minutes in WATCH_INTERVAL_CHOICES else DEFAULT_WATCH_INTERVAL
+
+
+def normalize_scope(value: object) -> str:
+    text = str(value or "")
+    return text if text in WATCH_SCOPE_LABELS else WATCH_SCOPE_CURRENT
+
+
+def watch_interval_ms(minutes: object) -> int:
+    """화면 타이머에 넣을 밀리초."""
+    return normalize_interval(minutes) * 60_000
+
+
+def format_timestamp(moment: Optional[float] = None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() if moment is None else moment))
+
+
+def auto_watch_log_path(config_path: Optional[Path | str] = None) -> Path:
+    """자동 감시 기록 파일 위치.
+
+    설정 파일 옆의 logs/auto_watch.log 를 쓴다.
+    (보통: %APPDATA%\\PickleLauncher\\logs\\auto_watch.log · portable: 실행기 옆 logs\\)
+    """
+    base = Path(config_path) if config_path is not None else resolve_config_path()
+    return base.parent / "logs" / AUTO_WATCH_LOG_NAME
+
+
+def short_sha(sha: str, length: int = 7) -> str:
+    sha = (sha or "").strip()
+    return sha[:length] if sha else "?"
+
+
+def first_line(text: str, limit: int = 200) -> str:
+    """여러 줄 출력에서 사람이 읽을 첫 줄만 뽑는다."""
+    for raw in (text or "").splitlines():
+        line = clean_output_line(raw, limit=limit)
+        if line:
+            return line
+    return ""
+
+
+def last_lines(text: str, count: int = 5, limit: int = 200) -> str:
+    lines = [clean_output_line(raw, limit=limit) for raw in (text or "").splitlines()]
+    lines = [line for line in lines if line]
+    return " | ".join(lines[-count:])
+
+
+_ERROR_HINT_RE = re.compile(r"error|failed|failure|fatal|cannot|not \w+able|ERR!|denied|찾을 수 없", re.IGNORECASE)
+
+
+def error_line(text: str, limit: int = 200) -> str:
+    """출력에서 '실패 이유'로 보이는 줄을 고른다.
+
+    npm 은 실패해도 첫 줄이 '> name@1.0.0 build' 같은 껍데기라,
+    error/failed 같은 표시가 있는 마지막 줄을 먼저 찾는다.
+    """
+    lines = [clean_output_line(raw, limit=limit) for raw in (text or "").splitlines()]
+    lines = [line for line in lines if line]
+    for line in reversed(lines):
+        if _ERROR_HINT_RE.search(line):
+            return line
+    return first_line(text, limit=limit)
+
+
+class AutoWatchLog:
+    """자동 감시 기록을 파일에 남긴다 (여러 스레드에서 동시에 써도 안전)."""
+
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+
+    def write(self, message: str, moment: Optional[float] = None) -> str:
+        line = f"[{format_timestamp(moment)}] {message}"
+        with self._lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+            except OSError:
+                # 기록에 실패해도 감시 자체는 계속돼야 한다.
+                pass
+        return line
+
+    def tail(self, limit: int = 200) -> list[str]:
+        try:
+            lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        return lines[-limit:] if limit > 0 else lines
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """감시 모드가 실행한 명령 한 건의 결과."""
+
+    args: tuple[str, ...]
+    returncode: int
+    output: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0
+
+    @property
+    def reason(self) -> str:
+        """실패 이유를 한 줄로."""
+        return error_line(self.output) or f"종료 코드 {self.returncode}"
+
+
+def run_command(
+    args: Sequence[str],
+    cwd: Optional[Path | str] = None,
+    timeout: float = 600.0,
+    os_name: Optional[str] = None,
+) -> CommandResult:
+    """명령을 실행하고 출력을 모은다. 실패해도 예외를 던지지 않는다."""
+    raw = [str(a) for a in args]
+    prepared = prepare_command(raw, os_name=os_name)
+    try:
+        proc = subprocess.run(
+            prepared,
+            cwd=str(cwd) if cwd is not None else None,
+            timeout=timeout,
+            **popen_kwargs(),  # type: ignore[arg-type]
+        )
+    except FileNotFoundError:
+        return CommandResult(tuple(prepared), 127, f"'{raw[0] if raw else ''}' 명령을 찾을 수 없습니다.")
+    except subprocess.TimeoutExpired:
+        return CommandResult(tuple(prepared), 124, f"시간 초과 ({timeout:.0f}초)")
+    except OSError as exc:
+        return CommandResult(tuple(prepared), 126, f"명령을 시작하지 못했습니다: {exc}")
+    return CommandResult(tuple(prepared), proc.returncode, proc.stdout or "")
+
+
+@dataclass(frozen=True)
+class GitState:
+    """감시 대상 저장소의 현재 위치와 GitHub(origin/main)와의 차이."""
+
+    head: str = ""
+    remote: str = ""
+    branch: str = ""
+    ref: str = "origin/main"
+    behind: int = 0
+    ahead: int = 0
+    changed_files: tuple[str, ...] = ()
+
+    @property
+    def has_updates(self) -> bool:
+        """HEAD 와 origin/main 이 다르면 새 커밋이 있다."""
+        return bool(self.head) and bool(self.remote) and self.head != self.remote
+
+    @property
+    def summary(self) -> str:
+        if self.has_updates:
+            return (
+                f"새 커밋 {self.behind}개 (HEAD {short_sha(self.head)} → {self.ref} {short_sha(self.remote)}) · "
+                f"바뀐 파일 {len(self.changed_files)}개"
+            )
+        return f"최신 상태 (HEAD {short_sha(self.head) or '알 수 없음'})"
+
+
+def _rev(output: str) -> str:
+    """rev-parse 출력에서 해시만."""
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if line:
+            return line
+    return ""
+
+
+def _count(output: str) -> int:
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if line.lstrip("-").isdigit():
+            return int(line)
+    return 0
+
+
+def git_state(
+    repo: Path | str,
+    runner: Callable[..., CommandResult] = run_command,
+    remote_ref: str = "origin/main",
+    timeout: float = 60.0,
+) -> GitState:
+    """저장소의 HEAD 와 origin/main 을 비교한다 (네트워크 접속 없음 · fetch 는 따로)."""
+    repo_path = str(repo)
+    base = ["git", "-C", repo_path]
+
+    head = _rev(runner([*base, "rev-parse", "HEAD"], timeout=timeout).output)
+    branch = _rev(runner([*base, "rev-parse", "--abbrev-ref", "HEAD"], timeout=timeout).output)
+
+    ref = remote_ref
+    resolved = runner([*base, "rev-parse", remote_ref], timeout=timeout)
+    if not resolved.ok:
+        ref = "@{u}"
+        resolved = runner([*base, "rev-parse", "@{u}"], timeout=timeout)
+    remote = _rev(resolved.output) if resolved.ok else ""
+    if not head or not remote:
+        return GitState(head=head, remote="", branch=branch, ref=ref)
+
+    behind = _count(runner([*base, "rev-list", "--count", f"HEAD..{ref}"], timeout=timeout).output)
+    ahead = _count(runner([*base, "rev-list", "--count", f"{ref}..HEAD"], timeout=timeout).output)
+    diff = runner([*base, "diff", "--name-only", "HEAD", ref], timeout=timeout)
+    changed = tuple(line.strip() for line in (diff.output or "").splitlines() if line.strip()) if diff.ok else ()
+    return GitState(
+        head=head,
+        remote=remote,
+        branch=branch,
+        ref=ref,
+        behind=behind,
+        ahead=ahead,
+        changed_files=changed,
+    )
+
+
+@dataclass(frozen=True)
+class WatchTarget:
+    """감시할 프로젝트 한 건 (저장소 폴더 + 실제 빌드 폴더)."""
+
+    spec: RepoSpec
+    repo: Path
+    project: Path
+
+    @property
+    def key(self) -> str:
+        return self.spec.key
+
+    @property
+    def label(self) -> str:
+        return self.spec.label
+
+
+def watch_targets(scope: str, current: Optional[RepoSpec], work_dir: Path | str) -> list[WatchTarget]:
+    """감시 범위에 따라 확인할 프로젝트 목록.
+
+    - current: 화면에서 고른 프로젝트 하나 (아직 받지 않았으면 빈 목록)
+    - all: 작업 폴더에 이미 받아 둔 기본 프로젝트 전부
+    """
+    scope = normalize_scope(scope)
+    candidates: list[RepoSpec] = list(REPOS) if scope == WATCH_SCOPE_ALL else ([current] if current else [])
+    targets: list[WatchTarget] = []
+    for spec in candidates:
+        repo = repo_dir(work_dir, spec.slug)
+        if not is_git_repo(repo):
+            continue
+        targets.append(WatchTarget(spec=spec, repo=repo, project=project_path(spec, work_dir)))
+    return targets
+
+
+def project_kind(spec: RepoSpec, project: Path | str) -> str:
+    """실제 폴더 내용까지 보고 'web' | 'flutter' | 'plain' 을 정한다."""
+    folder = Path(project)
+    if spec.kind == "flutter" or (folder / "pubspec.yaml").exists():
+        return "flutter"
+    if spec.kind == "node" or (folder / "package.json").exists():
+        return "web"
+    return "plain"
+
+
+def changed_names(changed_files: Iterable[str]) -> set[str]:
+    """바뀐 파일 경로에서 파일 이름만 모은다."""
+    names: set[str] = set()
+    for item in changed_files or ():
+        text = str(item).replace("\\", "/").rstrip("/")
+        if text:
+            names.add(text.rsplit("/", 1)[-1])
+    return names
+
+
+def needs_npm_install(
+    changed_files: Iterable[str],
+    project: Path | str,
+    node_modules_present: Optional[bool] = None,
+) -> bool:
+    """package 파일이 바뀌었거나 node_modules 가 없으면 npm install 이 필요하다."""
+    if node_modules_present is None:
+        node_modules_present = (Path(project) / "node_modules").is_dir()
+    return (not node_modules_present) or bool(changed_names(changed_files) & set(_WATCH_IMPORTANT_FILES))
+
+
+def needs_pub_get(
+    changed_files: Iterable[str],
+    project: Path | str,
+    dart_tool_present: Optional[bool] = None,
+) -> bool:
+    """pubspec 이 바뀌었거나 .dart_tool 이 없으면 flutter pub get 이 필요하다."""
+    if dart_tool_present is None:
+        dart_tool_present = (Path(project) / ".dart_tool").is_dir()
+    return (not dart_tool_present) or bool(changed_names(changed_files) & set(_PUB_FILES))
+
+
+@dataclass
+class DeployStep:
+    """무인 배포 한 단계."""
+
+    stage: str  # npm_install | pub_get | build | flutter_build | server_restart | adb_install
+    title: str
+    args: list[str] = field(default_factory=list)
+    cwd: str = ""
+    port: Optional[int] = None
+    artifact: str = ""
+
+
+def watch_port(spec: RepoSpec, fallback: int = 5173) -> int:
+    return int(spec.web_port or fallback)
+
+
+def preview_args(spec: RepoSpec, port: Optional[int] = None) -> list[str]:
+    """빌드 결과를 바로 띄우는 미리보기 서버 명령 (vite preview)."""
+    target_port = watch_port(spec) if port is None else int(port)
+    return ["npm", "run", "preview", "--", "--port", str(target_port)]
+
+
+def build_deploy_plan(
+    spec: RepoSpec,
+    project: Path | str,
+    changed_files: Iterable[str] = (),
+    *,
+    kind: Optional[str] = None,
+    node_modules_present: Optional[bool] = None,
+    dart_tool_present: Optional[bool] = None,
+) -> list[DeployStep]:
+    """새 커밋을 반영한 뒤 할 일을 순서대로 만든다 (화면·실행 없이 테스트 가능)."""
+    folder = Path(project)
+    resolved_kind = kind or project_kind(spec, folder)
+    files = tuple(changed_files or ())
+    steps: list[DeployStep] = []
+
+    if resolved_kind == "web":
+        if needs_npm_install(files, folder, node_modules_present):
+            steps.append(
+                DeployStep(stage="npm_install", title="패키지 설치 (npm install)", args=["npm", "install"], cwd=str(folder))
+            )
+        # 빌드가 먼저다. 빌드가 실패하면 아래 server_restart 는 절대 실행되지 않는다.
+        steps.append(DeployStep(stage="build", title="빌드 (npm run build)", args=["npm", "run", "build"], cwd=str(folder)))
+        port = watch_port(spec)
+        steps.append(
+            DeployStep(
+                stage="server_restart",
+                title=f"미리보기 서버 재시작 (포트 {port})",
+                args=preview_args(spec, port),
+                cwd=str(folder),
+                port=port,
+            )
+        )
+    elif resolved_kind == "flutter":
+        if needs_pub_get(files, folder, dart_tool_present):
+            steps.append(
+                DeployStep(stage="pub_get", title="패키지 받기 (flutter pub get)", args=["flutter", "pub", "get"], cwd=str(folder))
+            )
+        apk = apk_path(folder)
+        steps.append(
+            DeployStep(
+                stage="flutter_build",
+                title="APK 만들기 (flutter build apk --release)",
+                args=["flutter", "build", "apk", "--release"],
+                cwd=str(folder),
+                artifact=str(apk),
+            )
+        )
+        steps.append(
+            DeployStep(stage="adb_install", title="폰에 자동 설치 (adb install -r)", cwd=str(folder), artifact=str(apk))
+        )
+    return steps
+
+
+def first_online_serial(devices: Iterable[dict[str, str]]) -> str:
+    """adb 기기 목록에서 실제로 설치할 수 있는(device 상태) 기기 하나."""
+    for device in devices or ():
+        if device.get("state") == "device" and device.get("serial"):
+            return str(device["serial"])
+    return ""
+
+
+@dataclass(frozen=True)
+class TargetResult:
+    """프로젝트 한 건의 자동 감시 결과."""
+
+    key: str
+    label: str
+    status: str
+    message: str
+    head: str = ""
+    remote: str = ""
+
+    @property
+    def failed(self) -> bool:
+        return self.status in FAILED_STATUSES
+
+    @property
+    def status_text(self) -> str:
+        return STATUS_LABELS.get(self.status, self.status)
+
+
+@dataclass(frozen=True)
+class CycleResult:
+    """한 번의 확인(1회전) 결과."""
+
+    started: float
+    finished: float
+    results: tuple[TargetResult, ...] = ()
+    skipped: bool = False
+    reason: str = ""
+
+    @property
+    def failed(self) -> list[TargetResult]:
+        return [r for r in self.results if r.failed]
+
+    @property
+    def updated(self) -> list[TargetResult]:
+        return [r for r in self.results if r.status in UPDATED_STATUSES]
+
+    @property
+    def ok(self) -> bool:
+        return not self.skipped and not self.failed
+
+    @property
+    def summary(self) -> str:
+        if self.skipped:
+            return "건너뜀 — " + (self.reason or "이미 진행 중")
+        if not self.results:
+            return "확인한 프로젝트가 없습니다"
+        parts = [f"{len(self.results)}개 확인", f"{len(self.updated)}개 반영"]
+        failed = self.failed
+        if failed:
+            parts.append(f"{len(failed)}개 실패 — " + " / ".join(f"{r.label}: {r.message}" for r in failed))
+        else:
+            parts.append("실패 없음")
+        return " · ".join(parts)
+
+
+def spawn_server(args: Sequence[str], cwd: Path | str, log_path: Optional[Path | str] = None) -> "subprocess.Popen[str]":
+    """미리보기 서버를 백그라운드로 띄운다 (출력은 서버 로그 파일로)."""
+    kwargs = popen_kwargs()
+    handle = None
+    if log_path is not None:
+        target = Path(log_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = target.open("a", encoding="utf-8")
+        kwargs["stdout"] = handle
+        kwargs["stderr"] = subprocess.STDOUT
+    try:
+        return subprocess.Popen(  # type: ignore[arg-type]
+            prepare_command(list(args)),
+            cwd=str(cwd) if cwd else None,
+            **kwargs,
+        )
+    finally:
+        if handle is not None:
+            handle.close()  # 자식 프로세스가 물려받은 사본은 그대로 살아 있다
+
+
+def port_from_args(args: Sequence[str]) -> Optional[int]:
+    items = list(args)
+    for index, item in enumerate(items):
+        if item == "--port" and index + 1 < len(items):
+            try:
+                return int(items[index + 1])
+            except ValueError:
+                return None
+    return None
+
+
+class ServerManager:
+    """자동 감시가 띄운 미리보기 서버들을 기억하고 다시 시작한다."""
+
+    def __init__(self, spawn: Optional[Callable[..., "subprocess.Popen[str]"]] = None):
+        self._spawn = spawn or spawn_server
+        self._servers: dict[str, "subprocess.Popen[str]"] = {}
+        self._lock = threading.Lock()
+
+    def is_running(self, key: str) -> bool:
+        with self._lock:
+            proc = self._servers.get(key)
+        return proc is not None and proc.poll() is None
+
+    def restart(
+        self,
+        key: str,
+        args: Sequence[str],
+        cwd: Path | str,
+        log_path: Optional[Path | str] = None,
+    ) -> tuple[bool, str]:
+        """기존 서버를 정리하고 새 빌드를 띄운다."""
+        self.stop(key)
+        try:
+            proc = self._spawn(list(args), str(cwd), log_path)
+        except OSError as exc:
+            return False, f"서버를 시작하지 못했습니다: {exc}"
+        with self._lock:
+            self._servers[key] = proc
+        port = port_from_args(list(args))
+        return True, "미리보기 서버 재시작 완료" + (f" (포트 {port})" if port else "")
+
+    def stop(self, key: str) -> None:
+        with self._lock:
+            proc = self._servers.pop(key, None)
+        if proc is not None:
+            try:
+                kill_tree(proc)
+            except OSError:
+                pass
+
+    def stop_all(self) -> None:
+        for key in list(self._servers):
+            self.stop(key)
+
+
+class AutoWatcher:
+    """GitHub 자동 감시 + 무인 배포 엔진.
+
+    tick() 한 번이 '확인 1회전'이다. 화면은 타이머로 tick() 을 부르기만 하고,
+    같은 순간에 여러 번 불려도 Lock 으로 한 번만 실제 실행된다.
+    """
+
+    def __init__(
+        self,
+        targets_provider: Callable[[], Iterable[WatchTarget]],
+        *,
+        log: Optional[AutoWatchLog] = None,
+        emit: Optional[Callable[[str, str], None]] = None,
+        runner: Callable[..., CommandResult] = run_command,
+        adb: Optional[Callable[[], tuple[list[dict[str, str]], str]]] = None,
+        servers: Optional[ServerManager] = None,
+        clock: Callable[[], float] = time.time,
+        interval_minutes: object = DEFAULT_WATCH_INTERVAL,
+    ):
+        self.targets_provider = targets_provider
+        self.log = log
+        self._emit = emit
+        self.runner = runner
+        self.adb = adb or adb_devices
+        self.servers = servers if servers is not None else ServerManager()
+        self.clock = clock
+        self.interval_minutes = normalize_interval(interval_minutes)
+        self._cycle_lock = threading.Lock()
+        self._busy = False
+        self._stop_event = threading.Event()
+        self.last_result: Optional[CycleResult] = None
+        self.last_checked: Optional[float] = None
+
+    # ── 상태 ──
+    @property
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def resume(self) -> None:
+        self._stop_event.clear()
+
+    def close(self) -> None:
+        self.stop()
+        self.servers.stop_all()
+
+    # ── 기록 ──
+    def _record(self, message: str, tag: str = "plain") -> None:
+        line = ""
+        if self.log is not None:
+            try:
+                line = self.log.write(message, self.clock())
+            except OSError:  # pragma: no cover - 디스크 문제
+                line = ""
+        if self._emit is not None:
+            self._emit(line or message, tag)
+
+    def _notify(self, message: str, tag: str = "plain") -> None:
+        if self._emit is not None:
+            self._emit(message, tag)
+
+    def _server_log_path(self, target: WatchTarget) -> Optional[Path]:
+        if self.log is None:
+            return None
+        return self.log.path.parent / f"server-{target.key}.log"
+
+    # ── 1회전 ──
+    def tick(self) -> CycleResult:
+        """확인 1회전. 이미 진행 중이면 skipped=True 로 바로 돌아온다."""
+        started = float(self.clock())
+        if not self._cycle_lock.acquire(blocking=False):
+            result = CycleResult(
+                started=started,
+                finished=started,
+                skipped=True,
+                reason="이미 확인·배포가 진행 중이라 이번 차례는 건너뜁니다.",
+            )
+            self._notify("⚠ " + result.reason, "warn")
+            return result
+
+        self._busy = True
+        try:
+            results: list[TargetResult] = []
+            try:
+                targets = list(self.targets_provider())
+            except Exception as exc:  # 설정·경로 문제
+                targets = []
+                self._record(f"감시 대상 확인 실패: {exc}", "err")
+                results.append(TargetResult(key="-", label="감시 대상", status="error", message=str(exc)))
+
+            if targets:
+                self._record(
+                    f"자동 감시 확인 시작 — {len(targets)}개 프로젝트 · 주기 {self.interval_minutes}분",
+                    "step",
+                )
+            elif not results:
+                self._record("작업 폴더에 받아 둔 프로젝트가 없어 확인할 것이 없습니다. 먼저 [최신 코드만 받기]를 실행해 주세요.")
+                results.append(
+                    TargetResult(key="-", label="감시 대상", status="no-targets", message="받아 둔 프로젝트가 없습니다")
+                )
+
+            for target in targets:
+                if self._stop_event.is_set():
+                    self._record("자동 감시가 꺼져 이번 확인을 여기서 마칩니다.", "warn")
+                    break
+                results.append(self.check_and_deploy(target))
+
+            finished = float(self.clock())
+            result = CycleResult(started=started, finished=finished, results=tuple(results))
+            self.last_result = result
+            self.last_checked = finished
+            self._record("확인 결과 — " + result.summary, "ok" if result.ok else "warn")
+            return result
+        finally:
+            self._busy = False
+            self._cycle_lock.release()
+
+    # ── 프로젝트 한 건 ──
+    def check_and_deploy(self, target: WatchTarget) -> TargetResult:
+        label = target.label
+        self._record(f"확인: {label} ({target.repo})")
+
+        fetch = self.runner(["git", "-C", str(target.repo), "fetch", "origin", "main", "--quiet"], timeout=GIT_FETCH_TIMEOUT)
+        if not fetch.ok:
+            message = f"GitHub 확인 실패 — {fetch.reason}"
+            self._record(f"{label}: {message} (인터넷 연결·비공개 저장소 인증을 확인해 주세요)", "err")
+            return TargetResult(key=target.key, label=label, status="fetch-failed", message=message)
+
+        state = git_state(target.repo, runner=self.runner)
+        if not state.has_updates:
+            self._record(f"{label}: {state.summary}")
+            return TargetResult(
+                key=target.key, label=label, status="up-to-date", message=state.summary, head=state.head, remote=state.remote
+            )
+
+        self._record(f"{label}: 새 커밋 발견 — {state.summary}", "step")
+        pull = self.runner(
+            ["git", "-C", str(target.repo), "pull", "--ff-only", "origin", "main"],
+            timeout=GIT_PULL_TIMEOUT,
+        )
+        if not pull.ok:
+            message = f"코드 받기 실패 — {pull.reason}"
+            self._record(
+                f"{label}: {message} (PC에서 직접 고친 파일이 있으면 자동 배포를 멈춥니다. 'git status'로 확인해 주세요)",
+                "err",
+            )
+            return TargetResult(
+                key=target.key, label=label, status="pull-failed", message=message, head=state.head, remote=state.remote
+            )
+        self._record(f"{label}: 최신 코드 반영 완료 (git pull --ff-only)", "ok")
+
+        return self._deploy(target, state)
+
+    def _deploy(self, target: WatchTarget, state: GitState) -> TargetResult:
+        label = target.label
+        kind = project_kind(target.spec, target.project)
+        plan = build_deploy_plan(target.spec, target.project, state.changed_files, kind=kind)
+
+        if not plan:
+            self._record(f"{label}: 코드만 최신으로 받았습니다 (자동 빌드 단계 없음)", "ok")
+            return TargetResult(
+                key=target.key,
+                label=label,
+                status="updated",
+                message="코드만 갱신 (빌드 없음)",
+                head=state.head,
+                remote=state.remote,
+            )
+
+        server_note = ""
+        for step in plan:
+            if self._stop_event.is_set():
+                self._record(f"{label}: 자동 감시가 꺼져 배포를 중단했습니다.", "warn")
+                return TargetResult(
+                    key=target.key, label=label, status="updated", message="중간에 감시가 꺼져 배포를 멈췄습니다", head=state.head, remote=state.remote
+                )
+
+            if step.stage in ("npm_install", "pub_get"):
+                self._record(f"{label}: {step.title} …")
+                result = self.runner(step.args, cwd=step.cwd, timeout=NPM_INSTALL_TIMEOUT)
+                if not result.ok:
+                    message = f"{step.title} 실패 — {result.reason}"
+                    self._record(f"{label}: {message}", "err")
+                    return TargetResult(
+                        key=target.key, label=label, status="install-failed", message=message, head=state.head, remote=state.remote
+                    )
+                self._record(f"{label}: {step.title} 완료", "ok")
+                continue
+
+            if step.stage in ("build", "flutter_build"):
+                self._record(f"{label}: {step.title} 시작 — 빌드가 끝날 때까지 기존 서버는 그대로 둡니다.")
+                timeout = FLUTTER_BUILD_TIMEOUT if step.stage == "flutter_build" else NPM_BUILD_TIMEOUT
+                result = self.runner(step.args, cwd=step.cwd, timeout=timeout)
+                if not result.ok:
+                    message = f"빌드 실패 — {result.reason}"
+                    detail = last_lines(result.output, 5)
+                    self._record(
+                        f"{label}: {message}" + (f" · 기존 서버는 계속 실행 중입니다 (그대로 둡니다)." if kind == "web" else "")
+                        + (f" · 마지막 출력: {detail}" if detail else ""),
+                        "err",
+                    )
+                    return TargetResult(
+                        key=target.key, label=label, status="build-failed", message=message, head=state.head, remote=state.remote
+                    )
+                self._record(f"{label}: {step.title} 성공", "ok")
+                continue
+
+            if step.stage == "server_restart":
+                was_running = self.servers.is_running(target.key)
+                ok, message = self.servers.restart(target.key, step.args, step.cwd, self._server_log_path(target))
+                if not ok:
+                    self._record(f"{label}: {message}", "err")
+                    return TargetResult(
+                        key=target.key, label=label, status="error", message=message, head=state.head, remote=state.remote
+                    )
+                server_note = ("기존 서버 재시작" if was_running else "새 빌드로 서버 시작") + f" · {message}"
+                self._record(f"{label}: {server_note} — {target.spec.web_url or ''}", "ok")
+                continue
+
+            if step.stage == "adb_install":
+                devices, error = self.adb()
+                serial = first_online_serial(devices)
+                if not serial:
+                    note = error or "연결된 안드로이드 기기가 없습니다."
+                    message = f"APK 생성 완료 · {note}"
+                    self._record(
+                        f"{label}: {message} (폰을 USB로 연결해 두면 다음 확인 때 자동 설치합니다) — {step.artifact}",
+                        "warn",
+                    )
+                    return TargetResult(
+                        key=target.key, label=label, status="build-only", message=message, head=state.head, remote=state.remote
+                    )
+                if not Path(step.artifact).exists():
+                    message = f"빌드 결과물(APK)을 찾을 수 없습니다: {step.artifact}"
+                    self._record(f"{label}: {message}", "err")
+                    return TargetResult(
+                        key=target.key, label=label, status="error", message=message, head=state.head, remote=state.remote
+                    )
+                self._record(f"{label}: 폰({serial})에 설치 중 …")
+                result = self.runner(
+                    ["adb", *serial_args(serial), "install", "-r", step.artifact],
+                    cwd=step.cwd,
+                    timeout=ADB_INSTALL_TIMEOUT,
+                )
+                if not result.ok:
+                    message = f"폰 설치 실패 — {result.reason}"
+                    self._record(f"{label}: {message}", "err")
+                    return TargetResult(
+                        key=target.key, label=label, status="install-failed", message=message, head=state.head, remote=state.remote
+                    )
+                self._record(f"{label}: 폰({serial})에 설치 완료", "ok")
+                return TargetResult(
+                    key=target.key,
+                    label=label,
+                    status="updated",
+                    message=f"APK 빌드 후 {serial}에 설치 완료",
+                    head=state.head,
+                    remote=state.remote,
+                )
+
+            self._record(f"{label}: 알 수 없는 배포 단계를 건너뜁니다: {step.stage}", "warn")
+
+        message = "자동 업데이트 완료" + (f" · {server_note}" if server_note else "")
+        self._record(f"{label}: {message}", "ok")
+        return TargetResult(
+            key=target.key, label=label, status="updated", message=message, head=state.head, remote=state.remote
+        )
+
+
+# ──────────────────────────────────────────────────────────────
+# 7. 화면 (tkinter)
+# ──────────────────────────────────────────────────────────────
+
+
+WATCH_BUTTON_ON = "■ 자동 감시 끄기 (켜짐)"
+WATCH_BUTTON_OFF = "▶ 자동 감시 켜기 (꺼짐)"
 
 
 class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 실행
@@ -1013,6 +1866,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.devices: list[dict[str, str]] = []
         self._device_map: dict[str, str] = {}
         self._action_buttons: list["ttk.Button"] = []
+        self.watcher: Optional[AutoWatcher] = None
+        self.watch_on = False
+        self._watch_after_id: Optional[str] = None
 
         self._build_style()
         self._build_ui()
@@ -1058,9 +1914,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     def _build_ui(self) -> None:
         root = self.root
         root.title(APP_NAME)
-        root.minsize(900, 640)
+        root.minsize(900, 720)
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(4, weight=1)
+        root.rowconfigure(5, weight=1)
 
         # 머리말
         header = ttk.Frame(root, padding=(18, 14, 18, 4))
@@ -1152,9 +2008,60 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.device_state = ttk.Label(device, text="확인 전", style="Sub.TLabel")
         self.device_state.grid(row=1, column=1, sticky="w", pady=(2, 0))
 
-        # 4. 로그
-        log_frame = ttk.LabelFrame(root, text=" 4. 실행 로그 ", padding=(10, 8))
-        log_frame.grid(row=4, column=0, sticky="nsew", padx=18, pady=(0, 6))
+        # 4. 자동 감시 · 무인 배포
+        watch = ttk.LabelFrame(root, text=" 4. 자동 감시 · 무인 배포 (GitHub 새 커밋을 스스로 확인) ", padding=(14, 8))
+        watch.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 6))
+        watch.columnconfigure(2, weight=1)
+
+        self.watch_button = ttk.Button(watch, text=WATCH_BUTTON_OFF, style="Action.TButton", command=self._toggle_watch)
+        self.watch_button.grid(row=0, column=0, rowspan=2, sticky="nsw", padx=(0, 12))
+
+        watch_row = ttk.Frame(watch)
+        watch_row.grid(row=0, column=1, columnspan=2, sticky="ew")
+
+        ttk.Label(watch_row, text="확인 주기").grid(row=0, column=0, padx=(0, 8))
+        self.watch_interval_var = tk.StringVar(value=str(normalize_interval(self.config.get("watch_interval_min"))))
+        for index, minutes in enumerate(WATCH_INTERVAL_CHOICES):
+            ttk.Radiobutton(
+                watch_row,
+                text=f"{minutes}분",
+                value=str(minutes),
+                variable=self.watch_interval_var,
+                command=self._on_watch_settings,
+            ).grid(row=0, column=1 + index, padx=(0, 10))
+
+        ttk.Label(watch_row, text="범위").grid(row=0, column=3, padx=(12, 8))
+        self.watch_scope_var = tk.StringVar(value=WATCH_SCOPE_LABELS[normalize_scope(self.config.get("watch_scope"))])
+        scope_box = ttk.Combobox(
+            watch_row,
+            textvariable=self.watch_scope_var,
+            values=list(WATCH_SCOPE_LABELS.values()),
+            state="readonly",
+            width=22,
+        )
+        scope_box.grid(row=0, column=4)
+        scope_box.bind("<<ComboboxSelected>>", lambda _e: self._on_watch_settings())
+
+        watch_tools = ttk.Frame(watch_row)
+        watch_tools.grid(row=0, column=5, padx=(12, 0))
+        self.watch_now_button = ttk.Button(watch_tools, text="지금 확인", style="Small.TButton", command=self._watch_now)
+        self.watch_now_button.grid(row=0, column=0)
+        ttk.Button(watch_tools, text="로그 파일 열기", style="Small.TButton", command=self._open_watch_log).grid(
+            row=0, column=1, padx=(6, 0)
+        )
+
+        self.watch_last_var = tk.StringVar(value="마지막 확인: 아직 없음")
+        ttk.Label(watch, textvariable=self.watch_last_var, style="Status.TLabel").grid(
+            row=1, column=1, columnspan=2, sticky="w", pady=(6, 0)
+        )
+        self.watch_result_var = tk.StringVar(value="최근 자동 업데이트: 아직 없음")
+        ttk.Label(watch, textvariable=self.watch_result_var, style="Status.TLabel").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(2, 0)
+        )
+
+        # 5. 로그
+        log_frame = ttk.LabelFrame(root, text=" 5. 실행 로그 ", padding=(10, 8))
+        log_frame.grid(row=5, column=0, sticky="nsew", padx=18, pady=(0, 6))
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(1, weight=1)
 
@@ -1192,7 +2099,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         # 상태줄
         bar = ttk.Frame(root, padding=(18, 2, 18, 10))
-        bar.grid(row=5, column=0, sticky="ew")
+        bar.grid(row=6, column=0, sticky="ew")
         bar.columnconfigure(0, weight=1)
         self.status_var = tk.StringVar(value="준비됨")
         ttk.Label(bar, textvariable=self.status_var, style="Status.TLabel").grid(row=0, column=0, sticky="w")
@@ -1217,11 +2124,18 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._update_preview()
         self._append(f"설정 파일: {self.config_path}", "info")
         self._append("준비됐습니다. 프로젝트와 작업 폴더를 확인한 뒤 위 버튼을 눌러 주세요.", "info")
+        self._append(f"자동 감시 기록: {auto_watch_log_path(self.config_path)}", "info")
+        if bool(self.config.get("watch_enabled")):
+            # 지난번에 켜 두었으면 화면이 뜬 뒤 자동 감시를 이어서 시작한다.
+            self.root.after(1500, self._resume_watch)
 
     def _save_state(self) -> None:
         self.config["repo_label"] = self.repo_var.get()
         self.config["custom_url"] = self.custom_var.get().strip()
         self.config["work_dir"] = self.workdir_var.get().strip()
+        self.config["watch_enabled"] = bool(self.watch_on)
+        self.config["watch_interval_min"] = self._watch_minutes()
+        self.config["watch_scope"] = self._watch_scope()
         selected = self.device_var.get()
         self.config["last_device"] = self._device_map.get(selected, "")
         try:
@@ -1378,6 +2292,139 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         open_target(str(target))
 
+    # ── 자동 감시 ──
+    def _watch_minutes(self) -> int:
+        return normalize_interval(self.watch_interval_var.get())
+
+    def _watch_scope(self) -> str:
+        label = self.watch_scope_var.get()
+        for key, text in WATCH_SCOPE_LABELS.items():
+            if text == label:
+                return key
+        return WATCH_SCOPE_CURRENT
+
+    def _watch_targets(self) -> list[WatchTarget]:
+        raw = self.workdir_var.get().strip()
+        if not raw:
+            return []
+        try:
+            spec = self._current_spec()
+        except LauncherError:
+            return []
+        return watch_targets(self._watch_scope(), spec, expand_path(raw))
+
+    def _ensure_watcher(self) -> AutoWatcher:
+        if self.watcher is None:
+            self.watcher = AutoWatcher(
+                self._watch_targets,
+                log=AutoWatchLog(auto_watch_log_path(self.config_path)),
+                emit=lambda text, tag="plain": self.queue.put(("log", (str(text), str(tag)))),
+                interval_minutes=self._watch_minutes(),
+            )
+        self.watcher.interval_minutes = self._watch_minutes()
+        return self.watcher
+
+    def _resume_watch(self) -> None:
+        """지난 실행에서 켜 두었던 자동 감시를 이어서 시작한다."""
+        if not self.watch_on:
+            self._toggle_watch()
+
+    def _toggle_watch(self) -> None:
+        self.watch_on = not self.watch_on
+        if self.watch_on:
+            watcher = self._ensure_watcher()
+            watcher.resume()
+            self.watch_button.configure(text=WATCH_BUTTON_ON)
+            self._append(
+                f"▶ 자동 감시를 켰습니다 — {self._watch_minutes()}분마다 GitHub(origin/main)를 확인해 "
+                f"새 커밋이 있으면 빌드·배포까지 스스로 진행합니다.",
+                "ok",
+            )
+            self.status_var.set(f"자동 감시 켜짐 · {self._watch_minutes()}분 주기")
+            self._schedule_watch()
+            self._watch_now()  # 켜자마자 한 번 확인
+        else:
+            if self.watcher is not None:
+                self.watcher.stop()
+            self._cancel_watch_timer()
+            self.watch_button.configure(text=WATCH_BUTTON_OFF)
+            self._append("■ 자동 감시를 껐습니다. (이미 만들어진 빌드와 서버는 그대로 둡니다)", "warn")
+            self.status_var.set("자동 감시 꺼짐")
+        self._save_state()
+
+    def _on_watch_settings(self) -> None:
+        if self.watch_on:
+            self._schedule_watch()
+        self._append(f"자동 감시 설정: {self._watch_minutes()}분마다 · {WATCH_SCOPE_LABELS[self._watch_scope()]}", "info")
+        self._save_state()
+
+    def _schedule_watch(self) -> None:
+        self._cancel_watch_timer()
+        self._watch_after_id = self.root.after(watch_interval_ms(self._watch_minutes()), self._watch_tick)
+
+    def _cancel_watch_timer(self) -> None:
+        if self._watch_after_id is not None:
+            try:
+                self.root.after_cancel(self._watch_after_id)
+            except Exception:
+                pass
+            self._watch_after_id = None
+
+    def _watch_tick(self) -> None:
+        self._watch_after_id = None
+        if not self.watch_on:
+            return
+        self._schedule_watch()
+        self._watch_now()
+
+    def _watch_now(self) -> None:
+        if self.watcher is not None and self.watcher.is_busy:
+            self._append("이미 확인·배포가 진행 중입니다. 끝나면 다음 주기에 다시 확인합니다.", "warn")
+            return
+        watcher = self._ensure_watcher()
+        threading.Thread(target=self._run_watch_cycle, args=(watcher,), daemon=True).start()
+
+    def _run_watch_cycle(self, watcher: AutoWatcher) -> None:
+        try:
+            result = watcher.tick()
+        except Exception as exc:  # pragma: no cover - 방어용
+            self.queue.put(("log", (f"✖ 자동 감시 오류: {exc}", "err")))
+            return
+        self.queue.put(("watch", result))
+
+    def _apply_watch_result(self, result: "CycleResult") -> None:
+        self.watch_last_var.set(
+            "마지막 확인: "
+            + format_timestamp(result.started)
+            + (f" · {len(result.results)}개 프로젝트" if result.results else "")
+        )
+        if result.skipped:
+            text = "최근 자동 업데이트: " + result.summary
+        elif result.updated:
+            latest = result.updated[0]
+            text = f"최근 자동 업데이트: {latest.label} — {latest.message}"
+            if len(result.updated) > 1:
+                text += f" 외 {len(result.updated) - 1}개"
+        elif result.failed:
+            text = "최근 자동 업데이트: 실패 — " + result.failed[0].message
+        elif result.results:
+            text = "최근 자동 업데이트: " + result.results[0].message
+        else:
+            text = "최근 자동 업데이트: 변경 없음"
+        self.watch_result_var.set(text)
+        if self.watch_on and not result.skipped:
+            self.status_var.set("자동 감시 켜짐 · " + result.summary)
+
+    def _open_watch_log(self) -> None:
+        path = auto_watch_log_path(self.config_path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(exist_ok=True)
+        except OSError:
+            pass
+        open_target(str(path))
+        self._append(f"자동 감시 기록: {path}", "info")
+
     # ── 기기 새로고침 ──
     def refresh_devices(self) -> None:
         self.device_state.configure(text="기기 확인 중…")
@@ -1428,6 +2475,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 elif kind == "devices":
                     devices, error, previous = payload  # type: ignore[misc]
                     self._apply_devices(devices, error, previous)
+                elif kind == "watch":
+                    self._apply_watch_result(payload)  # type: ignore[arg-type]
                 elif kind == "done":
                     ok, message = payload  # type: ignore[misc]
                     self._finish(bool(ok), str(message))
@@ -1473,12 +2522,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 return
             self.runner.request_stop()
             self.runner.join(timeout=5)
+        if self.watcher is not None:
+            self._cancel_watch_timer()
+            self.watcher.close()
         self._save_state()
         self.root.destroy()
 
 
 # ──────────────────────────────────────────────────────────────
-# 7. 진입점
+# 8. 진입점
 # ──────────────────────────────────────────────────────────────
 
 
@@ -1488,6 +2540,7 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     print(f"운영체제   : {os.name} / {sys.platform}")
     print(f"tkinter    : {'사용 가능' if TK_AVAILABLE else '없음 (GUI 실행 불가)'}")
     print(f"설정 파일  : {resolve_config_path()}")
+    print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
     print("프로젝트   :")
     for spec in REPOS:
         print(f"   - {spec.key:18s} {spec.slug:32s} ({spec.kind})")

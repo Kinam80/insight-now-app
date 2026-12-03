@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -629,3 +633,847 @@ def test_gui_start_runs_action_and_saves_config(tmp_path, monkeypatch, action):
     assert "완료" in app.status_var.get()
     assert (tmp_path / "config.json").exists()
     assert "✅" in app.log.content
+
+
+# ──────────────────────────────────────────────────────────────
+# 자동 감시 · 무인 배포 (Auto-Watch & Unattended Deploy)
+# ──────────────────────────────────────────────────────────────
+
+
+class FakeCommands:
+    """git·npm·flutter·adb 명령을 흉내 내고, 무엇을 실행했는지 기록한다."""
+
+    def __init__(
+        self,
+        head: str = "a" * 40,
+        remote: str = "b" * 40,
+        changed=(),
+        fetch_ok: bool = True,
+        pull_ok: bool = True,
+        build_ok: bool = True,
+        install_ok: bool = True,
+    ):
+        self.head = head
+        self.remote = remote
+        self.changed = tuple(changed)
+        self.fetch_ok = fetch_ok
+        self.pull_ok = pull_ok
+        self.build_ok = build_ok
+        self.install_ok = install_ok
+        self.calls: list[list[str]] = []
+
+    def flat(self) -> str:
+        return "\n".join(" ".join(call) for call in self.calls)
+
+    def __call__(self, args, cwd=None, timeout=None, os_name=None):
+        flat = [str(a) for a in args]
+        self.calls.append(flat)
+        joined = " ".join(flat)
+
+        def result(code=0, text=""):
+            return pl.CommandResult(tuple(flat), code, text)
+
+        if "fetch" in flat:
+            return result(0 if self.fetch_ok else 128, "" if self.fetch_ok else "fatal: unable to access repository")
+        if "pull" in flat:
+            return result(0 if self.pull_ok else 1, "" if self.pull_ok else "error: Your local changes would be overwritten")
+        if "rev-parse" in flat:
+            if "--abbrev-ref" in flat:
+                return result(0, "main")
+            if flat[-1] == "HEAD":
+                return result(0, self.head)
+            return result(0, self.remote)
+        if "rev-list" in flat:
+            return result(0, "2\n" if "HEAD.." in joined else "0\n")
+        if "diff" in flat:
+            return result(0, "\n".join(self.changed))
+        if "install" in flat:
+            return result(0 if self.install_ok else 1, "" if self.install_ok else "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]")
+        if "build" in flat or "pub" in flat or "preview" in flat:
+            return result(0 if self.build_ok else 1, "" if self.build_ok else "error TS2322: Type 'string' is not assignable")
+        return result()
+
+
+class FakeServers:
+    """미리보기 서버 관리자를 흉내 낸다 (실제 프로세스를 띄우지 않는다)."""
+
+    def __init__(self, running: bool = True):
+        self.running = running
+        self.calls: list[tuple] = []
+
+    def is_running(self, key):
+        return self.running
+
+    def restart(self, key, args, cwd, log_path=None):
+        self.calls.append(("restart", key, list(args), str(cwd)))
+        self.running = True
+        return True, "미리보기 서버 재시작 완료"
+
+    def stop(self, key):
+        self.calls.append(("stop", key))
+
+    def stop_all(self):
+        self.calls.append(("stop_all",))
+
+
+def _repo_with_git(tmp_path, name: str) -> Path:
+    repo = tmp_path / name
+    (repo / ".git").mkdir(parents=True)
+    return repo
+
+
+def _target(tmp_path, key="behavior-mbti-game"):
+    spec = pl.REPO_BY_KEY[key]
+    repo = _repo_with_git(tmp_path, spec.slug.split("/")[-1])
+    return pl.WatchTarget(spec=spec, repo=repo, project=repo)
+
+
+def _watch_log(tmp_path) -> pl.AutoWatchLog:
+    return pl.AutoWatchLog(tmp_path / "logs" / "auto_watch.log")
+
+
+def test_quick_life_tools_preset_registered():
+    spec = pl.REPO_BY_KEY["quick-life-tools"]
+    assert spec.slug == "Kinam80/quick-life-tools"
+    assert spec.label == "생활 유틸리티 6종"
+    assert spec.kind == "node"
+    assert spec.web_port == 5174
+    assert spec.web_url == "http://localhost:5174"
+    assert spec.supports_web is True
+    assert spec.supports_android is False
+    assert spec.display in pl.repo_labels()
+    # 기존 3개 프로젝트는 그대로 남아 있다.
+    for key in ("insight-now-app", "behavior-mbti-game", "webdrama-studio", "quick-life-tools"):
+        assert key in pl.REPO_BY_KEY
+    assert len(pl.REPOS) == 4
+    assert pl.project_kind(spec, spec.slug) == "web"
+
+
+def test_default_config_has_watch_defaults():
+    assert pl.DEFAULT_CONFIG["watch_enabled"] is False
+    assert pl.DEFAULT_CONFIG["watch_interval_min"] == 3
+    assert pl.DEFAULT_CONFIG["watch_scope"] == pl.WATCH_SCOPE_CURRENT
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(3, 3), ("5", 5), ("3", 3), (5, 5), (7, 3), (0, 3), (None, 3), ("abc", 3), ("", 3)],
+)
+def test_normalize_interval_accepts_only_3_or_5(value, expected):
+    assert pl.normalize_interval(value) == expected
+    assert pl.WATCH_INTERVAL_CHOICES == (3, 5)
+
+
+def test_normalize_scope_falls_back_to_current():
+    assert pl.normalize_scope("all") == pl.WATCH_SCOPE_ALL
+    assert pl.normalize_scope("current") == pl.WATCH_SCOPE_CURRENT
+    assert pl.normalize_scope("아무거나") == pl.WATCH_SCOPE_CURRENT
+    assert pl.normalize_scope(None) == pl.WATCH_SCOPE_CURRENT
+
+
+def test_watch_interval_ms_is_minutes():
+    assert pl.watch_interval_ms(3) == 180_000
+    assert pl.watch_interval_ms("5") == 300_000
+
+
+def test_watch_settings_persist_in_config_json(tmp_path):
+    target = tmp_path / "config.json"
+    pl.save_config({"watch_enabled": True, "watch_interval_min": 5, "watch_scope": "all"}, target)
+
+    cfg = pl.load_config(target)
+    assert cfg["watch_enabled"] is True
+    assert cfg["watch_interval_min"] == 5
+    assert cfg["watch_scope"] == "all"
+
+    # 다시 읽어도 그대로 (3분으로 바꿔 저장)
+    pl.save_config({"watch_enabled": False, "watch_interval_min": 3, "watch_scope": "current"}, target)
+    cfg = pl.load_config(target)
+    assert cfg["watch_enabled"] is False
+    assert cfg["watch_interval_min"] == 3
+    assert cfg["watch_scope"] == "current"
+
+
+def test_watch_config_rejects_wrong_types(tmp_path):
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps({"watch_enabled": "yes", "watch_interval_min": "5분"}), encoding="utf-8")
+    cfg = pl.load_config(target)
+    assert cfg["watch_enabled"] is pl.DEFAULT_CONFIG["watch_enabled"]
+    assert cfg["watch_interval_min"] is pl.DEFAULT_CONFIG["watch_interval_min"]
+
+
+def test_auto_watch_log_path_beside_config(tmp_path):
+    assert pl.auto_watch_log_path(tmp_path / "config.json") == tmp_path / "logs" / "auto_watch.log"
+
+
+def test_auto_watch_log_writes_timestamped_lines(tmp_path):
+    log = _watch_log(tmp_path)
+    line = log.write("첫 번째 기록", moment=1780000000.0)
+    log.write("빌드 실패 — 이유")
+
+    assert line.startswith("[20")
+    assert "첫 번째 기록" in line
+    text = (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+    assert "빌드 실패 — 이유" in text
+    assert len(text.splitlines()) == 2
+    assert log.tail(1)[0].endswith("빌드 실패 — 이유")
+
+
+def test_auto_watch_log_missing_file_returns_empty_tail(tmp_path):
+    assert pl.AutoWatchLog(tmp_path / "none" / "auto_watch.log").tail() == []
+
+
+def test_git_state_detects_new_commits():
+    runner = FakeCommands(head="a" * 40, remote="b" * 40, changed=("src/App.tsx", "package.json"))
+    state = pl.git_state("/tmp/repo", runner=runner)
+
+    assert state.has_updates is True
+    assert state.head == "a" * 40
+    assert state.remote == "b" * 40
+    assert state.behind == 2
+    assert "package.json" in state.changed_files
+    assert "새 커밋" in state.summary
+    assert "pull" not in runner.flat()  # 비교만 하고 당겨오지는 않는다
+
+
+def test_git_state_up_to_date_when_same_commit():
+    runner = FakeCommands(head="c" * 40, remote="c" * 40)
+    state = pl.git_state("/tmp/repo", runner=runner)
+
+    assert state.has_updates is False
+    assert "최신 상태" in state.summary
+
+
+def test_git_state_falls_back_to_upstream_and_handles_missing_ref():
+    calls = []
+
+    def runner(args, cwd=None, timeout=None, os_name=None):
+        calls.append(list(args))
+        flat = [str(a) for a in args]
+        if "rev-parse" in flat and flat[-1] == "origin/main":
+            return pl.CommandResult(tuple(flat), 128, "fatal: ambiguous argument")
+        if "rev-parse" in flat and flat[-1] == "@{u}":
+            return pl.CommandResult(tuple(flat), 0, "d" * 40)
+        if "rev-parse" in flat and flat[-1] == "HEAD":
+            return pl.CommandResult(tuple(flat), 0, "e" * 40)
+        return pl.CommandResult(tuple(flat), 0, "")
+
+    state = pl.git_state("/tmp/repo", runner=runner)
+    assert state.ref == "@{u}"
+    assert state.remote == "d" * 40
+    assert state.has_updates is True
+
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "테스트",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "테스트",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
+def _git(cwd, *args):
+    result = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env={**os.environ, **GIT_ENV},
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_real_git_detects_upstream_commit_and_fast_forward_pull(tmp_path):
+    """실제 git 저장소로 확인: HEAD != origin/main 을 알아채고 fast-forward 로 당겨온다."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(remote))
+
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-b", "main")
+    (seed / "app.txt").write_text("1", encoding="utf-8")
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-m", "first")
+    _git(seed, "remote", "add", "origin", str(remote))
+    _git(seed, "push", "-u", "origin", "main")
+
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "--quiet", str(remote), str(clone))
+
+    before = pl.git_state(clone, runner=pl.run_command)
+    assert before.has_updates is False
+
+    (seed / "app.txt").write_text("2", encoding="utf-8")
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-m", "second")
+    _git(seed, "push", "origin", "main")
+
+    fetch = pl.run_command(["git", "-C", str(clone), "fetch", "origin", "main", "--quiet"])
+    assert fetch.ok, fetch.output
+
+    after = pl.git_state(clone, runner=pl.run_command)
+    assert after.has_updates is True
+    assert after.behind == 1
+    assert "app.txt" in after.changed_files
+
+    pull = pl.run_command(["git", "-C", str(clone), "pull", "--ff-only", "origin", "main"])
+    assert pull.ok, pull.output
+    assert (clone / "app.txt").read_text(encoding="utf-8") == "2"
+    assert pl.git_state(clone, runner=pl.run_command).has_updates is False
+
+
+def test_watch_targets_current_scope_requires_cloned_repo(tmp_path):
+    spec = pl.REPO_BY_KEY["quick-life-tools"]
+    assert pl.watch_targets(pl.WATCH_SCOPE_CURRENT, spec, tmp_path) == []
+
+    _repo_with_git(tmp_path, "quick-life-tools")
+    targets = pl.watch_targets(pl.WATCH_SCOPE_CURRENT, spec, tmp_path)
+    assert len(targets) == 1
+    assert targets[0].key == "quick-life-tools"
+    assert targets[0].project == tmp_path / "quick-life-tools"
+
+
+def test_watch_targets_all_scope_covers_cloned_presets_only(tmp_path):
+    _repo_with_git(tmp_path, "behavior-mbti-game")
+    _repo_with_git(tmp_path, "quick-life-tools")
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+
+    targets = pl.watch_targets(pl.WATCH_SCOPE_ALL, spec, tmp_path)
+    keys = [t.key for t in targets]
+    assert keys == ["behavior-mbti-game", "quick-life-tools"]
+    # 현재 프로젝트만 볼 때는 고른 프로젝트(아직 안 받음)라 빈 목록
+    assert pl.watch_targets(pl.WATCH_SCOPE_CURRENT, spec, tmp_path) == []
+
+
+def test_project_kind_prefers_folder_contents(tmp_path):
+    assert pl.project_kind(pl.custom_spec("someone/repo"), tmp_path) == "plain"
+
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "package.json").write_text("{}", encoding="utf-8")
+    assert pl.project_kind(pl.custom_spec("someone/web"), web) == "web"
+
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "pubspec.yaml").write_text("name: app", encoding="utf-8")
+    assert pl.project_kind(pl.custom_spec("someone/app"), app) == "flutter"
+
+
+def test_needs_npm_install_rules(tmp_path):
+    project = tmp_path / "web"
+    (project / "node_modules").mkdir(parents=True)
+    assert pl.needs_npm_install([], project) is False
+    assert pl.needs_npm_install(["src/App.tsx"], project) is False
+    assert pl.needs_npm_install(["package.json"], project) is True
+    assert pl.needs_npm_install(["frontend/package-lock.json"], project) is True
+    assert pl.needs_npm_install([], tmp_path / "empty") is True  # node_modules 없음
+
+
+def test_needs_pub_get_rules(tmp_path):
+    project = tmp_path / "app"
+    (project / ".dart_tool").mkdir(parents=True)
+    assert pl.needs_pub_get([], project) is False
+    assert pl.needs_pub_get(["lib/main.dart"], project) is False
+    assert pl.needs_pub_get(["pubspec.yaml"], project) is True
+    assert pl.needs_pub_get([], tmp_path / "empty") is True
+
+
+def test_build_deploy_plan_web_builds_before_restart(tmp_path):
+    project = tmp_path / "quick-life-tools"
+    (project / "node_modules").mkdir(parents=True)
+    plan = pl.build_deploy_plan(pl.REPO_BY_KEY["quick-life-tools"], project, ["src/App.tsx"])
+
+    stages = [step.stage for step in plan]
+    assert stages == ["build", "server_restart"]  # 의존성 변화 없음 → npm install 생략
+    assert plan[0].args == ["npm", "run", "build"]
+    restart = plan[1]
+    assert restart.args == ["npm", "run", "preview", "--", "--port", "5174"]
+    assert restart.port == 5174
+
+
+def test_build_deploy_plan_web_npm_install_when_package_changed(tmp_path):
+    project = tmp_path / "behavior-mbti-game"
+    (project / "node_modules").mkdir(parents=True)
+    plan = pl.build_deploy_plan(pl.REPO_BY_KEY["behavior-mbti-game"], project, ["package.json"])
+    assert [step.stage for step in plan] == ["npm_install", "build", "server_restart"]
+    assert plan[0].args == ["npm", "install"]
+
+
+def test_build_deploy_plan_flutter_builds_apk_then_installs(tmp_path):
+    project = tmp_path / "insight_now_app"
+    (project / ".dart_tool").mkdir(parents=True)
+    plan = pl.build_deploy_plan(pl.REPO_BY_KEY["insight-now-app"], project, ["lib/main.dart"])
+
+    assert [step.stage for step in plan] == ["flutter_build", "adb_install"]
+    assert plan[0].args == ["flutter", "build", "apk", "--release"]
+    assert plan[1].artifact.endswith("app-release.apk")
+
+
+def test_build_deploy_plan_flutter_pub_get_when_pubspec_changed(tmp_path):
+    project = tmp_path / "insight_now_app"
+    (project / ".dart_tool").mkdir(parents=True)
+    plan = pl.build_deploy_plan(pl.REPO_BY_KEY["insight-now-app"], project, ["pubspec.yaml"])
+    assert [step.stage for step in plan] == ["pub_get", "flutter_build", "adb_install"]
+
+
+def test_first_online_serial_skips_unauthorized_and_offline():
+    devices = [
+        {"serial": "A", "state": "unauthorized"},
+        {"serial": "B", "state": "offline"},
+        {"serial": "C", "state": "device"},
+    ]
+    assert pl.first_online_serial(devices) == "C"
+    assert pl.first_online_serial([]) == ""
+
+
+def test_watcher_reports_up_to_date_without_deploying(tmp_path):
+    target = _target(tmp_path)
+    commands = FakeCommands(head="a" * 40, remote="a" * 40)
+    servers = FakeServers()
+    watcher = pl.AutoWatcher(
+        lambda: [target], log=_watch_log(tmp_path), runner=commands, adb=lambda: ([], ""), servers=servers
+    )
+
+    result = watcher.tick()
+
+    assert result.ok is True
+    assert result.results[0].status == "up-to-date"
+    assert "pull" not in commands.flat()
+    assert servers.calls == []
+    assert "최신 상태" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+
+
+def test_watcher_no_targets_logs_guidance(tmp_path):
+    watcher = pl.AutoWatcher(lambda: [], log=_watch_log(tmp_path), runner=FakeCommands(), adb=lambda: ([], ""))
+    result = watcher.tick()
+    assert result.results[0].status == "no-targets"
+    assert "받아 둔 프로젝트가 없" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+
+
+def test_watcher_fetch_failure_is_logged(tmp_path):
+    target = _target(tmp_path)
+    commands = FakeCommands(fetch_ok=False)
+    watcher = pl.AutoWatcher(lambda: [target], log=_watch_log(tmp_path), runner=commands, adb=lambda: ([], ""))
+    result = watcher.tick()
+
+    assert result.results[0].status == "fetch-failed"
+    assert result.ok is False
+    assert "GitHub 확인 실패" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+
+
+def test_watcher_pull_failure_stops_before_build(tmp_path):
+    target = _target(tmp_path)
+    commands = FakeCommands(pull_ok=False)
+    watcher = pl.AutoWatcher(lambda: [target], log=_watch_log(tmp_path), runner=commands, adb=lambda: ([], ""))
+    result = watcher.tick()
+
+    assert result.results[0].status == "pull-failed"
+    assert "npm" not in commands.flat()
+    assert "flutter" not in commands.flat()
+
+
+def test_web_build_failure_keeps_existing_server_and_logs(tmp_path):
+    target = _target(tmp_path, "quick-life-tools")
+    (target.project / "node_modules").mkdir(parents=True)
+    commands = FakeCommands(changed=("src/App.tsx",), build_ok=False)
+    servers = FakeServers(running=True)
+    events = []
+    watcher = pl.AutoWatcher(
+        lambda: [target],
+        log=_watch_log(tmp_path),
+        emit=lambda text, tag="plain": events.append((text, tag)),
+        runner=commands,
+        adb=lambda: ([], ""),
+        servers=servers,
+    )
+
+    result = watcher.tick()
+
+    assert result.results[0].status == "build-failed"
+    assert result.ok is False
+    # 빌드가 실패했으므로 서버는 건드리지 않는다 (중지·재시작 모두 없음).
+    assert servers.calls == []
+    assert servers.running is True
+
+    log_text = (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+    assert "빌드 실패" in log_text
+    assert "기존 서버는 계속 실행 중" in log_text
+    assert any("빌드 실패" in text for text, _ in events)  # 화면 로그에도 남는다
+    # 빌드 명령은 실제로 실행됐고, 재시작 명령은 실행되지 않았다.
+    assert any("run build" in " ".join(call) for call in commands.calls)
+    assert "preview" not in commands.flat()
+
+
+def test_web_build_success_restarts_server(tmp_path):
+    target = _target(tmp_path, "quick-life-tools")
+    (target.project / "node_modules").mkdir(parents=True)
+    commands = FakeCommands(changed=("src/pages/Home.tsx",))
+    servers = FakeServers(running=True)
+    watcher = pl.AutoWatcher(
+        lambda: [target], log=_watch_log(tmp_path), runner=commands, adb=lambda: ([], ""), servers=servers
+    )
+
+    result = watcher.tick()
+
+    assert result.results[0].status == "updated"
+    assert result.ok is True
+    assert [call[0] for call in servers.calls] == ["restart"]
+    assert servers.calls[0][2][-1] == "5174"
+    log_text = (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+    assert "빌드" in log_text and "성공" in log_text
+    assert "미리보기 서버 재시작" in log_text
+
+
+def test_flutter_deploy_installs_on_connected_device(tmp_path):
+    target = _target(tmp_path, "insight-now-app")
+    (target.project / ".dart_tool").mkdir(parents=True)
+    apk = pl.apk_path(target.project)
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"fake apk")
+
+    commands = FakeCommands(changed=("lib/main.dart",))
+    watcher = pl.AutoWatcher(
+        lambda: [target],
+        log=_watch_log(tmp_path),
+        runner=commands,
+        adb=lambda: ([{"serial": "R5CT123", "state": "device"}], ""),
+    )
+
+    result = watcher.tick()
+
+    assert result.results[0].status == "updated"
+    install_calls = [call for call in commands.calls if "install" in call]
+    assert install_calls, commands.calls
+    assert install_calls[0][:3] == ["adb", "-s", "R5CT123"]
+    assert install_calls[0][-1].endswith("app-release.apk")
+    assert "flutter build apk --release" in commands.flat()
+    assert "설치 완료" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+
+
+def test_flutter_deploy_builds_only_when_no_device(tmp_path):
+    target = _target(tmp_path, "insight-now-app")
+    (target.project / ".dart_tool").mkdir(parents=True)
+    apk = pl.apk_path(target.project)
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"fake apk")
+
+    commands = FakeCommands(changed=("lib/main.dart",))
+    watcher = pl.AutoWatcher(
+        lambda: [target],
+        log=_watch_log(tmp_path),
+        runner=commands,
+        adb=lambda: ([{"serial": "A", "state": "unauthorized"}], ""),
+    )
+
+    result = watcher.tick()
+
+    assert result.results[0].status == "build-only"
+    assert not [call for call in commands.calls if "install" in call]
+    log_text = (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+    assert "APK만" in log_text or "APK 생성 완료" in log_text
+
+
+def test_flutter_install_failure_is_reported(tmp_path):
+    target = _target(tmp_path, "insight-now-app")
+    (target.project / ".dart_tool").mkdir(parents=True)
+    apk = pl.apk_path(target.project)
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"fake apk")
+
+    commands = FakeCommands(changed=("lib/main.dart",), install_ok=False)
+    watcher = pl.AutoWatcher(
+        lambda: [target], log=_watch_log(tmp_path), runner=commands, adb=lambda: ([{"serial": "S1", "state": "device"}], "")
+    )
+
+    result = watcher.tick()
+    assert result.results[0].status == "install-failed"
+    assert "INSTALL_FAILED" in result.results[0].message
+
+
+def test_concurrency_lock_prevents_double_run(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_runner(args, cwd=None, timeout=None, os_name=None):
+        entered.set()
+        release.wait(10)
+        return pl.CommandResult(tuple(str(a) for a in args), 0, "")
+
+    target = _target(tmp_path)
+    watcher = pl.AutoWatcher(lambda: [target], log=_watch_log(tmp_path), runner=slow_runner, adb=lambda: ([], ""))
+    finished: dict[str, pl.CycleResult] = {}
+    worker = threading.Thread(target=lambda: finished.setdefault("first", watcher.tick()))
+    worker.start()
+
+    assert entered.wait(5), "첫 확인이 시작되지 않았습니다"
+    second = watcher.tick()  # 겹쳐서 들어온 타이머
+    assert second.skipped is True
+    assert "진행 중" in second.summary
+    assert watcher.is_busy is True
+
+    release.set()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert finished["first"].skipped is False
+    assert watcher.is_busy is False
+
+    # 끝난 뒤에는 다시 실행된다.
+    third = watcher.tick()
+    assert third.skipped is False
+
+
+def test_watcher_stop_halts_further_projects(tmp_path):
+    first = _target(tmp_path, "quick-life-tools")
+    second_target = _target(tmp_path, "behavior-mbti-game")
+    (first.project / "node_modules").mkdir(parents=True)
+    commands = FakeCommands(head="a" * 40, remote="a" * 40)
+    watcher = pl.AutoWatcher(lambda: [first, second_target], log=_watch_log(tmp_path), runner=commands, adb=lambda: ([], ""))
+    watcher.stop()
+
+    result = watcher.tick()
+
+    assert result.results == ()
+    assert "꺼져" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+
+
+def test_watcher_emits_log_lines_for_gui(tmp_path):
+    target = _target(tmp_path)
+    events = []
+    watcher = pl.AutoWatcher(
+        lambda: [target],
+        log=_watch_log(tmp_path),
+        emit=lambda text, tag="plain": events.append((text, tag)),
+        runner=FakeCommands(head="a" * 40, remote="a" * 40),
+        adb=lambda: ([], ""),
+    )
+    watcher.tick()
+
+    assert any(tag == "step" for _text, tag in events)
+    assert any("최신 상태" in text for text, _tag in events)
+    assert any(text.startswith("[20") for text, _tag in events)  # 파일 기록과 같은 줄이 화면에도
+
+
+def test_cycle_result_summary_counts():
+    results = (
+        pl.TargetResult("a", "MBTI 심리 게임", "updated", "자동 업데이트 완료"),
+        pl.TargetResult("b", "생활 유틸리티 6종", "build-failed", "빌드 실패 — TS2322"),
+        pl.TargetResult("c", "웹드라마 스튜디오", "up-to-date", "최신 상태"),
+    )
+    cycle = pl.CycleResult(started=0.0, finished=1.0, results=results)
+    assert cycle.ok is False
+    assert "3개 확인" in cycle.summary
+    assert "1개 반영" in cycle.summary
+    assert "생활 유틸리티 6종" in cycle.summary
+    assert [r.label for r in cycle.failed] == ["생활 유틸리티 6종"]
+
+
+def test_server_manager_restart_and_stop():
+    class FakeProc:
+        def __init__(self):
+            self.killed = False
+            self.pid = 999_999  # 실제 프로세스가 아니므로 kill_tree 가 OSError 를 받고 terminate 로 넘어간다
+
+        def poll(self):
+            return 0 if self.killed else None
+
+        def terminate(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            self.killed = True
+            return 0
+
+        def kill(self):
+            self.killed = True
+
+    spawned = []
+
+    def spawn(args, cwd, log_path=None):
+        proc = FakeProc()
+        spawned.append((list(args), str(cwd), log_path))
+        return proc
+
+    manager = pl.ServerManager(spawn=spawn)
+    assert manager.is_running("web") is False
+
+    ok, message = manager.restart("web", ["npm", "run", "preview", "--", "--port", "5173"], "/tmp/web", None)
+    assert ok is True
+    assert "5173" in message
+    assert manager.is_running("web") is True
+    assert len(spawned) == 1
+
+    manager.restart("web", ["npm", "run", "preview"], "/tmp/web", None)
+    assert len(spawned) == 2  # 다시 시작은 기존 것을 정리하고 새로 띄운다
+    manager.stop_all()
+    assert manager.is_running("web") is False
+
+
+def test_spawn_server_failure_is_reported():
+    def broken_spawn(args, cwd, log_path=None):
+        raise OSError("포트가 이미 사용 중")
+
+    manager = pl.ServerManager(spawn=broken_spawn)
+    ok, message = manager.restart("web", ["npm", "run", "preview"], "/tmp/web")
+    assert ok is False
+    assert "포트가 이미 사용 중" in message
+
+
+def test_port_from_args():
+    assert pl.port_from_args(["npm", "run", "preview", "--", "--port", "5174"]) == 5174
+    assert pl.port_from_args(["npm", "run", "dev"]) is None
+    assert pl.port_from_args(["--port"]) is None
+
+
+# ────────────────────────────────────
+# 화면의 자동 감시 조작부
+# ────────────────────────────────────
+
+
+def test_gui_has_watch_controls(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    assert app.watch_button.cget("text") == pl.WATCH_BUTTON_OFF
+    assert app.watch_on is False
+    assert app.watch_interval_var.get() == "3"
+    assert app.watch_scope_var.get() == pl.WATCH_SCOPE_LABELS[pl.WATCH_SCOPE_CURRENT]
+    assert app.watch_last_var.get().startswith("마지막 확인")
+    assert app.watch_result_var.get().startswith("최근 자동 업데이트")
+    assert pl.WATCH_BUTTON_ON.startswith("■") and "켜짐" in pl.WATCH_BUTTON_ON
+    assert pl.WATCH_BUTTON_OFF.startswith("▶") and "꺼짐" in pl.WATCH_BUTTON_OFF
+
+
+def test_gui_toggle_watch_saves_state_and_updates_labels(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    checks = []
+    monkeypatch.setattr(app, "_watch_now", lambda: checks.append("now"))
+
+    app._toggle_watch()
+    assert app.watch_on is True
+    assert app.watch_button.cget("text") == pl.WATCH_BUTTON_ON
+    assert checks == ["now"]  # 켜자마자 한 번 확인
+    saved = pl.load_config(tmp_path / "config.json")
+    assert saved["watch_enabled"] is True
+    assert saved["watch_interval_min"] == 3
+
+    app.watch_interval_var.set("5")
+    app._on_watch_settings()
+    assert pl.load_config(tmp_path / "config.json")["watch_interval_min"] == 5
+
+    app.watch_scope_var.set(pl.WATCH_SCOPE_LABELS[pl.WATCH_SCOPE_ALL])
+    app._on_watch_settings()
+    assert pl.load_config(tmp_path / "config.json")["watch_scope"] == "all"
+
+    cycle = pl.CycleResult(
+        started=1780000000.0,
+        finished=1780000010.0,
+        results=(pl.TargetResult("quick-life-tools", "생활 유틸리티 6종", "updated", "자동 업데이트 완료 · 미리보기 서버 재시작"),),
+    )
+    app._apply_watch_result(cycle)
+    assert "마지막 확인: " in app.watch_last_var.get()
+    assert "생활 유틸리티 6종" in app.watch_result_var.get()
+    assert "자동 감시 켜짐" in app.status_var.get()
+
+    app._toggle_watch()
+    assert app.watch_on is False
+    assert app.watch_button.cget("text") == pl.WATCH_BUTTON_OFF
+    assert pl.load_config(tmp_path / "config.json")["watch_enabled"] is False
+
+
+def test_gui_watch_result_shows_failure(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    cycle = pl.CycleResult(
+        started=1780000000.0,
+        finished=1780000010.0,
+        results=(pl.TargetResult("behavior-mbti-game", "MBTI 심리 게임", "build-failed", "빌드 실패 — TS2322"),),
+    )
+    app._apply_watch_result(cycle)
+    assert "빌드 실패" in app.watch_result_var.get()
+
+
+def test_gui_watch_targets_follow_scope_and_work_dir(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    _repo_with_git(tmp_path, "quick-life-tools")
+    _repo_with_git(tmp_path, "behavior-mbti-game")
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config["watch_scope"] = "all"
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    assert [t.key for t in app._watch_targets()] == ["behavior-mbti-game", "quick-life-tools"]
+
+    app.watch_scope_var.set(pl.WATCH_SCOPE_LABELS[pl.WATCH_SCOPE_CURRENT])
+    app.repo_var.set(pl.REPO_BY_KEY["quick-life-tools"].display)
+    assert [t.key for t in app._watch_targets()] == ["quick-life-tools"]
+
+
+def test_gui_watch_now_starts_cycle_and_reports(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    fake_watcher = type("FakeWatcher", (), {})()
+    fake_watcher.is_busy = False
+    fake_watcher.interval_minutes = 3
+    fake_watcher.resume = lambda: None
+    fake_watcher.stop = lambda: None
+    fake_watcher.close = lambda: None
+    fake_watcher.tick = lambda: pl.CycleResult(started=0.0, finished=0.0, results=())
+    app.watcher = fake_watcher
+
+    app._watch_now()
+    for thread in threading.enumerate():
+        if thread.name.startswith("Thread-"):
+            thread.join(5)
+
+    queued = []
+    while not app.queue.empty():
+        queued.append(app.queue.get_nowait())
+    assert any(kind == "watch" for kind, _payload in queued)
+
+
+def test_gui_close_stops_watcher(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    closed = []
+    app.watcher = type(
+        "FakeWatcher",
+        (),
+        {"close": lambda self: closed.append(True), "is_busy": False, "tick": lambda self: None},
+    )()
+
+    app._on_close()
+    assert closed == [True]
+
+
+def test_error_line_prefers_real_error_over_banner():
+    output = (
+        "> quick-life-tools@1.0.0 build\n"
+        "> tsc --noEmit && vite build\n"
+        "\n"
+        "src/App.tsx(12,3): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+    )
+    assert pl.error_line(output).startswith("src/App.tsx(12,3): error TS2322")
+    assert pl.error_line("아무 표시 없는 출력") == "아무 표시 없는 출력"
+    assert pl.error_line("") == ""
+    result = pl.CommandResult(("npm", "run", "build"), 2, output)
+    assert "TS2322" in result.reason
+
+
+def test_command_result_reason_without_output_uses_exit_code():
+    result = pl.CommandResult(("git", "pull"), 128, "")
+    assert result.reason == "종료 코드 128"
