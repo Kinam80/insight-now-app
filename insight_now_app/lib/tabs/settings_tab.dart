@@ -257,7 +257,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 icon: Icons.casino_rounded,
                 iconColor: const Color(0xFFC084FC),
                 title: '아케이드 확률 · 환수율 공시',
-                subtitle: '게임 칩은 환전 불가 재화 · 게임 5종 배당표',
+                subtitle: '게임 칩은 환전 불가 재화 · 게임 7종 배당표',
                 onTap: () => _openLegal(initialIndex: 3),
               ),
               const SizedBox(height: 22),

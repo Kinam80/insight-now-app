@@ -554,7 +554,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
             ],
           ),
         ),
-        _sectionTitle('게임 5종'),
+        _sectionTitle('게임 7종'),
         ..._disclosure.games.map(_gameCard),
         const Center(
           child: Text(

@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.routers import chat  # noqa: E402
 from app.routers import payments as payments_router  # noqa: E402
-from app.services import chips, entitlements, honor, points  # noqa: E402
+from app.services import arcade_engine, chips, entitlements, honor, points  # noqa: E402
 from app.tests.fake_env import DB, reset  # noqa: E402
 
 app = FastAPI()
@@ -269,7 +269,8 @@ def test_phase4_health_reports_legal_and_provider() -> None:
 
     assert body["phase"] == 4
     assert body["legal"]["documents"] == ["terms", "privacy", "investment_disclaimer", "arcade_policy"]
-    assert body["probability"]["games"] == 5
+    assert body["probability"]["games"] == len(arcade_engine.GAME_RULES)
+    assert body["probability"]["games"] >= 7
     assert body["gift_cards"]["fulfillment"]["name"] == "manual"
     assert body["endpoints"]["entitlements"] == "/api/payments/entitlements"
     assert body["payments"]["payment"]["mode"] == "test"

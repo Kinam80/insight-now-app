@@ -20,6 +20,7 @@ from app.core.security import JWT_SECRET
 from app.database import supabase_admin as supabase
 from app.services import (
     arcade_engine,
+    arena,
     blackjack,
     chips,
     entitlements as entitlements_service,
@@ -48,6 +49,7 @@ SLOT_MAX_WAGER = GAME_MAX_WAGER
 SLOT_DAILY_WAGER_CAP = GAME_DAILY_WAGER_CAP
 # 확률표·배율표·궤적 계산은 app/services/arcade_engine.py 한 곳에서 관리합니다.
 GAME_RULES = arcade_engine.GAME_RULES
+GAME_ARENA_BOTS = tuple(arena.AI_BOTS.values())
 POINT_RULES = points.POINT_RULES
 LEVELS = points.LEVELS
 
@@ -175,6 +177,55 @@ class HighLowGuessRequest(BaseModel):
     nickname: str | None = Field(default=None, min_length=2, max_length=18)
     session: str = Field(min_length=8, max_length=64)
     pick: Literal["high", "low", "seven"] = "high"
+
+
+class OddEvenRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    wager: int = Field(
+        ge=arcade_engine.ODDEVEN_MIN_WAGER, le=arcade_engine.ODDEVEN_MAX_WAGER
+    )
+    pick: Literal["odd", "even"] = "odd"
+    mode: Literal["d6", "hundred"] = "d6"
+
+
+class DiceDuelRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    wager: int = Field(
+        ge=arcade_engine.DICEDUEL_MIN_WAGER, le=arcade_engine.DICEDUEL_MAX_WAGER
+    )
+
+
+class ArenaBuyRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=40)
+    request_id: str | None = Field(default=None, max_length=64)
+
+
+class ArenaEquipRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=40)
+    equipped: bool = True
+
+
+class ArenaEnhanceRequest(BaseModel):
+    item_id: str = Field(min_length=1, max_length=40)
+    request_id: str | None = Field(default=None, max_length=64)
+
+
+class ArenaRenameRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=12)
+
+
+class ArenaBattleRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    wager: int = Field(ge=arena.ARENA_MIN_WAGER, le=arena.ARENA_MAX_WAGER)
+    bot: Literal["easy", "normal", "hard"] = "normal"
+    request_id: str | None = Field(default=None, max_length=64)
+
+
+class ArenaPvpRequest(BaseModel):
+    nickname: str | None = Field(default=None, min_length=2, max_length=18)
+    wager: int = Field(ge=arena.ARENA_MIN_WAGER, le=arena.ARENA_MAX_WAGER)
+    opponent: str = Field(min_length=1, max_length=64)
+    request_id: str | None = Field(default=None, max_length=64)
 
 
 class AdRewardRequest(BaseModel):
@@ -1147,6 +1198,208 @@ def highlow_pick(
     return {"status": "created", "game": _highlow_response(account, view)}
 
 
+# ---------------------------------------------------------------------------
+# 5단계: 홀짝 주사위 · 주사위 대전 (칩 전용 단판 게임)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/community/game/oddeven/play")
+def play_oddeven(data: OddEvenRequest, account: Account = Depends(get_active_account)):
+    """홀짝 주사위 — 1d6 또는 1~100에서 홀/짝을 맞히면 1.88배로 정산합니다."""
+    _, used_today = _validate_game_wager(
+        account, data.wager, arcade_engine.ODDEVEN_MAX_WAGER
+    )
+    try:
+        result = arcade_engine.roll_oddeven(data.wager, data.pick, data.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    reason = (
+        f"홀짝 주사위 · {result['landed_label']} {result['number']} "
+        f"({'적중' if result['result'] == 'win' else '빗나감'})"
+    )
+    return {
+        "status": "created",
+        "game": _game_response(
+            account,
+            {**result, "reason": reason, "rules": GAME_RULES["oddeven"]},
+            data.wager,
+            reason,
+            used_today,
+            "oddeven",
+        ),
+    }
+
+
+@router.post("/community/game/diceduel/play")
+def play_diceduel(data: DiceDuelRequest, account: Account = Depends(get_active_account)):
+    """주사위 대전 — 내 2d6과 딜러 2d6을 비교해 승리 1.88배 · 무승부 원금 환급."""
+    wager = data.wager
+    _, used_today = _validate_game_wager(
+        account, wager, arcade_engine.DICEDUEL_MAX_WAGER
+    )
+    result = arcade_engine.roll_diceduel(wager)
+    labels = {"win": "승리", "draw": "무승부", "lose": "패배"}
+    reason = (
+        f"주사위 대전 · {result['player_total']} vs {result['dealer_total']} "
+        f"{labels[result['result']]}"
+    )
+    return {
+        "status": "created",
+        "game": _game_response(
+            account,
+            {**result, "reason": reason, "rules": GAME_RULES["diceduel"]},
+            wager,
+            reason,
+            used_today,
+            "diceduel",
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5단계: 캐릭터 · 장비 · 강화 · 아레나 대전 (게임 칩 전용)
+# ---------------------------------------------------------------------------
+
+
+def _arena_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, (arena.UnknownEquipment, arena.OpponentNotFound)):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, (arena.AlreadyOwned, arena.MaxEnhanceLevel, arena.DailyOpponentLimit)):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, chips.DuplicateChipEntry):
+        return HTTPException(status_code=409, detail="이미 처리된 요청입니다. 새로 시도해 주세요.")
+    if isinstance(exc, chips.InsufficientChips):
+        return HTTPException(
+            status_code=422, detail=str(exc) if str(exc) != "INSUFFICIENT_CHIPS" else "게임 칩이 부족합니다."
+        )
+    if isinstance(exc, points.AccountBlocked):
+        return HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.")
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/community/arena/character")
+def get_arena_character(account: Account = Depends(get_current_account)):
+    """내 아레나 캐릭터·스탯·장비·전적입니다(없으면 자동 생성)."""
+    return {"status": "success", **arena.overview(account)}
+
+
+@router.patch("/community/arena/character")
+def patch_arena_character(
+    data: ArenaRenameRequest, account: Account = Depends(get_active_account)
+):
+    """캐릭터 이름을 바꿉니다(2~12자)."""
+    try:
+        result = arena.rename(account, data.name)
+    except arena.ArenaError as exc:
+        raise _arena_error(exc) from exc
+    return {"status": "updated", **result}
+
+
+@router.get("/community/arena/shop")
+def get_arena_shop(account: Account = Depends(get_current_account)):
+    """장비 상점 목록과 내 보유·장착 상태입니다(게임 칩 전용)."""
+    return {"status": "success", **arena.shop(account)}
+
+
+@router.post("/community/arena/shop/buy")
+def post_arena_buy(
+    data: ArenaBuyRequest, account: Account = Depends(get_active_account)
+):
+    """게임 칩으로 장비를 삽니다. 리워드 포인트는 쓰지 않습니다."""
+    try:
+        result = arena.buy(account, data.item_id, data.request_id)
+    except Exception as exc:  # noqa: BLE001 - 아레나 예외를 HTTP로 변환
+        raise _arena_error(exc) from exc
+    return {"status": "created", **result}
+
+
+@router.post("/community/arena/equipment/equip")
+def post_arena_equip(
+    data: ArenaEquipRequest, account: Account = Depends(get_active_account)
+):
+    """보유 장비를 장착하거나 해제합니다(슬롯당 1개)."""
+    try:
+        result = arena.equip(account, data.item_id, data.equipped)
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "updated", **result}
+
+
+@router.post("/community/arena/enhance")
+def post_arena_enhance(
+    data: ArenaEnhanceRequest, account: Account = Depends(get_active_account)
+):
+    """장비를 +1 강화합니다. 실패해도 레벨은 유지되고 칩만 소모됩니다."""
+    try:
+        result = arena.enhance(account, data.item_id, data.request_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "success", **result}
+
+
+@router.get("/community/arena/bots")
+def get_arena_bots(account: Account = Depends(get_current_account)):
+    """AI 봇 3종과 내 캐릭터 기준 예상 승률·승리 배율입니다."""
+    return {"status": "success", **arena.bots(account)}
+
+
+@router.post("/community/arena/battle/ai")
+def post_arena_battle_ai(
+    data: ArenaBattleRequest, account: Account = Depends(get_active_account)
+):
+    """AI 봇과 1회 대전하고 턴별 전투 기록을 돌려줍니다."""
+    try:
+        result = arena.battle_ai(
+            account, data.bot, data.wager, request_id=data.request_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "created", **result}
+
+
+@router.get("/community/arena/opponents")
+def get_arena_opponents(
+    account: Account = Depends(get_current_account), limit: int = 5
+):
+    """레이팅이 비슷한 다른 유저 캐릭터(PvP 상대) 목록입니다."""
+    return {
+        "status": "success",
+        **arena.opponents(account, limit=max(1, min(10, int(limit)))),
+    }
+
+
+@router.post("/community/arena/battle/pvp")
+def post_arena_battle_pvp(
+    data: ArenaPvpRequest, account: Account = Depends(get_active_account)
+):
+    """다른 유저의 장착 캐릭터 스냅샷과 비동기 1회 대전합니다."""
+    try:
+        result = arena.battle_pvp(
+            account, data.opponent, data.wager, request_id=data.request_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "created", **result}
+
+
+@router.get("/community/arena/leaderboard")
+def get_arena_leaderboard(limit: int = 20):
+    """아레나 레이팅 리더보드입니다."""
+    return {
+        "status": "success",
+        **arena.leaderboard(limit=max(1, min(50, int(limit)))),
+    }
+
+
+@router.get("/community/arena/battles")
+def get_arena_battles(
+    account: Account = Depends(get_current_account), limit: int = 20
+):
+    """내 최근 아레나 대전 기록입니다(방어전 포함)."""
+    rows = arena.battle_history(account, limit=max(1, min(50, int(limit))))
+    return {"status": "success", "storage": arena.storage_mode(), "battles": rows}
+
+
 @router.get("/community/chips")
 def get_my_chips(account: Account = Depends(get_current_account)):
     """내 게임 칩 잔액과 오늘 무료 칩 수령 여부입니다."""
@@ -1471,7 +1724,7 @@ def get_legal_document(doc_id: str):
 
 @router.get("/community/legal/probability")
 def get_probability_disclosure():
-    """게임 5종의 배당·확률·환수율 공시(스토어 심사 제출용)."""
+    """게임 7종의 배당·확률·환수율 공시(스토어 심사 제출용)."""
     return legal.probability_disclosure()
 
 
@@ -1507,6 +1760,70 @@ def get_phase4_health(refresh: bool = False):
             "notices": legal.NOTICES_ENDPOINT,
             "probability": legal.PROBABILITY_ENDPOINT,
             "game_rules": legal.RULES_ENDPOINT,
+        },
+    }
+
+
+@router.get("/community/phase5/health")
+def get_phase5_health(refresh: bool = False):
+    """5단계(홀짝·주사위 대전·캐릭터 성장·강화·아레나 대전) 상태입니다."""
+    if refresh:
+        arena.storage_mode(force=True)
+        chips.storage_mode(force=True)
+    disclosure = legal.probability_disclosure()
+    return {
+        "status": "success",
+        "phase": 5,
+        "name": "아케이드 확장 · 캐릭터 성장 · 강화 · 아레나 대전",
+        "arena": arena.storage_detail(),
+        "games": {
+            "oddeven": {
+                "rtp": arcade_engine.oddeven_rtp(),
+                "payout": arcade_engine.ODDEVEN_PAYOUT,
+                "modes": dict(arcade_engine.ODDEVEN_MODES),
+                "min_wager": arcade_engine.ODDEVEN_MIN_WAGER,
+                "max_wager": arcade_engine.ODDEVEN_MAX_WAGER,
+            },
+            "diceduel": {
+                "rtp": arcade_engine.diceduel_rtp(),
+                "win_payout": arcade_engine.DICEDUEL_WIN_PAYOUT,
+                "draw_payout": arcade_engine.DICEDUEL_DRAW_PAYOUT,
+                "probabilities": arcade_engine.diceduel_probabilities(),
+                "min_wager": arcade_engine.DICEDUEL_MIN_WAGER,
+                "max_wager": arcade_engine.DICEDUEL_MAX_WAGER,
+            },
+        },
+        "probability": {
+            "version": disclosure["version"],
+            "games": len(disclosure["games"]),
+            "source": disclosure["source"],
+            "endpoint": legal.PROBABILITY_ENDPOINT,
+        },
+        "enhancement": arena.enhancement_table(),
+        "bots": [
+            {
+                "id": bot["id"],
+                "name": bot["name"],
+                "stats": dict(bot["stats"]),
+                "rating_win": bot["rating_win"],
+                "rating_loss": bot["rating_loss"],
+            }
+            for bot in GAME_ARENA_BOTS
+        ],
+        "equipment_items": len(arena.EQUIPMENT_CATALOG),
+        "endpoints": {
+            "character": "/api/chat/community/arena/character",
+            "shop": "/api/chat/community/arena/shop",
+            "enhance": "/api/chat/community/arena/enhance",
+            "leaderboard": "/api/chat/community/arena/leaderboard",
+            "oddeven": "/api/chat/community/game/oddeven/play",
+            "diceduel": "/api/chat/community/game/diceduel/play",
+        },
+        "currency_policy": {
+            "arena": "game_chips_only",
+            "enhancement": "game_chips_only",
+            "chips_to_points": False,
+            "chips_to_gift_cards": False,
         },
     }
 

@@ -101,11 +101,12 @@ def test_single_document_endpoint() -> None:
     assert missing.status_code == 404
 
 
-def test_probability_disclosure_covers_all_five_games() -> None:
+def test_probability_disclosure_covers_all_games() -> None:
     body = disclosure()
     ids = [game["id"] for game in body["games"]]
     assert set(ids) == set(arcade_engine.GAME_RULES.keys())
-    assert len(ids) == 5
+    assert len(ids) == len(arcade_engine.GAME_RULES)
+    assert len(ids) >= 7
     for game in body["games"]:
         assert game["name"]
         assert game["rtp"] is not None

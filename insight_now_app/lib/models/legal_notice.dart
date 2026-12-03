@@ -109,9 +109,9 @@ const String _disclaimer =
     '본 앱의 AI 리포트·뉴스·통계는 투자 권유가 아니며 투자 책임은 본인에게 있습니다.';
 
 const LegalNotices _fallbackNotices = LegalNotices(
-  version: '2026.12.02',
-  effectiveDate: '2026-12-02',
-  versionLabel: '약관 2026.12.02 시행 · 2026-12-02',
+  version: '2026.12.03',
+  effectiveDate: '2026-12-03',
+  versionLabel: '약관 2026.12.03 시행 · 2026-12-03',
   investmentDisclaimer: _disclaimer,
   fromServer: false,
   currencyPolicy: {
@@ -125,7 +125,7 @@ const LegalNotices _fallbackNotices = LegalNotices(
     'game_chips': {
       'label': '게임 칩',
       'earn': ['최초 시작 칩 500개', '매일 무료 칩 200개', '게임 승리 정산'],
-      'use': ['아케이드 5종 게임', '명예 상점(칭호·프레임·광고 제거권)'],
+      'use': ['아케이드 7종 게임', '캐릭터 아레나(장비 구매·강화·대전)', '명예 상점(칭호·프레임·광고 제거권)'],
       'cash_value': false,
       'convertible_to_points': false,
       'convertible_to_gift_cards': false,
@@ -139,8 +139,8 @@ const LegalNotices _fallbackNotices = LegalNotices(
       id: 'terms',
       title: '서비스 이용약관 (요지)',
       summary: '서비스 범위, 계정, 유료 콘텐츠, 커뮤니티 이용 규칙을 정합니다.',
-      version: '2026.12.02',
-      effectiveDate: '2026-12-02',
+      version: '2026.12.03',
+      effectiveDate: '2026-12-03',
       body: '''## 제1조 (목적)
 이 약관은 Insight Now가 제공하는 금융 정보·커뮤니티·아케이드 기능의 이용 조건을 정합니다.
 
@@ -168,8 +168,8 @@ const LegalNotices _fallbackNotices = LegalNotices(
       id: 'privacy',
       title: '개인정보 처리방침 (요지)',
       summary: '수집 항목, 이용 목적, 보유 기간, 처리 위탁과 이용자의 권리를 안내합니다.',
-      version: '2026.12.02',
-      effectiveDate: '2026-12-02',
+      version: '2026.12.03',
+      effectiveDate: '2026-12-03',
       body: '''## 1. 수집하는 개인정보
 - 필수: 이메일, 닉네임, 비밀번호(암호화 저장)
 - 자동 수집: 기기 정보, 앱 버전, 이용 기록(포인트·게임·교환 내역), 광고 식별자
@@ -192,8 +192,8 @@ Groq 등 LLM API(뉴스·리포트 요약)에 처리를 위탁합니다.
       id: 'investment_disclaimer',
       title: '금융투자 면책 고지',
       summary: _disclaimer,
-      version: '2026.12.02',
-      effectiveDate: '2026-12-02',
+      version: '2026.12.03',
+      effectiveDate: '2026-12-03',
       body: '''## 금융투자 면책 고지
 
 **$_disclaimer**
@@ -209,8 +209,8 @@ Groq 등 LLM API(뉴스·리포트 요약)에 처리를 위탁합니다.
       id: 'arcade_policy',
       title: '아케이드·재화 운영 정책',
       summary: '게임 칩은 환전 불가 재화이며, 리워드 포인트만 출석·광고로 적립됩니다.',
-      version: '2026.12.02',
-      effectiveDate: '2026-12-02',
+      version: '2026.12.03',
+      effectiveDate: '2026-12-03',
       body: '''## 1. 재화의 종류
 - **리워드 포인트**: 출석 체크, 보상형 광고, 커뮤니티 활동으로 적립하며 기프티콘 교환에만 사용합니다.
 - **게임 칩**: 최초 500개와 매일 200개를 무료로 받아 아케이드와 명예 상점에서 사용합니다.
@@ -223,7 +223,8 @@ Groq 등 LLM API(뉴스·리포트 요약)에 처리를 위탁합니다.
 아케이드 재화는 유료로 판매하지 않습니다. 유료 재화를 도입하면 사전에 등급분류와 확률 공개를 이행합니다.
 
 ## 4. 확률과 배당의 공개
-게임 5종의 배당표·확률·환수율은 "확률·환수율 공시" 화면에서 상시 확인할 수 있습니다.
+게임 7종과 캐릭터 아레나의 배당표·확률·환수율은 "확률·환수율 공시" 화면에서 상시 확인할 수 있습니다.
+아레나 장비·강화·대전도 게임 칩으로만 이용하며, 칩은 환전되지 않습니다.
 
 ## 5. 기프티콘 교환
 리워드 포인트로만 신청할 수 있고, 발송 전에는 취소·환불이 가능합니다.
@@ -325,7 +326,7 @@ const String _rtpNote =
     '환수율(RTP)은 100게임당 평균적으로 돌려받는 게임 칩의 비율입니다. 1회 결과는 확률에 따라 크게 달라질 수 있습니다.';
 
 final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
-  version: '2026.12.02',
+  version: '2026.12.03',
   playNotice: _playNotice,
   rtpNote: _rtpNote,
   games: const [
@@ -378,6 +379,26 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       probabilities: {'같은 숫자': 5.88},
       rules: {},
       maxWager: 50,
+    ),
+    ProbabilityGame(
+      id: 'oddeven',
+      name: '홀짝 주사위',
+      rtpPercent: 94.0,
+      rtpLabel: '환수율 94.0%',
+      notice: '1d6 또는 1~100 · 홀/짝 50% · 적중 1.88배',
+      probabilities: {'홀': 50, '짝': 50},
+      rules: {},
+      maxWager: 20,
+    ),
+    ProbabilityGame(
+      id: 'diceduel',
+      name: '주사위 대전',
+      rtpPercent: 94.7,
+      rtpLabel: '환수율 94.7%',
+      notice: '내 2d6 vs 딜러 2d6 · 승리 1.88배 · 무승부 원금 환급',
+      probabilities: {'승리': 44.37, '무승부': 11.27, '패배': 44.37},
+      rules: {},
+      maxWager: 20,
     ),
   ],
 );
