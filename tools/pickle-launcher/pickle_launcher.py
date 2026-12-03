@@ -816,7 +816,10 @@ class TaskRunner(threading.Thread):
             self.ok = True
             self.emit(("done", (True, "모든 작업이 끝났습니다.")))
         except LauncherError as exc:
-            self.emit(("log", (f"✖ {exc}", "err")))
+            if self.stopped:
+                self.emit(("log", ("■ " + str(exc), "warn")))
+            else:
+                self.emit(("log", (f"✖ {exc}", "err")))
             self.emit(("done", (False, str(exc))))
         except Exception as exc:  # pragma: no cover - 예상치 못한 오류
             self.emit(("log", (f"✖ 예상치 못한 오류: {exc}", "err")))
@@ -1437,6 +1440,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if ok:
             self.status_var.set("✅ 완료 — " + message)
             self._append("\n✅ " + message, "ok")
+        elif "중지" in message:
+            # 사용자가 직접 누른 중지 — 오류 창을 띄우지 않는다.
+            self.status_var.set("■ 중지됨")
+            self._append("\n■ " + message, "warn")
         else:
             self.status_var.set("⚠ 중단/실패 — 로그를 확인해 주세요")
             self._append("\n⚠ " + message, "err")

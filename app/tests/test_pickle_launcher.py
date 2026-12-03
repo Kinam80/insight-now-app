@@ -592,6 +592,22 @@ def test_gui_assembles_without_display(tmp_path, monkeypatch):
     assert app.runner is None
 
 
+def test_gui_stop_shows_no_error_dialog(tmp_path, monkeypatch):
+    popups = fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app._finish(False, "사용자가 중지했습니다.")
+
+    assert popups.calls == []
+    assert app.status_var.get().startswith("■")
+
+    # 진짜 실패는 그대로 오류 창을 띄운다.
+    app._finish(False, "APK 만들기 실패 (종료 코드 1)")
+    assert popups.last == "error"
+
+
 @pytest.mark.parametrize("action", ["check"])
 def test_gui_start_runs_action_and_saves_config(tmp_path, monkeypatch, action):
     fake_tk.install(monkeypatch, pl)
