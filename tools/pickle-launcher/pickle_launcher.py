@@ -1548,8 +1548,13 @@ class ServerManager:
         args: Sequence[str],
         cwd: Path | str,
         log_path: Optional[Path | str] = None,
+        grace: float = 0.8,
     ) -> tuple[bool, str]:
-        """기존 서버를 정리하고 새 빌드를 띄운다."""
+        """기존 서버를 정리하고 새 빌드를 띄운다.
+
+        grace 초 동안 기다려 프로세스가 바로 죽지 않았는지 확인한다
+        (예: preview 스크립트가 없는 프로젝트).
+        """
         self.stop(key)
         try:
             proc = self._spawn(list(args), str(cwd), log_path)
@@ -1557,6 +1562,10 @@ class ServerManager:
             return False, f"서버를 시작하지 못했습니다: {exc}"
         with self._lock:
             self._servers[key] = proc
+        if grace > 0:
+            time.sleep(grace)
+            if proc.poll() is not None:
+                return False, f"서버가 바로 종료됐습니다 (종료 코드 {proc.poll()}) · 로그: {log_path or '없음'}"
         port = port_from_args(list(args))
         return True, "미리보기 서버 재시작 완료" + (f" (포트 {port})" if port else "")
 
@@ -1786,6 +1795,11 @@ class AutoWatcher:
             if step.stage == "server_restart":
                 was_running = self.servers.is_running(target.key)
                 ok, message = self.servers.restart(target.key, step.args, step.cwd, self._server_log_path(target))
+                if not ok:
+                    # preview 스크립트가 없는 프로젝트는 개발 서버로 대신 띄운다.
+                    dev_args = ["npm", "run", "dev"] + (["--", "--port", str(step.port)] if step.port else [])
+                    self._record(f"{label}: {message} → 개발 서버(npm run dev)로 다시 시도합니다.", "warn")
+                    ok, message = self.servers.restart(target.key, dev_args, step.cwd, self._server_log_path(target))
                 if not ok:
                     self._record(f"{label}: {message}", "err")
                     return TargetResult(

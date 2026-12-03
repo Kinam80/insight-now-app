@@ -1296,13 +1296,13 @@ def test_server_manager_restart_and_stop():
     manager = pl.ServerManager(spawn=spawn)
     assert manager.is_running("web") is False
 
-    ok, message = manager.restart("web", ["npm", "run", "preview", "--", "--port", "5173"], "/tmp/web", None)
+    ok, message = manager.restart("web", ["npm", "run", "preview", "--", "--port", "5173"], "/tmp/web", None, grace=0)
     assert ok is True
     assert "5173" in message
     assert manager.is_running("web") is True
     assert len(spawned) == 1
 
-    manager.restart("web", ["npm", "run", "preview"], "/tmp/web", None)
+    manager.restart("web", ["npm", "run", "preview"], "/tmp/web", None, grace=0)
     assert len(spawned) == 2  # 다시 시작은 기존 것을 정리하고 새로 띄운다
     manager.stop_all()
     assert manager.is_running("web") is False
@@ -1313,7 +1313,7 @@ def test_spawn_server_failure_is_reported():
         raise OSError("포트가 이미 사용 중")
 
     manager = pl.ServerManager(spawn=broken_spawn)
-    ok, message = manager.restart("web", ["npm", "run", "preview"], "/tmp/web")
+    ok, message = manager.restart("web", ["npm", "run", "preview"], "/tmp/web", grace=0)
     assert ok is False
     assert "포트가 이미 사용 중" in message
 
@@ -1477,3 +1477,59 @@ def test_error_line_prefers_real_error_over_banner():
 def test_command_result_reason_without_output_uses_exit_code():
     result = pl.CommandResult(("git", "pull"), 128, "")
     assert result.reason == "종료 코드 128"
+
+
+def test_server_manager_detects_immediately_exiting_server():
+    """preview 스크립트가 없어 바로 죽는 서버를 '성공'으로 기록하지 않는다."""
+
+    class DeadProc:
+        pid = 999_998
+
+        def poll(self):
+            return 1
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 1
+
+        def kill(self):
+            pass
+
+    manager = pl.ServerManager(spawn=lambda args, cwd, log_path=None: DeadProc())
+    ok, message = manager.restart("web", ["npm", "run", "preview"], "/tmp/web", "/tmp/web/server.log", grace=0.05)
+    assert ok is False
+    assert "바로 종료" in message
+
+
+def test_web_restart_falls_back_to_dev_server(tmp_path):
+    """preview 가 없으면 npm run dev 로 대신 띄운다."""
+
+    class PickyServers(FakeServers):
+        def restart(self, key, args, cwd, log_path=None):
+            self.calls.append(("restart", key, list(args), str(cwd)))
+            if "preview" in args:
+                return False, "서버가 바로 종료됐습니다 (종료 코드 1)"
+            self.running = True
+            return True, "미리보기 서버 재시작 완료"
+
+    target = _target(tmp_path, "quick-life-tools")
+    (target.project / "node_modules").mkdir(parents=True)
+    servers = PickyServers()
+    watcher = pl.AutoWatcher(
+        lambda: [target],
+        log=_watch_log(tmp_path),
+        runner=FakeCommands(changed=("src/App.tsx",)),
+        adb=lambda: ([], ""),
+        servers=servers,
+    )
+
+    result = watcher.tick()
+
+    assert result.results[0].status == "updated"
+    assert len(servers.calls) == 2
+    assert "preview" in servers.calls[0][2]
+    assert servers.calls[1][2][:3] == ["npm", "run", "dev"]
+    assert servers.calls[1][2][-1] == "5174"
+    assert "개발 서버" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
