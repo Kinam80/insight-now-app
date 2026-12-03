@@ -99,7 +99,13 @@ class FakeWidget:
         pass
 
     def after(self, delay, callback=None):
-        return "after-id"
+        self.after_calls = getattr(self, "after_calls", [])
+        self.after_calls.append((delay, callback))
+        return f"after-{len(self.after_calls)}"
+
+    def after_cancel(self, identifier):
+        self.cancelled = getattr(self, "cancelled", [])
+        self.cancelled.append(identifier)
 
     def mainloop(self):
         pass
@@ -161,6 +167,8 @@ def install(monkeypatch, module):
         Button=FakeWidget,
         Combobox=FakeWidget,
         Entry=FakeWidget,
+        Radiobutton=FakeWidget,
+        Checkbutton=FakeWidget,
         Scrollbar=FakeWidget,
         Progressbar=FakeWidget,
         Style=FakeStyle,

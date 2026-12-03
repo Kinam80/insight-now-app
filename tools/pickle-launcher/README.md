@@ -2,6 +2,7 @@
 
 윈도우 PC에서 **터미널 명령·VS Code·Manus 없이** 버튼 몇 번으로
 GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**하거나 → **PC 브라우저에서 실행**하는 도구입니다.
+**자동 감시(Auto-Watch)** 를 켜 두면 3분·5분마다 GitHub을 스스로 확인해 **새 커밋이 있을 때 알아서 빌드·배포**까지 합니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
@@ -49,32 +50,84 @@ GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**
 C:\dev\insight-now-app\           ← 저장소
 C:\dev\insight-now-app\insight_now_app\   ← 실제 Flutter 앱 (APK 빌드 위치)
 C:\dev\behavior-mbti-game\
+C:\dev\quick-life-tools\
 C:\dev\webdrama-studio\
 ```
 
 ---
 
-## 3. 프로젝트별 동작
+## 3. 자동 감시 · 무인 배포 (Auto-Watch)
+
+켜 두면 사람이 아무것도 하지 않아도 **GitHub에 올라온 새 커밋이 PC에 반영됩니다.**
+
+### 켜는 방법
+
+화면 아래 **「4. 자동 감시 · 무인 배포」** 에서
+
+1. **확인 주기** — `3분` 또는 `5분` 선택 (다음 실행 때도 그대로 기억합니다)
+2. **범위** — `현재 프로젝트만` 또는 `작업 폴더의 모든 프로젝트`
+   (모든 프로젝트 = 작업 폴더에 이미 받아 둔 인사이트 나우 앱 · MBTI 심리 게임 · 생활 유틸리티 6종 · 웹드라마 스튜디오)
+3. **▶ 자동 감시 켜기 (꺼짐)** 버튼 누르기 → 버튼이 **■ 자동 감시 끄기 (켜짐)** 로 바뀝니다.
+   켜는 즉시 한 번 확인하고, 그다음부터는 고른 주기마다 확인합니다.
+
+화면에는 **마지막 확인 시간**과 **최근 자동 업데이트 결과**가 한 줄로 표시되고,
+자세한 진행 상황은 아래 **실행 로그** 창에 그대로 나옵니다.
+
+### 확인할 때 하는 일
+
+| 단계 | 내용 |
+|---|---|
+| 1 | `git fetch origin main` 으로 GitHub에 새 커밋이 있는지 확인 |
+| 2 | `HEAD` 와 `origin/main` 이 다르면 **새 커밋 발견** → `git pull --ff-only origin main` |
+| 3 | 프로젝트 종류에 따라 자동 빌드·배포 (아래 표) |
+
+| 프로젝트 | 자동으로 하는 일 |
+|---|---|
+| **생활 유틸리티 6종**, **MBTI 심리 게임** (웹) | `package.json`·`package-lock.json` 이 바뀌었거나 `node_modules` 가 없으면 `npm install` → **`npm run build` 먼저** → 성공하면 미리보기 서버를 새 빌드로 재시작 (`npm run preview -- --port 5173/5174`) |
+| **인사이트 나우 앱** (Flutter) | `pubspec.*` 이 바뀌었으면 `flutter pub get` → `flutter build apk --release` → **폰이 `device` 상태로 연결돼 있으면 `adb install -r`**, 없으면 APK만 만들어 두고 로그에 남김 |
+| **웹드라마 스튜디오** (파이썬) | 코드만 최신으로 받기 (빌드 없음) |
+
+### 안전장치
+
+- **빌드가 실패하면 켜져 있던 서버는 절대 건드리지 않습니다.** 새 빌드를 먼저 시험하고, 성공했을 때만 서버를 갈아 끼웁니다. 실패하면 실패 이유가 화면 로그와 기록 파일에 남고, 사용자는 계속 이전 화면을 볼 수 있습니다.
+- **한 번에 하나만 실행합니다.** 확인 주기와 [지금 확인] 버튼이 겹쳐도 동시에 두 번 빌드하지 않습니다.
+- **PC에서 직접 고친 파일이 있으면** `git pull` 이 거부되고 자동 배포를 멈춥니다(기존 코드 보호).
+- **자동 감시를 꺼도** 이미 만들어진 빌드와 서버는 그대로 둡니다.
+
+### 기록 파일
+
+| 파일 | 내용 |
+|---|---|
+| `%APPDATA%\PickleLauncher\logs\auto_watch.log` | 확인·pull·빌드·설치 결과와 실패 이유 (시간 포함, 계속 쌓임) |
+| `%APPDATA%\PickleLauncher\logs\server-<프로젝트>.log` | 자동 감시가 띄운 미리보기 서버의 출력 |
+
+화면의 **로그 파일 열기** 버튼으로 바로 열 수 있습니다.
+압축파일·USB 처럼 `config.json` 을 실행기 옆에 두는 휴대용 모드에서는 **실행기 옆 `logs\` 폴더**를 씁니다.
+
+---
+
+## 4. 프로젝트별 동작
 
 | 프로젝트 | 안드로이드 설치 | PC 웹 실행 |
 |---|---|---|
 | **인사이트 나우 앱** `Kinam80/insight-now-app` | ✅ APK 빌드 후 설치, 앱 실행까지 | `flutter run -d chrome --web-port 8080` → <http://localhost:8080> |
 | **MBTI 심리 게임** `Kinam80/behavior-mbti-game` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev` → <http://localhost:5173> |
+| **생활 유틸리티 6종** `Kinam80/quick-life-tools` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev` → <http://localhost:5174> |
 | **웹드라마 스튜디오** `Kinam80/webdrama-studio` | ❌ (파이썬 파이프라인) | `venv` 생성 → `pip install -r requirements.txt` → 프로젝트 폴더 열기 |
 
-직접 입력한 다른 저장소는 **최신 코드만 받기**만 지원합니다.
+직접 입력한 다른 저장소는 **최신 코드만 받기**(자동 감시 시 코드 갱신)만 지원합니다.
 
 ---
 
-## 4. 준비물 (필요한 것만 설치)
+## 5. 준비물 (필요한 것만 설치)
 
 | 프로그램 | 쓰는 곳 | 설치 주소 |
 |---|---|---|
 | Python 3.10+ | 실행기 자체 | <https://www.python.org/downloads/windows/> |
-| Git | 코드 받기 (모든 버튼) | <https://git-scm.com/download/win> |
+| Git | 코드 받기 (모든 버튼 · 자동 감시) | <https://git-scm.com/download/win> |
 | Flutter SDK | 인사이트 나우 앱 (APK·웹) | <https://docs.flutter.dev/get-started/install/windows> |
 | Android platform-tools (adb) | 폰에 설치 | <https://developer.android.com/studio/releases/platform-tools> |
-| Node.js LTS | MBTI 심리 게임 | <https://nodejs.org/ko> |
+| Node.js LTS | MBTI 심리 게임 · 생활 유틸리티 6종 | <https://nodejs.org/ko> |
 
 **폰 준비 (안드로이드 설치 시)**
 
@@ -83,9 +136,11 @@ C:\dev\webdrama-studio\
 3. USB로 PC에 연결 → 폰 화면의 **"USB 디버깅을 허용하시겠습니까?"** 에서 **허용**
 4. 실행기에서 **🔄 새로고침** → 기기 목록에 내 폰이 보이면 준비 완료
 
+자동 감시는 폰이 연결돼 있으면 알아서 설치하고, 연결돼 있지 않으면 APK만 만들어 둡니다.
+
 ---
 
-## 5. 자주 막히는 곳
+## 6. 자주 막히는 곳
 
 **"기기를 찾지 못했습니다"**
 USB 케이블이 데이터 전송용인지 확인하고(충전 전용 케이블은 안 됩니다), 폰의 USB 디버깅 허용 팝업을 눌러 주세요.
@@ -105,14 +160,24 @@ GitHub 로그인 창이 뜨면 로그인하면 됩니다. 창이 뜨지 않고 �
 
 **PC 웹 실행 후 화면이 비어 있습니다**
 - 인사이트 나우 앱: 백엔드가 Render 무료 서버라 **첫 접속에 40초쯤** 걸립니다. 잠시 기다려 주세요.
-- MBTI 심리 게임: 5173 포트가 이미 쓰이면 Vite가 다른 주소를 로그에 알려 줍니다. 그 주소를 열어 주세요.
+- MBTI 심리 게임 · 생활 유틸리티 6종: 포트가 이미 쓰이면 Vite가 다른 주소를 로그에 알려 줍니다. 그 주소를 열어 주세요.
+
+**자동 감시가 "GitHub 확인 실패" 만 반복합니다**
+인터넷 연결과 GitHub 로그인(비공개 저장소)을 확인해 주세요. `auto_watch.log` 에 실패 이유가 남습니다.
+
+**자동 감시가 "빌드 실패" 를 남겼습니다**
+코드 자체에 문제가 있는 경우입니다. 이전 빌드 화면은 그대로 살아 있으니 급하지 않다면 그대로 쓰시면 됩니다.
+실패 이유(예: `error TS2322 …`)를 확인해 고친 뒤 GitHub에 다시 올리면, 다음 확인 때 자동으로 다시 빌드합니다.
+
+**자동 감시 빌드가 몇 분씩 걸립니다**
+정상입니다. 별도 창에서 조용히 진행되며, 확인 주기와 겹쳐도 두 번 빌드하지 않습니다.
 
 **처음 빌드는 왜 이렇게 오래 걸리나요?**
 `flutter build apk` 첫 실행은 Gradle·라이브러리를 내려받아 **5~10분** 걸립니다. 두 번째부터는 1~2분입니다.
 
 ---
 
-## 6. 설정이 저장되는 곳
+## 7. 설정이 저장되는 곳
 
 | 상황 | 위치 |
 |---|---|
@@ -120,11 +185,12 @@ GitHub 로그인 창이 뜨면 로그인하면 됩니다. 창이 뜨지 않고 �
 | 실행기 옆에 `config.json` 이 있으면 | 그 파일 (USB에 담아 쓰는 portable 모드) |
 | 직접 지정 | 환경변수 `PICKLE_LAUNCHER_CONFIG` 에 파일 경로 |
 
-저장 항목: 마지막 프로젝트·작업 폴더·기기·창 크기. 화면 아래 로그 첫 줄에 실제 경로가 표시됩니다.
+저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)**.
+화면 아래 로그 첫 줄에 실제 설정 파일 경로가 표시됩니다.
 
 ---
 
-## 7. 개발자용
+## 8. 개발자용
 
 ```bash
 # 화면 없이 환경만 점검
@@ -139,8 +205,11 @@ python3 -m pytest app/tests/test_pickle_launcher.py -q
 
 1. **설정** — `load_config` / `save_config` / `resolve_config_path`
 2. **명령 생성** — `build_steps` (화면 없이 순수 함수로 테스트)
-3. **출력 해석** — `parse_adb_devices`, `summarize_probe`
+3. **출력 해석** — `parse_adb_devices`, `summarize_probe`, `error_line`
 4. **실행기** — `TaskRunner` (스레드 + 큐, 자식 프로세스 정리)
-5. **화면** — `LauncherApp` (tkinter)
+5. **자동 감시 엔진** — `AutoWatcher`, `git_state`, `build_deploy_plan`, `ServerManager`, `AutoWatchLog`
+6. **화면** — `LauncherApp` (tkinter)
 
 으로 나뉘어 있습니다. 외부 패키지 의존성은 없습니다.
+자동 감시는 `tick()` 한 번이 확인 1회전이고, 화면은 타이머로 `tick()` 만 부릅니다.
+`threading.Lock` 으로 동시 실행을 막고, 모든 이벤트는 `AutoWatchLog`(파일)와 `emit`(화면 큐)으로 함께 나갑니다.
