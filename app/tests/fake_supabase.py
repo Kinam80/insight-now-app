@@ -264,6 +264,9 @@ class FakeSupabase:
             "user_honor_items": [],
             "reward_redemptions": [],
             "weekly_leaderboard_awards": [],
+            "arena_characters": [],
+            "arena_inventory": [],
+            "arena_battles": [],
             "ai_news": [],
         }
         self.ledger_present = True
@@ -274,6 +277,7 @@ class FakeSupabase:
         self.redemptions_present = True
         self.redemption_voucher_column = True
         self.awards_present = True
+        self.arena_present = True
         self.rpc_enabled = True
         self._ids: dict[str, itertools.count] = {}
         self.supabase_users: dict[str, Any] = {}
@@ -297,6 +301,8 @@ class FakeSupabase:
             raise _MissingTableError(name)
         if name == "weekly_leaderboard_awards" and not self.awards_present:
             raise _MissingTableError(name)
+        if name in ("arena_characters", "arena_inventory", "arena_battles") and not self.arena_present:
+            raise _MissingTableError(name)
         return FakeQuery(self, name)
 
     def rpc(self, name: str, params: dict[str, Any] | None = None) -> FakeRpc:
@@ -315,6 +321,7 @@ class FakeSupabase:
         self.redemptions_present = True
         self.redemption_voucher_column = True
         self.awards_present = True
+        self.arena_present = True
         self.rpc_enabled = True
 
     def clear_points(self) -> None:
@@ -325,6 +332,9 @@ class FakeSupabase:
         self.tables["user_honor_items"].clear()
         self.tables["reward_redemptions"].clear()
         self.tables["weekly_leaderboard_awards"].clear()
+        self.tables["arena_characters"].clear()
+        self.tables["arena_inventory"].clear()
+        self.tables["arena_battles"].clear()
 
     def add_user(self, user_id: str, email: str, nickname: str, role: str = "free") -> None:
         self.tables["users"].append(

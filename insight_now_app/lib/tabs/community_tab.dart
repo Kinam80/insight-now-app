@@ -14,7 +14,10 @@ import '../constants/api_constants.dart';
 import '../models/ad_reward.dart';
 import '../screens/blackjack_screen.dart';
 import '../screens/highlow_screen.dart';
+import '../screens/arena_screen.dart';
+import '../screens/diceduel_screen.dart';
 import '../screens/legal_info_screen.dart';
+import '../screens/oddeven_screen.dart';
 import '../services/ad_service.dart';
 import '../services/session.dart';
 
@@ -1255,7 +1258,7 @@ class _CommunityTabState extends State<CommunityTab>
                   ),
                   SizedBox(height: 4),
                   Text(
-                    '슬롯 · 드랍볼 · 러닝 · 블랙잭 · 하이로우 5종',
+                    '슬롯 · 드랍볼 · 러닝 · 블랙잭 · 하이로우 · 홀짝 · 주사위 7종 + 아레나',
                     style: TextStyle(color: Colors.white70, fontSize: 11),
                   ),
                   SizedBox(height: 3),
@@ -1331,7 +1334,7 @@ class _CommunityTabState extends State<CommunityTab>
                   ),
                   SizedBox(height: 3),
                   Text(
-                    '게임 칩은 환전 불가 재화 · 게임 5종 배당표 공개',
+                    '게임 칩은 환전 불가 재화 · 게임 7종 배당표 공개',
                     style: TextStyle(color: Colors.white54, fontSize: 10),
                   ),
                 ],
@@ -2670,6 +2673,18 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       _openHighLow();
       return;
     }
+    if (game == 'oddeven') {
+      _openOddEven();
+      return;
+    }
+    if (game == 'diceduel') {
+      _openDiceDuel();
+      return;
+    }
+    if (game == 'arena') {
+      _openArena();
+      return;
+    }
     setState(() {
       _game = game;
       _message = null;
@@ -2820,7 +2835,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         children: [
           _header('머니 칩 놀이터', Icons.casino_rounded),
           const Text(
-            '5가지 게임 · 수동/자동 플레이 · 게임 칩 전용',
+            '7가지 게임 · 캐릭터 아레나 · 게임 칩 전용',
             style: TextStyle(color: Colors.white54, fontSize: 12),
           ),
           const SizedBox(height: 14),
@@ -2828,6 +2843,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           const SizedBox(height: 10),
           _chipActions(),
           const SizedBox(height: 10),
+          _arenaCard(),
           _gameCard(
             'slot777',
             '9칸 일확천금 777',
@@ -2867,6 +2883,22 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             Icons.swap_vert_rounded,
             const Color(0xFFFB7185),
             '기준 카드별 자동 배당 · 기준 7에서 1.9배 · 7 적중 10배',
+          ),
+          _gameCard(
+            'oddeven',
+            '홀짝 주사위',
+            '주사위·숫자 하나로 홀/짝 맞히기',
+            Icons.casino_rounded,
+            const Color(0xFFF6C85F),
+            '1d6 또는 1~100 · 적중 1.88배 · 환수율 94%',
+          ),
+          _gameCard(
+            'diceduel',
+            '주사위 대전',
+            '내 2d6 vs 딜러 2d6, 합계 대결',
+            Icons.scatter_plot_rounded,
+            const Color(0xFFC084FC),
+            '승리 1.88배 · 무승부 원금 환급 · 환수율 94.7%',
           ),
           const SizedBox(height: 8),
           const Text(
@@ -2987,6 +3019,104 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       ),
     );
     if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openOddEven() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => OddEvenScreen(
+          initialChips: _chipBalance,
+          onBalanceChanged: (value) {
+            if (mounted) setState(() => _chipBalance = value);
+          },
+        ),
+      ),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openDiceDuel() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => DiceDuelScreen(
+          initialChips: _chipBalance,
+          onBalanceChanged: (value) {
+            if (mounted) setState(() => _chipBalance = value);
+          },
+        ),
+      ),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openArena() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ArenaScreen(
+          initialChips: _chipBalance,
+          onBalanceChanged: (value) {
+            if (mounted) setState(() => _chipBalance = value);
+          },
+        ),
+      ),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  /// 캐릭터 아레나 입구(5단계). 게임 카드보다 먼저 보이는 성장형 콘텐츠입니다.
+  Widget _arenaCard() {
+    return InkWell(
+      onTap: _openArena,
+      borderRadius: BorderRadius.circular(18),
+      child: Ink(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF2A1B44), Color(0xFF11212F)],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFC084FC).withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: const Color(0xFFC084FC).withValues(alpha: 0.18),
+              ),
+              child: const Text('⚔️', style: TextStyle(fontSize: 22)),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '캐릭터 아레나',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  SizedBox(height: 3),
+                  Text(
+                    '장비 구매 · 강화 +10 · AI & 유저 대전 · 레이팅 랭킹',
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: Colors.white38),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _gameCard(

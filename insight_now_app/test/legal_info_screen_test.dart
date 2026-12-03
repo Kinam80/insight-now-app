@@ -66,7 +66,7 @@ void main() {
     expect(find.textContaining('두 재화는 서로 바꿀 수 없습니다'), findsOneWidget);
   });
 
-  testWidgets('확률 공시 탭은 게임 5종과 환수율을 보여 준다', (tester) async {
+  testWidgets('확률 공시 탭은 게임 7종과 환수율을 보여 준다', (tester) async {
     await tester.pumpWidget(
       wrap(
         LegalInfoScreen(
@@ -88,6 +88,8 @@ void main() {
       '동물 상자 러닝 배틀',
       '클래식 블랙잭 21',
       '하이로우 세븐',
+      '홀짝 주사위',
+      '주사위 대전',
     ]) {
       await tester.dragUntilVisible(
         find.text(name),
@@ -107,7 +109,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('개인정보 처리방침 (요지)'), findsOneWidget);
-    expect(find.textContaining('시행일 2026-12-02'), findsOneWidget);
+    expect(find.textContaining('시행일 2026-12-03'), findsOneWidget);
     expect(find.textContaining('수집하는 개인정보'), findsOneWidget);
   });
 
@@ -120,7 +122,7 @@ void main() {
     );
     expect(notices.flagOf('game_chips', 'cash_value'), isFalse);
     expect(notices.flagOf('game_chips', 'convertible_to_gift_cards'), isFalse);
-    expect(disclosure.games.length, 5);
+    expect(disclosure.games.length, 7);
     for (final game in disclosure.games) {
       expect(game.rtpPercent, isNotNull);
       expect(game.rtpPercent! < 100, isTrue);

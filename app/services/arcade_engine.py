@@ -552,6 +552,136 @@ def highlow_seven_rtp() -> float:
 
 
 # ---------------------------------------------------------------------------
+# 홀짝 주사위 (1d6 / 1~100)
+# ---------------------------------------------------------------------------
+
+ODDEVEN_MIN_WAGER = 1
+ODDEVEN_MAX_WAGER = 20
+# 홀·짝은 정확히 50%이므로 1.88배면 환수율 94.0%(하우스 엣지 6.0%)입니다.
+ODDEVEN_PAYOUT = 1.88
+ODDEVEN_MODE_D6 = "d6"
+ODDEVEN_MODE_HUNDRED = "hundred"
+ODDEVEN_MODES: dict[str, int] = {ODDEVEN_MODE_D6: 6, ODDEVEN_MODE_HUNDRED: 100}
+ODDEVEN_PICKS: tuple[str, ...] = ("odd", "even")
+
+
+def oddeven_rtp() -> float:
+    """홀/짝 50% × 1.88배."""
+    return round(0.5 * ODDEVEN_PAYOUT, 4)
+
+
+def oddeven_parity(value: int) -> str:
+    return "odd" if int(value) % 2 else "even"
+
+
+def roll_oddeven(
+    wager: int,
+    pick: str,
+    mode: str = ODDEVEN_MODE_D6,
+    rng: random.Random | None = None,
+) -> dict[str, Any]:
+    """홀/짝을 고르고 숫자 하나를 뽑아 정산합니다(원금 포함 배당)."""
+    rng = rng or random.SystemRandom()
+    choice = str(pick or "").strip().lower()
+    if choice not in ODDEVEN_PICKS:
+        raise ValueError("홀(odd) 또는 짝(even) 중에서 골라 주세요.")
+    selected_mode = str(mode or ODDEVEN_MODE_D6).strip().lower()
+    if selected_mode not in ODDEVEN_MODES:
+        raise ValueError("주사위(d6) 또는 1~100(hundred) 중에서 골라 주세요.")
+    sides = ODDEVEN_MODES[selected_mode]
+    number = rng.randint(1, sides)
+    landed = oddeven_parity(number)
+    win = landed == choice
+    payout = fixed_payout(wager, ODDEVEN_PAYOUT) if win else 0
+    labels = {"odd": "홀", "even": "짝"}
+    return {
+        "mode": selected_mode,
+        "sides": sides,
+        "number": number,
+        "parity": landed,
+        "picked": choice,
+        "picked_label": labels[choice],
+        "landed_label": labels[landed],
+        "result": "win" if win else "lose",
+        "multiplier": ODDEVEN_PAYOUT if win else 0.0,
+        "payout": payout,
+        "net": payout - int(wager),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 주사위 대전 (내 2d6 vs 딜러 2d6)
+# ---------------------------------------------------------------------------
+
+DICEDUEL_MIN_WAGER = 1
+DICEDUEL_MAX_WAGER = 20
+# 승리 1.88배 · 무승부 1.0배(원금 환급).
+DICEDUEL_WIN_PAYOUT = 1.88
+DICEDUEL_DRAW_PAYOUT = 1.0
+
+
+def _two_dice_distribution() -> list[float]:
+    """2d6 합(2~12)의 확률. 36가지 조합의 삼각분포입니다."""
+    counts = [6 - abs(total - 7) for total in range(2, 13)]
+    return [count / 36 for count in counts]
+
+
+def diceduel_probabilities() -> dict[str, float]:
+    """양쪽이 같은 2d6 분포로 굴릴 때의 승/무/패 확률."""
+    distribution = _two_dice_distribution()
+    draws = sum(chance * chance for chance in distribution)
+    win = (1 - draws) / 2
+    return {
+        "win": round(win, 4),
+        "draw": round(draws, 4),
+        "lose": round(win, 4),
+    }
+
+
+def diceduel_rtp() -> float:
+    chances = diceduel_probabilities()
+    return round(
+        chances["win"] * DICEDUEL_WIN_PAYOUT + chances["draw"] * DICEDUEL_DRAW_PAYOUT,
+        4,
+    )
+
+
+def _roll_two(rng: random.Random) -> list[int]:
+    return [rng.randint(1, 6), rng.randint(1, 6)]
+
+
+def roll_diceduel(wager: int, rng: random.Random | None = None) -> dict[str, Any]:
+    """플레이어와 딜러가 각각 2d6을 굴려 합계를 비교합니다."""
+    rng = rng or random.SystemRandom()
+    player_dice = _roll_two(rng)
+    dealer_dice = _roll_two(rng)
+    player_total = sum(player_dice)
+    dealer_total = sum(dealer_dice)
+    if player_total > dealer_total:
+        result, multiplier = "win", DICEDUEL_WIN_PAYOUT
+    elif player_total == dealer_total:
+        result, multiplier = "draw", DICEDUEL_DRAW_PAYOUT
+    else:
+        result, multiplier = "lose", 0.0
+    payout = fixed_payout(wager, multiplier) if multiplier else 0
+    return {
+        "player_dice": player_dice,
+        "dealer_dice": dealer_dice,
+        "player_total": player_total,
+        "dealer_total": dealer_total,
+        "result": result,
+        "multiplier": multiplier,
+        "payout": payout,
+        "net": payout - int(wager),
+    }
+
+
+def fixed_payout(wager: int, multiplier: float) -> int:
+    """원금 포함 배당을 칩 단위로 반올림합니다(0.5칩은 올림)."""
+    return max(0, int(float(wager) * float(multiplier) + 0.5))
+
+
+# ---------------------------------------------------------------------------
 # 공개 규칙(관리자 화면·앱이 함께 사용)
 # ---------------------------------------------------------------------------
 
@@ -599,6 +729,37 @@ GAME_RULES: dict[str, dict[str, Any]] = {
         "session_seconds": BLACKJACK_SESSION_SECONDS,
         "notice": "52장 덱 · 딜러 17에서 멈춤 · 블랙잭 3:2 · 더블 다운 · 칩 전용",
         "probabilities": {"내추럴 블랙잭": 4.83},
+    },
+    "oddeven": {
+        "name": "홀짝 주사위",
+        "max_wager": ODDEVEN_MAX_WAGER,
+        "min_wager": ODDEVEN_MIN_WAGER,
+        "daily_wager_cap": None,
+        "rtp": oddeven_rtp(),
+        "payout": ODDEVEN_PAYOUT,
+        "modes": {
+            "d6": "1~6 주사위 1개",
+            "hundred": "1~100 숫자 1개",
+        },
+        "notice": "홀/짝 50% · 적중 시 1.88배 · 환수율 94.0%",
+        "probabilities": {"홀": 50, "짝": 50},
+    },
+    "diceduel": {
+        "name": "주사위 대전",
+        "max_wager": DICEDUEL_MAX_WAGER,
+        "min_wager": DICEDUEL_MIN_WAGER,
+        "daily_wager_cap": None,
+        "rtp": diceduel_rtp(),
+        "win_payout": DICEDUEL_WIN_PAYOUT,
+        "draw_payout": DICEDUEL_DRAW_PAYOUT,
+        "notice": (
+            "내 2d6 vs 딜러 2d6 · 승리 1.88배 · 무승부는 원금 환급 · 환수율 94.7%"
+        ),
+        "probabilities": {
+            "승리": round(diceduel_probabilities()["win"] * 100, 2),
+            "무승부": round(diceduel_probabilities()["draw"] * 100, 2),
+            "패배": round(diceduel_probabilities()["lose"] * 100, 2),
+        },
     },
     "highlow": {
         "name": "하이로우 세븐",

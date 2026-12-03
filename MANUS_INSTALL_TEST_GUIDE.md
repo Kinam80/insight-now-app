@@ -1,16 +1,16 @@
-# Insight Now — 마누스 AI 원스톱 설치·테스트 가이드 (4단계)
+# Insight Now — 마누스 AI 원스톱 설치·테스트 가이드 (5단계)
 
 > 대상 환경: **윈도우 10/11 PC** + **USB로 연결한 안드로이드 테스트폰**
 > 저장소: `https://github.com/Kinam80/insight-now-app` (기본 브랜치 `main`)
 > 예상 소요: 처음 환경이면 40~60분, 이미 도구가 깔려 있으면 15~20분
-> 이 문서는 4단계(스토어 필수 고지·이용권한·기프티콘 자동 발송 뼈대)까지 반영된 `main`을 기준으로 합니다.
+> 이 문서는 5단계(홀짝·주사위 대전·캐릭터·강화·아레나)까지 반영된 `main`을 기준으로 합니다.
 
 ---
 
 ## 0. 이 문서로 확인해야 하는 것 (완료 기준)
 
 1. `main` 최신 코드를 PC에서 받아 백엔드 테스트가 **전부 통과**한다.
-2. Render에 배포된 API가 살아 있고 4단계 신규 엔드포인트가 응답한다.
+2. Render에 배포된 API가 살아 있고 5단계 신규 엔드포인트(아레나·홀짝·주사위 대전)가 응답한다.
 3. Flutter 앱을 **릴리스 APK로 빌드해 테스트폰에 설치**한다.
 4. 폰에서 **E2E 체크리스트(6장)** 를 끝까지 수행하고 결과를 보고한다.
 
@@ -132,7 +132,7 @@ notepad .env
 python -m pytest app/tests -q
 ```
 
-**기대 결과**: `210 passed` (관리자 권한 점검 16건 포함)
+**기대 결과**: `256 passed` (5단계 아레나·홀짝·주사위 대전 포함)
 
 실패하면:
 
@@ -153,16 +153,20 @@ uvicorn app.main:app --reload --port 8000
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health
 Invoke-RestMethod http://127.0.0.1:8000/api/chat/community/phase4/health
+Invoke-RestMethod http://127.0.0.1:8000/api/chat/community/phase5/health
 Invoke-RestMethod http://127.0.0.1:8000/api/chat/community/legal/probability
 ```
 
 **기대 결과**
 - `/health` → `status = ok`
-- `/api/chat/community/phase4/health` → `phase = 4`, `legal.documents` 4종, `probability.games = 5`, `gift_cards.fulfillment.name = manual`
-- `/api/chat/community/legal/probability` → `games` 5개, 각 게임 `rtp_label` 포함
+- `/api/chat/community/phase4/health` → `phase = 4`, `legal.documents` 4종, `probability.games = 7`
+- `/api/chat/community/phase5/health` → `phase = 5`, `arena.mode = table|memory`, `arena.equipment_items = 9`, `games.oddeven.rtp = 0.94`
+- `/api/chat/community/legal/probability` → `games` 7개, 각 게임 `rtp_label` 포함
 
-> 참고: 4단계는 **새 SQL이 없습니다.** Supabase에는 2·3단계 SQL(`supabase_phase2.sql`, `supabase_phase3.sql`,
-> `supabase_point_ledger.sql`)만 적용되어 있으면 됩니다.
+> 참고: 5단계는 **새 SQL이 하나 있습니다.** Supabase SQL Editor에서 `supabase_phase5.sql`을 실행해야
+> 아레나 캐릭터·장비·전적이 DB에 저장됩니다. 실행하지 않아도 앱은 메모리 폴백으로 동작하지만
+> 서버를 재시작하면 캐릭터가 사라지므로, 배포 전에 반드시 실행해 주세요.
+> (`phase5/health`의 `arena.mode`가 `table`이면 적용 완료, `memory`면 미적용입니다.)
 
 ---
 
@@ -175,6 +179,7 @@ $base = "https://insight-now-app.onrender.com"
 Invoke-RestMethod "$base/health"
 Invoke-RestMethod "$base/api/chat/community/phase3/health"
 Invoke-RestMethod "$base/api/chat/community/phase4/health"
+Invoke-RestMethod "$base/api/chat/community/phase5/health"
 Invoke-RestMethod "$base/api/chat/community/legal/notices" | Select-Object version, effective_date
 Invoke-RestMethod "$base/api/chat/community/legal/probability" | Select-Object -ExpandProperty games | Select-Object id, rtp_label
 Invoke-RestMethod "$base/api/payments/config"
@@ -187,8 +192,9 @@ Invoke-RestMethod "$base/api/payments/config"
 | `/health` | `status: ok` |
 | `/api/chat/community/phase3/health` | `phase: 3`, `gift_cards.voucher_fields: true` |
 | `/api/chat/community/phase4/health` | `phase: 4`, `payments.payment.mode: test` |
-| `/api/chat/community/legal/notices` | `version: 2026.12.02`, 문서 4건 |
-| `/api/chat/community/legal/probability` | 게임 5건, `slot777` 환수율 96.0% |
+| `/api/chat/community/phase5/health` | `phase: 5`, `arena.mode: table`(SQL 적용 시), `games.diceduel.rtp: 0.9469` |
+| `/api/chat/community/legal/notices` | `version: 2026.12.03`, 문서 4건 |
+| `/api/chat/community/legal/probability` | 게임 7건, `oddeven` 94.0% · `diceduel` 94.7% 포함 |
 | `/api/payments/config` | `provider: toss`, `mode: test`, `warning` 문구 |
 
 `/api/payments/config`가 404라면 Render가 아직 4단계 커밋을 배포하지 않은 것입니다(3장 로컬 테스트는 계속 진행 가능).
@@ -210,7 +216,7 @@ flutter test
 | --- | --- |
 | `flutter pub get` | `Got dependencies!` |
 | `flutter analyze` | **0 errors, 0 warnings** (info 30여 건은 Flutter 3.50의 deprecation 안내 — 실패 아님) |
-| `flutter test` | `20 tests passed` (4단계 이전 13건 + 법적 고지 화면 7건) |
+| `flutter test` | `23 tests passed` (4단계 20건 + 5단계 신규 화면 3건) |
 
 이제 릴리스 APK:
 
@@ -290,20 +296,26 @@ adb logcat -s flutter:V
 | 13 | 기프티콘 교환(예: 편의점 3,000원) | 포인트 차감, "신청 중" 상태, **내 기프티콘 보관함**에 표시 | 웹훅 미설정이면 `auto_fulfilled=false` |
 | 14 | (관리자) 발송 처리 | `/admin` → 기프티콘 발송에 번호 입력 → 앱 보관함이 "발송 완료"+번호 표시 | 관리자 계정 필요 |
 | 15 | 설정 → **내 이용권한** 카드 | 프리미엄(무료 이용자), 광고, **결제 모드: 테스트 결제** 표시 | 서버 `/api/payments/entitlements`와 일치 |
-| 16 | 설정 → **이용약관·개인정보처리방침** | 4개 탭(약관·개인정보 / 금융투자 면책 / 재화 정책 / 확률 공시) 화면 | 상단에 "약관 2026.12.02 시행" |
+| 16 | 설정 → **이용약관·개인정보처리방침** | 4개 탭(약관·개인정보 / 금융투자 면책 / 재화 정책 / 확률 공시) 화면 | 상단에 "약관 2026.12.03 시행" |
 | 17 | 설정 → **금융투자 면책 고지** | "본 앱의 AI 리포트·뉴스·통계는 투자 권유가 아니며 투자 책임은 본인에게 있습니다." 노출 | 문구가 정확히 보여야 함 |
-| 18 | 설정 → **아케이드 확률·환수율 공시** | 게임 5종과 환수율(777 96.0%, 드랍볼 95.3%, 러너 97.5%, 블랙잭 99.4%, 하이로우 92.3%) | 1회 최대 베팅 표시 |
+| 18 | 설정 → **아케이드 확률·환수율 공시** | 게임 7종과 환수율(777 96.0%, 드랍볼 95.3%, 러너 97.5%, 블랙잭 99.4%, 하이로우 92.3%, 홀짝 94.0%, 주사위 대전 94.7%) | 1회 최대 베팅 표시 |
 | 19 | 재화 정책 탭 | "게임 칩은 현금·상품권으로 환전할 수 없습니다", "환전 불가" 배지 | 리워드 포인트=출석·광고 적립 명시 |
 | 20 | 커뮤니티 → **법적 고지·확률·환수율 공시** 카드 | 16~18과 같은 화면으로 이동 | 아케이드 카드 바로 아래 |
+| 21 | 아케이드 → **홀짝 주사위** 1회 | 주사위(1~6) 또는 숫자(1~100) 선택, 홀/짝 적중 시 1.88배, 빗나가면 베팅 몰수 | 결과 숫자와 홀/짝 표시가 일치 |
+| 22 | 아케이드 → **주사위 대전** 1회 | 내 2d6 vs 딜러 2d6 합계 비교, 승리 1.88배·무승부 원금 환급 | 두 주사위 눈 합계와 결과 일치 |
+| 23 | 커뮤니티 → **캐릭터 아레나** 진입 | 캐릭터 자동 생성(브론즈·레이팅 1000), 기본 스탯 4종 표시 | 캐릭터 탭에서 전적 0전 |
+| 24 | 아레나 → **장비 · 강화** | 칩으로 장비 구매(첫 장비 자동 장착), 보유 장비 +1 강화(성공/실패 안내, 실패해도 레벨 유지) | 칩 잔액이 구매·강화 비용만큼 감소 |
+| 25 | 아레나 → **대전** | AI(연습/보통/챔피언) 예상 승률·보상 배율 표시, 도전 시 턴별 전투 로그와 결과·레이팅 변동 표시 | 보상 배율 1.00~4.00배, 기대 환수율 94% 이하 |
+| 26 | 아레나 → **랭킹** | 레이팅 순위표(내 캐릭터 강조), PvP 상대 목록(같은 상대 하루 5회 제한) | 다른 유저 캐릭터가 없으면 안내 문구 |
 
 ### 비행기 모드(오프라인) 확인 — 30초
 
 폰을 비행기 모드로 바꾸고 **설정 → 아케이드 확률·환수율 공시**를 열어 보세요.
-서버에 연결하지 못해도 **내장 고지**로 4개 탭과 게임 5종이 그대로 보여야 합니다(스토어 심사 요건).
+서버에 연결하지 못해도 **내장 고지**로 4개 탭과 게임 7종(홀짝·주사위 대전 포함)이 그대로 보여야 합니다(스토어 심사 요건).
 
 ---
 
-## 8. 4단계 신규 기능 빠른 확인 (선택, API로 확인)
+## 8. 5단계 신규 기능 빠른 확인 (선택, API로 확인)
 
 폰 로그인 후 토큰이 필요합니다. 간단히는 **앱 화면(15~19번)** 으로 확인하면 충분하고,
 API로도 보고 싶다면:
@@ -317,10 +329,14 @@ $token = $login.access_token
 
 $h = @{ Authorization = "Bearer $token" }
 Invoke-RestMethod -Uri "$base/api/payments/entitlements" -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod -Uri "$base/api/chat/community/arena/character" -Headers $h | ConvertTo-Json -Depth 6
+Invoke-RestMethod -Uri "$base/api/chat/community/arena/shop" -Headers $h | Select-Object -ExpandProperty items | Select-Object id, price_chips, owned
+Invoke-RestMethod -Uri "$base/api/chat/community/arena/bots" -Headers $h | Select-Object -ExpandProperty bots | Select-Object id, win_chance, win_payout_multiplier
 ```
 
 **기대 결과**: `is_premium`, `ad_free_until`, `honor_ad_free_active`, `payment_mode` 가 모두 들어 있고,
-`legal.version = 2026.12.02`, `currency_policy.game_chips.cash_value = false`.
+`legal.version = 2026.12.03`, `currency_policy.game_chips.cash_value = false`.
+아레나 응답에는 `character.stats`(공격·방어·체력·치명타), `equipment`(9종), `chips`(잔액)가 들어 있습니다.
 
 > 응답 필드 이름이 앱 화면과 다르면 그대로 캡처해 보고해 주세요.
 
@@ -355,22 +371,25 @@ Invoke-RestMethod -Uri "$base/api/payments/entitlements" -Headers $h | ConvertTo
 - 커밋: main @ <git log --oneline -1 결과>
 
 [백엔드]
-- pytest: 176 passed / 실패 n건 (실패 시 로그 첨부)
-- 로컬 phase4/health: phase=4, games=5, fulfillment=manual
+- pytest: 256 passed / 실패 n건 (실패 시 로그 첨부)
+- 로컬 phase4/health: phase=4, games=7, fulfillment=manual
+- 로컬 phase5/health: phase=5, arena.mode=table|memory, equipment_items=9
 
 [Render]
 - /health: ok
 - phase4/health: phase=4 (또는 404 → 배포 지연)
+- phase5/health: phase=5, arena.mode (또는 404 → 배포 지연)
 - payments/config: mode=test
 
 [Flutter]
 - analyze: 0 errors, 0 warnings (info n건)
-- test: 20 passed
+- test: 23 passed
 - build apk --release: 성공 / 경로
 - adb install: Success
 
 [E2E]
-- 1~20번: PASS 18 / FAIL 2 (실패 항목 번호 + 화면 캡처)
+- 1~26번: PASS ___ / FAIL ___ (실패 항목 번호 + 화면 캡처)
+- supabase_phase5.sql 실행 여부: 예/아니오 (phase5/health arena.mode)
 - 오프라인 고지 화면: PASS/FAIL
 - 특이사항: (크래시, 광고 미노출, 느린 응답 등)
 
