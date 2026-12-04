@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -38,7 +39,14 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
-from app.services.news_dedup import is_same_story, normalize_title, title_key
+# GitHub Actions 워크플로는 이 파일을 `python app/services/report_generator.py`로
+# 직접 실행합니다. 그 경우 저장소 루트가 sys.path에 없어 `app.*` 임포트가
+# 실패하므로, 스크립트 실행일 때만 루트를 먼저 넣어 줍니다.
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from app.services.news_dedup import is_same_story, normalize_title, title_key  # noqa: E402
 
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT_AUTHOR_ID = "8d8aed4f-97da-4cbb-b552-dd07215dbc62"
@@ -165,10 +173,7 @@ EDITION_WINDOWS = {
     "closing_next_day": ((15, 30), (23, 59)),
 }
 
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"))
-
 # --- 레포트 생성 폴백 체인 설정 -------------------------------------------------
 # Gemini 응답은 느리거나 무료 쿼터에서 자주 막히므로, 한 모델에 매달리지 않고
 # 모델을 바꿔가며 재시도한 뒤 마지막으로 Groq를 시도합니다.
