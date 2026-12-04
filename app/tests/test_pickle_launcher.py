@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Iterable, Optional
 
 import pytest
 
@@ -345,7 +346,11 @@ def test_web_steps_node_installs_then_opens_browser(tmp_path):
     steps = pl.build_web_steps(spec, tmp_path)
     install = next(s for s in steps if s.args[:2] == ["npm", "install"])
     dev = next(s for s in steps if s.args[:2] == ["npm", "run"])
-    assert dev.args == ["npm", "run", "dev"]
+    # v1.4.0: 포트를 명시해서 띄운다 (이미 쓰이면 실행할 때 다음 빈 포트로 바뀐다)
+    assert dev.args == ["npm", "run", "dev", "--", "--port", "5173"]
+    assert dev.kind == "serve"  # 서버는 백그라운드로 넘겨 다른 작업을 막지 않는다
+    assert dev.server_name == spec.label
+    assert dev.server_port == 5173
     assert dev.url_after == "http://localhost:5173"
     assert dev.delay > 0
     assert steps.index(install) < steps.index(dev)
@@ -2622,3 +2627,411 @@ def test_gui_self_update_installs_and_offers_restart(tmp_path, monkeypatch):
     assert (tmp_path / "launcher" / "pickle_launcher.py").read_bytes() == remote
     assert launched and launched[0][1].endswith("pickle_launcher.py")
     assert "9.9.9" in app.version_var.get()
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.4.0 — 프로젝트별 동시 작업 · 여러 서버 동시 실행
+# ──────────────────────────────────────────────────────────────
+
+
+class SlowRunner:
+    """끝나지 않는 작업 실행기를 흉내 낸다 (동시 실행 검사용)."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        self.started = False
+        self.stop_requested = False
+        self._alive = True
+
+    def start(self) -> None:
+        self.started = True
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        return None
+
+    def request_stop(self) -> None:
+        self.stop_requested = True
+        self._alive = False
+
+
+class StreamingProc:
+    """stdout 으로 줄을 내보내는 가짜 서버 프로세스."""
+
+    def __init__(self, lines: Iterable[str] = (), alive: bool = True) -> None:
+        self.pid = 2_000_001
+        self.alive = alive
+        self.terminated = False
+        self.stdout = iter(list(lines))
+
+    def poll(self) -> Optional[int]:
+        return None if self.alive else 0
+
+    def terminate(self) -> None:
+        self.alive = False
+        self.terminated = True
+
+    def kill(self) -> None:
+        self.terminate()
+
+    def wait(self, timeout: Optional[float] = None) -> int:
+        self.alive = False
+        return 0
+
+
+def _wait_until(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+# ── 열쇠 · 포트 ──
+
+
+def test_project_key_separates_folders_and_keeps_the_same_folder_together(tmp_path):
+    spec = pl.REPO_BY_KEY["behavior-mbti-game"]
+    one = tmp_path / "dev"
+    two = tmp_path / "other"
+
+    assert pl.project_key(spec, one) == pl.project_key(spec, one)
+    assert pl.project_key(spec, one) != pl.project_key(spec, two)
+    # 윈도우처럼 대소문자·구분자가 달라도 같은 폴더면 같은 열쇠
+    assert pl.normalize_folder(str(one) + "/") == pl.normalize_folder(one)
+    assert pl.project_key(spec, one).startswith(spec.slug)
+    # 저장소가 다르면 같은 폴더라도 다른 열쇠
+    other = pl.REPO_BY_KEY["quick-life-tools"]
+    assert pl.project_key(spec, one) != pl.project_key(other, one)
+
+
+def test_choose_port_skips_ports_already_in_use():
+    # 5173 은 다른 프로그램이, 5174 는 다른 프로젝트 서버가 쓰는 상황
+    assert pl.choose_port(5173, taken=(), is_free=lambda p: p != 5173) == 5174
+    assert pl.choose_port(5173, taken={5174}, is_free=lambda p: True) == 5173
+    assert pl.choose_port(5173, taken={5173, 5174}, is_free=lambda p: True) == 5175
+    # 빈 포트를 못 찾으면 원래 포트로 (서버가 스스로 다음 포트를 잡는다)
+    assert pl.choose_port(5173, taken=(), is_free=lambda p: False, attempts=3) == 5173
+
+
+def test_replace_port_arg_handles_port_and_web_port():
+    assert pl.replace_port_arg(["npm", "run", "dev", "--", "--port", "5173"], 5180) == [
+        "npm",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5180",
+    ]
+    assert pl.replace_port_arg(["flutter", "run", "-d", "chrome", "--web-port", "8080"], 8090)[-1] == "8090"
+    assert pl.replace_port_arg(["npm", "run", "dev"], 5180) == ["npm", "run", "dev"]
+    assert pl.port_from_args(["flutter", "run", "-d", "chrome", "--web-port", "8080"]) == 8080
+
+
+# ── 작업판: 프로젝트별 동시 실행 ──
+
+
+def test_job_board_lets_different_projects_run_at_the_same_time():
+    board = pl.JobBoard()
+    first, second = SlowRunner(), SlowRunner()
+
+    assert board.can_start("project-a")[0] is True
+    board.start("project-a", "A 프로젝트", "업데이트 · a", first)  # type: ignore[arg-type]
+
+    # A 가 돌고 있어도 B 는 막히지 않는다 (예전에는 '작업 중'으로 전부 막혔다)
+    assert board.can_start("project-b")[0] is True
+    board.start("project-b", "B 프로젝트", "업데이트 · b", second)  # type: ignore[arg-type]
+
+    assert board.count() == 2
+    assert board.is_busy("project-a") and board.is_busy("project-b")
+
+
+def test_job_board_blocks_only_the_same_project_folder():
+    board = pl.JobBoard()
+    board.start("same-folder", "A 프로젝트", "빌드", SlowRunner())  # type: ignore[arg-type]
+
+    allowed, why = board.can_start("same-folder")
+    assert allowed is False
+    assert "이미 진행 중" in why and "A 프로젝트" in why
+    assert "다른 프로젝트는 지금도 실행할 수 있습니다" in why
+
+
+def test_job_board_frees_the_project_when_the_job_finishes():
+    board = pl.JobBoard()
+    runner = SlowRunner()
+    board.start("a", "A", "t", runner)  # type: ignore[arg-type]
+    assert board.is_busy("a")
+
+    runner.request_stop()
+    board.prune()
+    assert board.is_busy("a") is False
+    assert board.count() == 0
+    assert board.can_start("a")[0] is True
+
+
+def test_job_board_finish_ignores_a_different_runner():
+    board = pl.JobBoard()
+    old = SlowRunner()
+    board.start("a", "A", "t", old)  # type: ignore[arg-type]
+    assert board.finish("a", SlowRunner()) is None  # type: ignore[arg-type]
+    assert board.is_busy("a")
+    assert board.finish("a", old) is not None  # type: ignore[arg-type]
+    assert board.is_busy("a") is False
+
+
+def test_job_board_prefixes_logs_only_when_multiple_jobs_run():
+    board = pl.JobBoard()
+    board.start("a", "A 프로젝트", "t", SlowRunner())  # type: ignore[arg-type]
+    assert board.prefix_for("a") == ""  # 하나만 돌 때는 그대로
+
+    board.start("b", "B 프로젝트", "t", SlowRunner())  # type: ignore[arg-type]
+    assert board.prefix_for("a") == "[A 프로젝트] "
+    assert board.prefix_for("b") == "[B 프로젝트] "
+    assert board.prefix_for("없는 열쇠") == ""
+
+
+def test_prefixed_emit_adds_the_project_name_to_log_lines():
+    events: list[pl.Event] = []
+    emit = pl._prefixed_emit(events.append, lambda: "[생활 유틸리티 6종] ")
+    emit(("log", ("$ npm install", "cmd")))
+    emit(("step", (1, 3, "패키지 설치")))
+
+    assert events[0] == ("log", ("[생활 유틸리티 6종] $ npm install", "cmd"))
+    assert events[1] == ("step", (1, 3, "패키지 설치"))  # 로그가 아니면 그대로
+
+
+# ── 서버 관리: 여러 서버 동시 실행 · 하나만 중지 ──
+
+
+def _line_spawn(lines_for=lambda port: ()):
+    spawned: list[tuple[list[str], str, object]] = []
+
+    def spawn(args, cwd, log_path=None):
+        port = pl.port_from_args(args)
+        spawned.append((list(args), str(cwd), log_path))
+        return StreamingProc(lines_for(port))
+
+    return spawned, spawn
+
+
+def test_two_servers_run_on_separate_ports_at_the_same_time(tmp_path):
+    spawned, spawn = _line_spawn(lambda port: [f"  \u279c  Local:   http://127.0.0.1:{port}/\n"])
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+
+    ok_a, message_a = manager.start(
+        "a", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="A 웹", port=5173
+    )
+    ok_b, message_b = manager.start(
+        "b", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="B 웹", port=5173
+    )
+
+    assert ok_a and ok_b
+    assert "5173" in message_a and "5174" in message_b
+    assert spawned[1][0][-1] == "5174"  # 이미 쓰는 5173 을 피해 다음 포트로 띄운다
+    assert manager.count() == 2
+
+    first = manager.get("a")
+    second = manager.get("b")
+    assert first is not None and second is not None
+    assert _wait_until(lambda: manager.url_of("a").startswith("http://127.0.0.1:5173"))
+    assert _wait_until(lambda: manager.url_of("b").startswith("http://127.0.0.1:5174"))
+    assert _wait_until(lambda: manager.choose_port(5173) == 5175)
+
+
+def test_stopping_one_server_leaves_the_other_running(tmp_path):
+    spawned, spawn = _line_spawn()
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+    manager.start("a", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="A")
+    manager.start("b", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="B")
+    assert manager.count() == 2
+
+    manager.stop("a")
+
+    assert manager.is_running("a") is False
+    assert manager.is_running("b") is True  # 다른 서버는 그대로
+    assert [record.key for record in manager.snapshot()] == ["b"]
+    assert len(spawned) == 2
+
+    manager.stop_all()
+    assert manager.count() == 0
+
+
+def test_restarting_one_server_does_not_touch_the_other(tmp_path):
+    spawned, spawn = _line_spawn()
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+    manager.start("a", ["npm", "run", "preview", "--", "--port", "5173"], str(tmp_path), name="A")
+    manager.start("b", ["npm", "run", "preview", "--", "--port", "5174"], str(tmp_path), name="B")
+    kept = manager.get("b")
+
+    ok, message = manager.restart("a", ["npm", "run", "preview", "--", "--port", "5173"], str(tmp_path), grace=0)
+    assert ok is True and "5173" in message
+    assert manager.get("b") is kept
+    assert manager.is_running("b") is True
+
+
+def test_server_manager_reports_how_to_open_and_stop_each_server(tmp_path):
+    _, spawn = _line_spawn()
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+    manager.start("a", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="A 웹")
+
+    record = manager.get("a")
+    assert record is not None
+    assert record.label == "A 웹"
+    assert record.port == 5173
+    assert record.display_url == "http://localhost:5173"  # 실제 주소를 알기 전 기본 주소
+    assert "초" in record.uptime_text()
+    assert manager.url_of("없는 키") == ""
+
+
+# ── 실행기: 서버를 넘기고 작업은 바로 끝난다 ──
+
+
+def test_serve_step_hands_the_server_off_and_finishes_the_job(tmp_path, monkeypatch):
+    opened: list[str] = []
+    monkeypatch.setattr(pl, "open_target", lambda url: opened.append(url))
+    _, spawn = _line_spawn(lambda port: ["  VITE v7.1.0  ready in 312 ms\n", f"  \u279c  Local:   http://127.0.0.1:{port}/\n"])
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+
+    step = pl.Step(
+        kind="serve",
+        title="개발 서버 실행",
+        args=["npm", "run", "dev", "--", "--port", "5173"],
+        cwd=str(tmp_path),
+        url_after="http://localhost:5173",
+        url_from_output=True,
+        delay=3.0,
+        server_key="sample|project",
+        server_name="샘플 프로젝트",
+        server_port=5173,
+    )
+    events: list[pl.Event] = []
+    runner = pl.TaskRunner([step], tmp_path, events.append, servers=manager, job_key="sample|project", job_label="샘플 프로젝트")
+    runner.start()
+    runner.join(10)
+
+    assert not runner.is_alive()  # 서버가 떠 있어도 이 작업은 끝난다
+    assert runner.ok is True
+    assert manager.is_running("sample|project")  # 서버는 백그라운드에서 계속
+    assert any(kind == "server" for kind, _ in events)
+    assert opened == ["http://127.0.0.1:5173/"]  # 서버가 알려 준 실제 주소를 연다
+    text = "\n".join(str(payload) for kind, payload in events if kind == "log")
+    assert "다른 프로젝트도 지금 함께 실행할 수 있습니다" in text
+
+
+def test_serve_step_failure_is_reported_without_a_server(tmp_path):
+    manager = pl.ServerManager(spawn=lambda args, cwd, log_path=None: StreamingProc(alive=False), port_free=lambda port: True)
+    step = pl.Step(
+        kind="serve",
+        args=["npm", "run", "dev"],
+        cwd=str(tmp_path),
+        delay=0.5,
+        server_key="dead|project",
+        server_name="죽는 서버",
+        server_port=5173,
+    )
+    events: list[pl.Event] = []
+    runner = pl.TaskRunner([step], tmp_path, events.append, servers=manager)
+    runner.start()
+    runner.join(10)
+
+    assert runner.ok is False
+    assert manager.is_running("dead|project") is False
+    assert any(kind == "done" and not payload[0] for kind, payload in events)
+
+
+def test_a_job_keeps_running_while_another_projects_server_is_up(tmp_path):
+    """서버를 띄운 뒤에는 '작업 중'이 풀려 다른 프로젝트 작업이 바로 시작된다."""
+    _, spawn = _line_spawn(lambda port: [f"  \u279c  Local:   http://127.0.0.1:{port}/\n"])
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+    board = pl.JobBoard()
+
+    step = pl.Step(kind="serve", args=["npm", "run", "dev", "--", "--port", "5173"], cwd=str(tmp_path), delay=2.0, server_port=5173)
+    first = pl.TaskRunner([step], tmp_path, lambda event: None, servers=manager, job_key="a")
+    board.start("a", "A", "웹 실행", first)
+    first.start()
+    first.join(10)
+
+    board.prune()
+    assert board.is_busy("a") is False  # 서버는 살아 있지만 A 의 작업은 끝났다
+    assert manager.count() == 1
+    assert board.can_start("b")[0] is True  # 다른 프로젝트를 바로 시작할 수 있다
+
+
+# ── 화면: 프로젝트별 버튼 · 실행 중인 서버 목록 ──
+
+
+def _gui_with_projects(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    monkeypatch.setattr(pl, "TaskRunner", SlowRunner)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config["projects"] = [
+        {"name": "MBTI 심리 게임", "slug": "Kinam80/behavior-mbti-game", "target_dir": str(tmp_path), "mode": "web"},
+        {"name": "생활 유틸리티 6종", "slug": "Kinam80/quick-life-tools", "target_dir": str(tmp_path), "mode": "web"},
+    ]
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    return app, pl.load_projects(app.config)
+
+
+def test_gui_does_not_block_another_project_while_one_is_busy(tmp_path, monkeypatch):
+    app, projects = _gui_with_projects(tmp_path, monkeypatch)
+    first, second = projects[0], projects[1]
+
+    app._run_saved_project(first, mode="sync")
+    assert app.jobs.count() == 1
+
+    app._run_saved_project(second, mode="sync")  # '다른 작업이 진행 중'으로 막히지 않는다
+    assert app.jobs.count() == 2
+    assert app.jobs.is_busy(app._entry_key(first))
+    assert app.jobs.is_busy(app._entry_key(second))
+
+    # 같은 프로젝트를 또 누르면 그 프로젝트만 안내하고 막는다
+    before = len(app.jobs.jobs())
+    app._run_saved_project(first, mode="sync")
+    assert app.jobs.count() == before
+    rows = app._project_rows[app._entry_key(first)]
+    assert "⏳" in rows["status"].cget("text")
+    # 다른 프로젝트 줄의 버튼은 그대로 누를 수 있다
+    other_buttons = app._project_rows[app._entry_key(second)]["buttons"]
+    assert all(button.cget("state") == "disabled" for button in other_buttons)  # 자기 작업 중이라 막힘
+    assert app._action_buttons[0].cget("state") == "normal"  # 위쪽 버튼은 다른 프로젝트용이라 살아 있음
+
+
+def test_gui_server_panel_shows_every_running_server_and_stops_one(tmp_path, monkeypatch):
+    app, _ = _gui_with_projects(tmp_path, monkeypatch)
+    app.servers._spawn = lambda args, cwd, log_path=None: StreamingProc()  # type: ignore[assignment]
+    app.servers._port_free = lambda port: True  # type: ignore[assignment]
+    app.servers.start("a", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="A 웹", port=5173)
+    app.servers.start("b", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="B 웹", port=5173)
+
+    app._refresh_servers()
+    assert set(app._server_rows) == {"a", "b"}
+    assert "2개 실행 중" in app.servers_hint_var.get()
+
+    app._stop_server(app.servers.get("b"))
+    app._refresh_servers()
+    assert set(app._server_rows) == {"a"}
+    assert app.servers.is_running("a") is True
+    assert "■ 서버를 멈췄습니다: B 웹" in app.log.content
+
+    app._stop_all_servers()  # 확인 창은 '예'로 답한다
+    app._refresh_servers()
+    assert app._server_rows == {}
+    assert app.servers.count() == 0
+
+
+def test_gui_log_prefixes_the_project_name_when_jobs_overlap(tmp_path, monkeypatch):
+    app, projects = _gui_with_projects(tmp_path, monkeypatch)
+    first, second = pl.load_projects(app.config)[0], pl.load_projects(app.config)[1]
+
+    app._run_saved_project(first, mode="sync")
+    app.queue.put(("log", ("$ npm install", "cmd"), app._entry_key(first)))
+    app._drain_queue()
+    assert "[MBTI 심리 게임] $ npm install" not in app.log.content  # 하나만 돌 때는 접두어 없음
+
+    app._run_saved_project(second, mode="sync")
+    app.queue.put(("log", ("$ npm install", "cmd"), app._entry_key(first)))
+    app._drain_queue()
+    assert "[MBTI 심리 게임] $ npm install" in app.log.content
