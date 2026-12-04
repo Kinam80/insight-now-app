@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
 import '../services/session.dart';
+import '../widgets/bet_controls.dart';
 
 /// 홀짝 주사위 — 1d6 또는 1~100에서 홀/짝을 맞히면 1.88배.
 ///
@@ -36,6 +37,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
   static const _rose = Color(0xFFFB7185);
 
   static const _bets = <int>[1, 5, 10, 20];
+  static const BetRules _betRules = BetRules(min: 1, max: 20);
 
   late int _chips;
   int _wager = 5;
@@ -47,6 +49,13 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
   String? _notice;
   Timer? _rollTimer;
   final math.Random _random = math.Random();
+
+  // 자유 베팅 · 연출 스킵 · 연속 자동
+  bool _skipAnimation = false;
+  bool _autoMode = false;
+  bool _autoPlaying = false;
+  int _repeatCount = 10;
+  AutoPlayRun? _autoRun;
 
   @override
   void initState() {
@@ -78,24 +87,26 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
     return Map<String, dynamic>.from(body as Map);
   }
 
-  Future<void> _play(String pick) async {
-    if (_busy) return;
+  Future<bool> _play(String pick) async {
+    if (_busy) return false;
     if (_wager > _chips) {
       setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
       HapticFeedback.vibrate();
-      return;
+      return false;
     }
     setState(() {
       _busy = true;
-      _rolling = true;
+      _rolling = !_skipAnimation;
       _notice = null;
       _game = null;
     });
     _rollTimer?.cancel();
-    _rollTimer = Timer.periodic(const Duration(milliseconds: 75), (_) {
-      if (!mounted || !_rolling) return;
-      setState(() => _displayNumber = _random.nextInt(_sides) + 1);
-    });
+    if (!_skipAnimation) {
+      _rollTimer = Timer.periodic(const Duration(milliseconds: 75), (_) {
+        if (!mounted || !_rolling) return;
+        setState(() => _displayNumber = _random.nextInt(_sides) + 1);
+      });
+    }
     final startedAt = DateTime.now();
     try {
       final body = await _post(
@@ -108,11 +119,14 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
       }
       final game = _OddEvenGame.fromJson(Map<String, dynamic>.from(gameMap));
       final elapsed = DateTime.now().difference(startedAt);
-      final remaining = const Duration(milliseconds: 720) - elapsed;
+      final target = _skipAnimation
+          ? const Duration(milliseconds: 60)
+          : const Duration(milliseconds: 720);
+      final remaining = target - elapsed;
       if (remaining > Duration.zero) {
         await Future<void>.delayed(remaining);
       }
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
         _rolling = false;
         _game = game;
@@ -128,11 +142,13 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
         HapticFeedback.heavyImpact();
       }
       widget.onBalanceChanged?.call(_chips);
+      return true;
     } catch (error) {
       if (mounted) {
         setState(() => _notice = _cleanError(error));
         HapticFeedback.vibrate();
       }
+      return false;
     } finally {
       _rollTimer?.cancel();
       if (mounted) {
@@ -142,6 +158,60 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
         });
       }
     }
+  }
+
+  /// 홀/짝 버튼 — 단판이면 한 번, 연속 자동이면 선택한 쪽으로 [반복]회를 돕니다.
+  Future<void> _handlePick(String pick) async {
+    if (_autoMode) {
+      await _startAuto(pick);
+      return;
+    }
+    await _play(pick);
+  }
+
+  Future<void> _startAuto(String pick) async {
+    if (_autoPlaying) return;
+    if (_wager > _chips) {
+      setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
+      return;
+    }
+    final run = AutoPlayRun(rounds: _repeatCount, wager: _wager);
+    _autoRun = run;
+    setState(() {
+      _autoPlaying = true;
+      _notice = '${pick == 'odd' ? '홀' : '짝'} 연속 자동 $_repeatCount회를 시작했습니다.';
+    });
+    var wins = 0;
+    var losses = 0;
+    final pause = _skipAnimation ? 60 : 320;
+    try {
+      while (mounted && run.canPlay(_chips)) {
+        final settled = await _play(pick);
+        if (!mounted) return;
+        if (!settled) break;
+        run.tick();
+        if ((_game?.net ?? 0) > 0) {
+          wins += 1;
+        } else {
+          losses += 1;
+        }
+        await Future<void>.delayed(Duration(milliseconds: pause));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _autoPlaying = false;
+          _autoRun = null;
+          _notice =
+              '${run.finishMessage(_chips)} · $wins승 $losses패 · 현재 $_chips칩';
+        });
+      }
+    }
+  }
+
+  void _stopAuto() {
+    _autoRun?.stop();
+    if (mounted) setState(() => _autoPlaying = false);
   }
 
   Future<void> _claimDailyChips() async {
@@ -210,6 +280,8 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
                     if (_notice != null) _noticeBanner(game),
                     const SizedBox(height: 12),
                     _controls(),
+                    const SizedBox(height: 10),
+                    _playModeRow(),
                     const SizedBox(height: 14),
                     _wagerRow(),
                     const SizedBox(height: 14),
@@ -506,7 +578,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             label: '홀',
             hint: 'ODD',
             color: _gold,
-            onTap: _busy ? null : () => _play('odd'),
+            onTap: _busy || _autoPlaying ? null : () => _handlePick('odd'),
           ),
         ),
         const SizedBox(width: 10),
@@ -515,9 +587,44 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             label: '짝',
             hint: 'EVEN',
             color: _mint,
-            onTap: _busy ? null : () => _play('even'),
+            onTap: _busy || _autoPlaying ? null : () => _handlePick('even'),
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _playModeRow() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayModeSelector(
+          auto: _autoMode,
+          rounds: _repeatCount,
+          enabled: !_busy && !_autoPlaying,
+          accent: _gold,
+          roundsFieldKey: const ValueKey('oddeven-repeat-field'),
+          onAutoChanged: (value) => setState(() => _autoMode = value),
+          onRoundsChanged: (value) => setState(() => _repeatCount = value),
+        ),
+        const SizedBox(height: 6),
+        SkipToggle(
+          value: _skipAnimation,
+          enabled: !_busy,
+          onChanged: (value) => setState(() => _skipAnimation = value),
+          label: '연출 스킵 · 주사위 굴림 없이 결과 바로 보기',
+        ),
+        if (_autoPlaying) ...[
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: _stopAuto,
+              icon: const Icon(Icons.stop_circle_outlined, size: 18),
+              label: const Text('연속 자동 중지'),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -565,11 +672,12 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
 
   Widget _wagerRow() {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
             const Text(
-              '베팅',
+              '베팅 설정',
               style: TextStyle(color: Colors.white54, fontSize: 11),
             ),
             const Spacer(),
@@ -583,49 +691,15 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        Row(
-          children: _bets.map((amount) {
-            final selected = _wager == amount;
-            return Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: InkWell(
-                  onTap: _busy
-                      ? null
-                      : () {
-                          setState(() => _wager = amount);
-                          HapticFeedback.selectionClick();
-                        },
-                  borderRadius: BorderRadius.circular(12),
-                  child: Ink(
-                    padding: const EdgeInsets.symmetric(vertical: 11),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? _gold.withValues(alpha: 0.18)
-                          : Colors.white.withValues(alpha: 0.04),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: selected
-                            ? _gold.withValues(alpha: 0.55)
-                            : Colors.white12,
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        '$amount',
-                        style: TextStyle(
-                          color: selected ? _gold : Colors.white70,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
+        const SizedBox(height: 2),
+        BetAmountPanel(
+          rules: _betRules,
+          balance: _chips,
+          wager: _wager,
+          presets: _bets,
+          accent: _gold,
+          enabled: !_busy && !_autoPlaying,
+          onChanged: (value) => setState(() => _wager = value),
         ),
       ],
     );

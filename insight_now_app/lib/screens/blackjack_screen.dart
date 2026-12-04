@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
 import '../services/session.dart';
+import '../widgets/bet_controls.dart';
 
 /// 클래식 블랙잭 21 — 게임 칩 전용 테이블.
 ///
@@ -36,12 +37,15 @@ class _BlackjackScreenState extends State<BlackjackScreen>
   static const _rose = Color(0xFFFB7185);
 
   static const _bets = <int>[1, 5, 10, 20, 50];
+  // 서버 상한(app/services/arcade_engine.py BLACKJACK_MAX_WAGER=50)
+  static const BetRules _betRules = BetRules(min: 1, max: 50);
 
   late int _chips;
   int _wager = 10;
   bool _busy = false;
   _BlackjackGame? _game;
   String? _notice;
+  bool _skipAnimation = false;
 
   late final AnimationController _dealController;
   late final AnimationController _resultController;
@@ -94,11 +98,12 @@ class _BlackjackScreenState extends State<BlackjackScreen>
 
   void _syncDealAnimation() {
     if (_game != null) {
+      _dealController.duration = _skipAnimation
+          ? const Duration(milliseconds: 1)
+          : const Duration(milliseconds: 520);
       _dealController.forward(from: 0);
     }
   }
-
-  int get _maxBet => _chips < 50 ? (_chips < 1 ? 1 : _chips) : 50;
 
   Future<void> _post(String path, Map<String, dynamic> payload) async {
     final response = await http
@@ -130,7 +135,13 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       _syncDealAnimation();
       HapticFeedback.lightImpact();
     } else {
+      _dealController.duration = _skipAnimation
+          ? const Duration(milliseconds: 1)
+          : const Duration(milliseconds: 520);
       _dealController.forward(from: 0);
+      _resultController.duration = _skipAnimation
+          ? const Duration(milliseconds: 1)
+          : const Duration(milliseconds: 620);
       if (settledNow || _resultController.isDismissed) {
         _resultController.forward(from: 0);
       }
@@ -270,6 +281,13 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                     _table(game),
                     const SizedBox(height: 14),
                     if (_notice != null) _noticeBanner(),
+                    const SizedBox(height: 12),
+                    SkipToggle(
+                      value: _skipAnimation,
+                      enabled: !_busy,
+                      onChanged: (value) => setState(() => _skipAnimation = value),
+                      label: '연출 스킵 · 카드 배분 연출 없이 바로 결과',
+                    ),
                     const SizedBox(height: 12),
                     _controls(game),
                     const SizedBox(height: 14),
@@ -752,47 +770,14 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       final settled = game != null && game.state == 'settled';
       return Column(
         children: [
-          Row(
-            children: [
-              const Text(
-                '베팅',
-                style: TextStyle(
-                  color: Colors.white70,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: _bets.map((amount) {
-                    final selected = _wager == amount;
-                    final affordable = amount <= _maxBet;
-                    return ChoiceChip(
-                      label: Text(
-                        '$amount',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          color: selected ? _background : Colors.white70,
-                        ),
-                      ),
-                      selected: selected,
-                      onSelected: affordable && !_busy
-                          ? (_) => setState(() => _wager = amount)
-                          : null,
-                      selectedColor: _gold,
-                      backgroundColor: Colors.white10,
-                      disabledColor: Colors.white.withValues(alpha: 0.03),
-                      side: BorderSide(
-                        color: selected ? _gold : Colors.white12,
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-            ],
+          BetAmountPanel(
+            rules: _betRules,
+            balance: _chips,
+            wager: _wager,
+            presets: _bets,
+            accent: _gold,
+            enabled: !_busy,
+            onChanged: (value) => setState(() => _wager = value),
           ),
           const SizedBox(height: 10),
           SizedBox(
