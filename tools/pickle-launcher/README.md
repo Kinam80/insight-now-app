@@ -3,9 +3,12 @@
 윈도우 PC에서 **터미널 명령·VS Code·Manus 없이** 버튼 몇 번으로
 GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**하거나 → **PC 브라우저에서 실행**하는 도구입니다.
 **자동 감시(Auto-Watch)** 를 켜 두면 3분·5분마다 GitHub을 스스로 확인해 **새 커밋이 있을 때 알아서 빌드·배포**까지 합니다.
+**[🔄 런처 업데이트]** 로 이 실행기 자체도 새 버전으로 바꿀 수 있고, 한 번 실행한 프로젝트는
+**[내 프로젝트]** 목록에 남아 폴더를 다시 고르지 않고 **[🔄 업데이트]** 한 번으로 갱신됩니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
+- 현재 버전: **v1.3.0**
 
 ---
 
@@ -46,6 +49,7 @@ GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**
 | 🌐 **PC 웹으로 바로 실행** | 안드로이드 앱이 안 돌아가는 PC에서도 바로 확인. 프로젝트에 맞춰 개발 서버를 띄우고 브라우저를 엽니다 |
 | 🔄 **최신 코드만 받기** | 처음이면 `git clone --depth 1`, 이미 받았으면 `git pull --ff-only` |
 | 🛠️ **환경 점검** | `git`·`python`·`flutter`·`adb`·`node` 설치 여부를 ✅/❌ 로 보여 주고, 없으면 설치 주소를 알려 줍니다 |
+| 🔄 **런처 업데이트** (오른쪽 위) | 이 실행기 자체를 GitHub의 최신 버전으로 바꿉니다 |
 
 그 밖에
 
@@ -63,6 +67,31 @@ C:\dev\behavior-mbti-game\
 C:\dev\quick-life-tools\
 C:\dev\webdrama-studio\
 ```
+
+### 오른쪽 [내 프로젝트] 목록
+
+한 번이라도 실행한 프로젝트는 오른쪽 칸에 **이름 · 저장 위치 · 마지막 실행 시각 · 모드**와 함께 남습니다.
+같은 폴더의 같은 저장소는 한 줄로만 남고, 실행할 때마다 시각만 새로 고칩니다.
+
+| 버튼 | 하는 일 |
+|---|---|
+| 🔄 **업데이트** | 저장해 둔 폴더·저장소로 **그 자리에서 다시** 받아 빌드·설치합니다 (폴더를 다시 고를 필요 없음) |
+| ▶ **실행** | 그 프로젝트를 **PC 웹**으로 띄웁니다 |
+| 📂 **열기** | 받아 둔 프로젝트 폴더를 탐색기로 엽니다 |
+| ✕ | 목록에서만 지웁니다 (PC의 파일은 그대로) |
+
+- 폰이 연결돼 있지 않은데 [🔄 업데이트]를 누르면 **APK 만 만들고** 종료합니다. 폰을 연결한 뒤 다시 누르면 설치됩니다.
+- 목록은 설정 파일(`config.json`)의 `"projects"` 에 저장되므로, 실행기를 껐다 켜도 그대로입니다.
+
+### 오른쪽 위 [🔄 런처 업데이트]
+
+1. GitHub(`Kinam80/insight-now-app` 의 `main` → `tools/pickle-launcher/`)에서 최신 실행기 파일을 받습니다.
+   - 먼저 `git` 으로 필요한 폴더만 받고(`sparse clone`), 안 되면 GitHub 원본 파일을 직접 내려받습니다.
+2. 지금 버전(`v1.3.0`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
+3. 확인을 누르면 `pickle_launcher.py` · `실행하기.bat` · `run.bat` · `README.md` 를 이 실행기가 놓인 폴더에서 바꿉니다.
+   - 새 `pickle_launcher.py` 가 문법에 맞는지 먼저 검사하고, 바꾸던 파일은 `%TEMP%` 에 백업합니다.
+   - 중간에 실패하면 **모두 원래대로 되돌립니다.**
+4. "지금 다시 실행할까요?" 에서 **예**를 누르면 새 버전으로 다시 열립니다.
 
 ---
 
@@ -187,6 +216,18 @@ GitHub 로그인 창이 뜨면 로그인하면 됩니다. 창이 뜨지 않고 �
 코드 자체에 문제가 있는 경우입니다. 이전 빌드 화면은 그대로 살아 있으니 급하지 않다면 그대로 쓰시면 됩니다.
 실패 이유(예: `error TS2322 …`)를 확인해 고친 뒤 GitHub에 다시 올리면, 다음 확인 때 자동으로 다시 빌드합니다.
 
+**`npm install` 이 `C:\Program Files\nodejs\npm.cmd` 를 찾지 못하고 종료 코드 1156 으로 끝납니다 (v1.3.0 에서 고침)**
+윈도우 `cmd.exe` 는 파이썬이 넘긴 `\"…\"` 이스케이프를 풀지 않습니다.
+그래서 경로에 공백이 있으면 실행 파일 이름이 `C:\Program` 에서 잘렸습니다.
+v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 형태의 **명령줄 문자열**로 넘기고,
+모든 `.cmd`·`.bat`(npm·npx·flutter)에 같은 규칙을 적용했습니다. (로그에도 따옴표가 그대로 보입니다)
+
+**"런처 업데이트를 확인하지 못했습니다"**
+인터넷 연결과 `git` 설치를 확인해 주세요. 그래도 안 되면 `tools/pickle-launcher/` 폴더의 파일 3개를 GitHub에서 직접 받아 덮어쓰면 됩니다.
+
+**"파일을 바꾸지 못했습니다" (업데이트 실패)**
+실행기가 `C:\Program Files` 처럼 쓰기 권한이 없는 폴더에 있으면 생깁니다. `C:\dev\pickle-launcher` 같은 사용자 폴더로 옮겨 실행해 주세요.
+
 **자동 감시 빌드가 몇 분씩 걸립니다**
 정상입니다. 별도 창에서 조용히 진행되며, 확인 주기와 겹쳐도 두 번 빌드하지 않습니다.
 
@@ -203,7 +244,7 @@ GitHub 로그인 창이 뜨면 로그인하면 됩니다. 창이 뜨지 않고 �
 | 실행기 옆에 `config.json` 이 있으면 | 그 파일 (USB에 담아 쓰는 portable 모드) |
 | 직접 지정 | 환경변수 `PICKLE_LAUNCHER_CONFIG` 에 파일 경로 |
 
-저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)**.
+저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)**.
 화면 아래 로그 첫 줄에 실제 설정 파일 경로가 표시됩니다.
 
 ---
@@ -222,11 +263,17 @@ python3 -m pytest app/tests/test_pickle_launcher.py -q
 코드 구조는 `pickle_launcher.py` 한 파일 안에서
 
 1. **설정** — `load_config` / `save_config` / `resolve_config_path`
-2. **명령 생성** — `build_steps` (화면 없이 순수 함수로 테스트)
+2. **명령 생성** — `build_steps` / `prepare_command` (화면 없이 순수 함수로 테스트)
 3. **출력 해석** — `parse_adb_devices`, `summarize_probe`, `error_line`
 4. **실행기** — `TaskRunner` (스레드 + 큐, 자식 프로세스 정리)
 5. **자동 감시 엔진** — `AutoWatcher`, `git_state`, `build_deploy_plan`, `ServerManager`, `AutoWatchLog`
-6. **화면** — `LauncherApp` (tkinter)
+6. **실행기 자체 업데이트** — `check_launcher_update`, `install_launcher_update`, `relaunch_args`
+7. **내 프로젝트 목록** — `record_project`, `load_projects`, `project_steps`
+8. **화면** — `LauncherApp` (tkinter)
+
+윈도우 명령줄 인용은 `windows_command_line` / `wrap_batch_command` 가 한 곳에서 맡습니다.
+`.cmd`·`.bat` 은 `cmd.exe /d /s /c` 에 **명령줄 문자열**로 넘기고(리스트로 넘기면 따옴표가 이스케이프됩니다),
+그 밖의 `.exe` 는 인자 목록 그대로 넘깁니다.
 
 으로 나뉘어 있습니다. 외부 패키지 의존성은 없습니다.
 자동 감시는 `tick()` 한 번이 확인 1회전이고, 화면은 타이머로 `tick()` 만 부릅니다.

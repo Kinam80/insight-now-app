@@ -30,6 +30,24 @@ class FakeWidget:
         self.master = master
         self.content = ""
         self.grid_info = {}
+        self.children = []
+        if isinstance(getattr(master, "children", None), list):
+            master.children.append(self)
+
+    def winfo_children(self):
+        return list(self.children)
+
+    def winfo_toplevel(self):
+        return self.master.winfo_toplevel() if hasattr(self.master, "winfo_toplevel") else self
+
+    def create_window(self, *args, **kwargs):
+        return "canvas-window"
+
+    def itemconfigure(self, *args, **kwargs):
+        pass
+
+    def bbox(self, *args):
+        return (0, 0, 100, 100)
 
     def grid(self, **kwargs):
         self.grid_info = kwargs
@@ -159,7 +177,16 @@ class Popups:
 
 def install(monkeypatch, module):
     """모듈의 tkinter 의존을 스텁으로 바꾼다. (테스트가 끝나면 원래대로 돌아간다)"""
-    tk = types.SimpleNamespace(Tk=FakeRoot, Text=FakeWidget, StringVar=FakeVar, END="end")
+    tk = types.SimpleNamespace(
+        Tk=FakeRoot,
+        Text=FakeWidget,
+        Frame=FakeWidget,
+        Label=FakeWidget,
+        Canvas=FakeWidget,
+        StringVar=FakeVar,
+        BooleanVar=FakeVar,
+        END="end",
+    )
     ttk = types.SimpleNamespace(
         Frame=FakeWidget,
         Label=FakeWidget,
@@ -171,6 +198,7 @@ def install(monkeypatch, module):
         Checkbutton=FakeWidget,
         Scrollbar=FakeWidget,
         Progressbar=FakeWidget,
+        Separator=FakeWidget,
         Style=FakeStyle,
     )
     popups = Popups()
