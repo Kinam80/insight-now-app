@@ -95,3 +95,19 @@ def test_news_list_dedupes_repeated_titles():
     payload = news_router.get_news(category="kr_market", limit=10, page=1)
 
     assert payload["count"] == 1
+
+
+def test_latest_news_strips_trailing_separator():
+    DB.tables["ai_news"].append(
+        _row(
+            1,
+            "달러-원, 뉴욕장서 1,320원 초반대 거래 |",
+            "https://news.google.com/rss/articles/AAA",
+            5,
+            category="fx_rate",
+        )
+    )
+
+    payload = news_router.get_latest_news()
+
+    assert payload["fx_rate"][0]["title"] == "[동향] 달러-원, 뉴욕장서 1,320원 초반대 거래"
