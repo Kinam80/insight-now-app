@@ -20,6 +20,7 @@ import '../screens/legal_info_screen.dart';
 import '../screens/oddeven_screen.dart';
 import '../services/ad_service.dart';
 import '../services/session.dart';
+import '../widgets/bet_controls.dart';
 
 class CommunityTab extends StatefulWidget {
   const CommunityTab({super.key});
@@ -2213,11 +2214,19 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   int _chipBalance = 0;
   bool _claimingChips = false;
   String _game = 'hub';
+  // 서버가 허용하는 1회 베팅 범위(app/services/arcade_engine.py MAX_WAGER=20)와
+  // 같은 규칙으로 입력을 검증합니다.
+  static const BetRules _betRules = BetRules(min: 1, max: 20);
+  static const List<int> _betPresets = <int>[1, 5, 10, 20];
+
   int _wager = 5;
   bool _autoMode = false;
   bool _autoPlaying = false;
   bool _spinning = false;
   bool _loading = true;
+  bool _skipAnimation = false;
+  int _repeatCount = 10;
+  AutoPlayRun? _autoRun;
   String _animal = '고양이';
   String? _message;
   int? _lastNet;
@@ -2354,8 +2363,11 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     return game;
   }
 
-  Future<void> _runOnce() async {
-    if (_spinning || _chipBalance < _wager) return;
+  /// 한 판을 진행합니다. 실제로 결과가 정산됐으면 true를 돌려줍니다.
+  /// 연속 자동은 false를 받으면 다음 판을 요청하지 않습니다.
+  Future<bool> _runOnce() async {
+    if (_spinning || _chipBalance < _wager) return false;
+    final skip = _skipAnimation;
     setState(() {
       _spinning = true;
       _message = null;
@@ -2367,6 +2379,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       milliseconds: _game == 'dropball' ? 1900 : 1650,
     );
     _motionController.stop();
+    var settled = false;
     try {
       late final Map<String, dynamic> game;
       if (_game == 'slot777') {
@@ -2374,23 +2387,29 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           'nickname': _nickname,
           'wager': _wager,
         });
-        _animateSlot(
-          game['board'] is List
-              ? (game['board'] as List).map((item) => item.toString()).toList()
-              : _slotBoard,
-        );
+        if (!skip) {
+          _animateSlot(
+            game['board'] is List
+                ? (game['board'] as List).map((item) => item.toString()).toList()
+                : _slotBoard,
+          );
+        }
       } else {
         game = await _requestGame('dropball', {
           'nickname': _nickname,
           'wager': _wager,
         });
       }
-      if (_game == 'slot777') {
+      if (skip) {
+        // 연출 스킵: 회전·낙하를 건너뛰고 서버 결과를 곧바로 보여 줍니다.
+        _motionController.value = 1;
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      } else if (_game == 'slot777') {
         await Future<void>.delayed(const Duration(milliseconds: 1750));
       } else {
         _motionController.forward(from: 0);
       }
-      if (!mounted) return;
+      if (!mounted) return false;
       final net = (game['net'] as num?)?.toInt() ?? 0;
       setState(() {
         _lastNet = net;
@@ -2421,6 +2440,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               '${_dropLabel.isEmpty ? '결과' : _dropLabel} · ${net >= 0 ? '+' : ''}${net}P';
         }
       });
+      settled = true;
       if (_winningLine.isNotEmpty || net > 0) {
         HapticFeedback.mediumImpact();
       } else {
@@ -2433,6 +2453,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       _animationTimer = null;
       if (mounted) setState(() => _spinning = false);
     }
+    return settled;
   }
 
   // ------------------------------------------------------------------
@@ -2487,8 +2508,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       _message = '상자를 여는 중…';
     });
     HapticFeedback.selectionClick();
-    _runnerController.repeat(reverse: true);
-    await Future<void>.delayed(const Duration(milliseconds: 620));
+    if (!_skipAnimation) {
+      _runnerController.repeat(reverse: true);
+      await Future<void>.delayed(const Duration(milliseconds: 620));
+    }
     _runnerController.stop();
     _runnerController.forward(from: 0);
     try {
@@ -2573,44 +2596,46 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   }
 
   Future<void> _runnerAutoPlay() async {
-    // 자동 모드: 3번 상자까지 도전하고 정산하는 것을 반복합니다.
+    // 연속 자동: 한 판마다 3번 상자까지 도전하고 정산하는 것을 반복합니다.
     if (_autoPlaying || _loading) return;
+    final run = AutoPlayRun(rounds: _repeatCount, wager: _wager);
+    _autoRun = run;
     setState(() {
       _autoPlaying = true;
       _autoMode = true;
+      _message = '연속 자동 ${run.rounds}회를 시작했습니다.';
     });
-    var rounds = 0;
+    final pause = _skipAnimation ? 90 : 420;
     try {
-      while (mounted && _autoPlaying && _chipBalance >= _wager && rounds < 50) {
-        rounds += 1;
+      while (mounted && run.canPlay(_chipBalance)) {
         await _startRunnerRun();
         if (!mounted) return;
         if (_runnerSession == null) {
-          await Future<void>.delayed(const Duration(milliseconds: 500));
-          continue;
+          // 시작 요청이 거절되면(잔액·서버 오류) 같은 요청을 반복하지 않고 멈춥니다.
+          break;
         }
         for (var step = 0; step < 3; step++) {
           if (!mounted || _runnerSession == null || _runnerBust) break;
           await _openRunnerBox();
           if (!mounted) return;
-          await Future<void>.delayed(const Duration(milliseconds: 260));
+          await Future<void>.delayed(
+            Duration(milliseconds: _skipAnimation ? 40 : 260),
+          );
         }
         if (mounted && _runnerSession != null) {
           await _cashoutRunner();
         }
+        run.tick();
         if (mounted) {
-          await Future<void>.delayed(const Duration(milliseconds: 420));
+          await Future<void>.delayed(Duration(milliseconds: pause));
         }
       }
     } finally {
       if (mounted) {
         setState(() {
           _autoPlaying = false;
-          _message = _chipBalance < _wager
-              ? '포인트가 부족해 자동 플레이를 멈췄습니다.'
-              : rounds >= 50
-              ? '자동 플레이 50회가 끝났습니다.'
-              : '자동 플레이를 멈췄습니다.';
+          _autoRun = null;
+          _message = run.finishMessage(_chipBalance);
         });
       }
     }
@@ -2629,38 +2654,35 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       await _runnerAutoPlay();
       return;
     }
+    final run = AutoPlayRun(rounds: _repeatCount, wager: _wager);
+    _autoRun = run;
     setState(() {
       _autoPlaying = true;
       _autoMode = true;
-      _message = '자동 플레이를 시작했습니다.';
+      _message = '연속 자동 ${run.rounds}회를 시작했습니다.';
     });
-    var rounds = 0;
+    final pause = _skipAnimation ? 90 : 420;
     try {
-      while (mounted &&
-          _autoPlaying &&
-          _chipBalance >= _wager &&
-          rounds < 100) {
-        await _runOnce();
-        rounds += 1;
-        if (mounted) {
-          await Future<void>.delayed(const Duration(milliseconds: 420));
-        }
+      while (mounted && run.canPlay(_chipBalance)) {
+        final settled = await _runOnce();
+        if (!mounted) return;
+        if (!settled) break;
+        run.tick();
+        await Future<void>.delayed(Duration(milliseconds: pause));
       }
     } finally {
       if (mounted) {
         setState(() {
           _autoPlaying = false;
-          _message = _chipBalance < _wager
-              ? '포인트가 부족해 자동 플레이를 멈췄습니다.'
-              : rounds >= 100
-              ? '자동 플레이 100회가 끝났습니다. 계속하려면 다시 시작하세요.'
-              : '자동 플레이를 멈췄습니다.';
+          _autoRun = null;
+          _message = run.finishMessage(_chipBalance);
         });
       }
     }
   }
 
   void _stopAuto() {
+    _autoRun?.stop();
     if (mounted) setState(() => _autoPlaying = false);
   }
 
@@ -2698,26 +2720,6 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
       _runnerNextMultiplier = null;
       _runnerBoxes = List<bool>.filled(5, false);
     });
-  }
-
-  Future<void> _playWithWager(int amount) async {
-    if (_spinning || _autoPlaying || _loading || _chipBalance < amount) {
-      return;
-    }
-    setState(() => _wager = amount);
-    if (_game == 'runner') {
-      if (_autoMode) {
-        await _runnerAutoPlay();
-      } else {
-        await _startRunnerRun();
-      }
-      return;
-    }
-    if (_autoMode) {
-      await _startAuto();
-    } else {
-      await _runOnce();
-    }
   }
 
   Future<void> _startSelectedGame() async {
@@ -3253,138 +3255,69 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     );
   }
 
-  Widget _modeControls() => Row(
-    children: [
-      const Text(
-        '플레이 모드',
-        style: TextStyle(
-          color: Colors.white70,
-          fontWeight: FontWeight.w800,
-          fontSize: 12,
+  Widget _modeControls() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayModeSelector(
+          auto: _autoMode,
+          rounds: _repeatCount,
+          enabled: !_autoPlaying && !_loading,
+          options: const [5, 10, 20],
+          accent: _purple,
+          onAutoChanged: (value) => setState(() => _autoMode = value),
+          onRoundsChanged: (value) => setState(() => _repeatCount = value),
+          roundsFieldKey: const ValueKey('arcade-repeat-field'),
         ),
-      ),
-      const SizedBox(width: 8),
-      ChoiceChip(
-        label: const Text('수동'),
-        selected: !_autoMode,
-        onSelected: _autoPlaying
-            ? null
-            : (_) => setState(() => _autoMode = false),
-        selectedColor: _mint.withValues(alpha: 0.25),
-        labelStyle: TextStyle(color: !_autoMode ? _mint : Colors.white60),
-      ),
-      const SizedBox(width: 7),
-      ChoiceChip(
-        label: const Text('자동'),
-        selected: _autoMode,
-        onSelected: _autoPlaying
-            ? null
-            : (_) => setState(() => _autoMode = true),
-        selectedColor: _purple.withValues(alpha: 0.3),
-        labelStyle: TextStyle(color: _autoMode ? _purple : Colors.white60),
-      ),
-    ],
-  );
+        const SizedBox(height: 6),
+        SkipToggle(
+          value: _skipAnimation,
+          onChanged: (value) => setState(() => _skipAnimation = value),
+          label: '연출 스킵 · 회전·낙하 없이 결과 바로 보기',
+        ),
+      ],
+    );
+  }
 
   Widget _wagerControls() {
     if (_game == 'runner') return _runnerControls();
-    if (_game == 'slot777') {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text(
-            '배팅 포인트를 선택한 후 시작을 누르세요.',
-            style: TextStyle(
-              color: Colors.white70,
-              fontWeight: FontWeight.w800,
+    final busy = _spinning || _autoPlaying || _loading;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        BetAmountPanel(
+          rules: _betRules,
+          balance: _chipBalance,
+          wager: _wager,
+          presets: _betPresets,
+          accent: _purple,
+          enabled: !busy,
+          onChanged: (value) => setState(() => _wager = value),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 52,
+          child: FilledButton.icon(
+            onPressed: busy ? null : _startSelectedGame,
+            icon: Icon(
+              _autoMode ? Icons.autorenew_rounded : Icons.play_arrow_rounded,
             ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [1, 5, 10, 20].map((amount) {
-              final selected = _wager == amount;
-              return Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(right: amount == 20 ? 0 : 6),
-                  child: SizedBox(
-                    height: 48,
-                    child: FilledButton(
-                      onPressed:
-                          _spinning ||
-                              _autoPlaying ||
-                              _loading ||
-                              _chipBalance < amount
-                          ? null
-                          : () => setState(() => _wager = amount),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: selected ? _purple : Colors.white12,
-                        foregroundColor: Colors.white,
-                        disabledBackgroundColor: Colors.white12,
-                        disabledForegroundColor: Colors.white38,
-                        padding: EdgeInsets.zero,
-                      ),
-                      child: Text(
-                        '${amount}P',
-                        style: const TextStyle(fontWeight: FontWeight.w900),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 52,
-            child: FilledButton.icon(
-              onPressed: _spinning || _autoPlaying || _loading
-                  ? null
-                  : _startSelectedGame,
-              icon: Icon(
-                _autoMode ? Icons.autorenew_rounded : Icons.play_arrow_rounded,
-              ),
-              label: Text(
-                _autoMode ? '자동 시작' : '시작',
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              style: FilledButton.styleFrom(
-                backgroundColor: _purple,
-                foregroundColor: Colors.white,
+            label: Text(
+              _autoMode
+                  ? '연속 자동 $_repeatCount회 · $_wager칩'
+                  : '$_wager칩으로 시작',
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
               ),
             ),
-          ),
-        ],
-      );
-    }
-    return Row(
-      children: [1, 5, 10, 20].map((amount) {
-        return Expanded(
-          child: Padding(
-            padding: EdgeInsets.only(right: amount == 20 ? 0 : 6),
-            child: FilledButton(
-              onPressed:
-                  _spinning ||
-                      _autoPlaying ||
-                      _loading ||
-                      _chipBalance < amount
-                  ? null
-                  : () => _playWithWager(amount),
-              style: FilledButton.styleFrom(
-                backgroundColor: amount == _wager ? _purple : Colors.white10,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 11),
-              ),
-              child: Text(
-                '${amount}P ${_autoMode ? '자동 시작' : '실행'}',
-                style: const TextStyle(fontWeight: FontWeight.w900),
-              ),
+            style: FilledButton.styleFrom(
+              backgroundColor: _purple,
+              foregroundColor: Colors.white,
             ),
           ),
-        );
-      }).toList(),
+        ),
+      ],
     );
   }
 
@@ -3436,48 +3369,24 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         ],
       );
     }
+    final busy = _spinning || _autoPlaying || _loading;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [1, 5, 10, 20].map((amount) {
-            return Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(right: amount == 20 ? 0 : 6),
-                child: SizedBox(
-                  height: 46,
-                  child: FilledButton(
-                    onPressed:
-                        _spinning ||
-                            _autoPlaying ||
-                            _loading ||
-                            _chipBalance < amount
-                        ? null
-                        : () => setState(() => _wager = amount),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: amount == _wager
-                          ? _purple
-                          : Colors.white10,
-                      foregroundColor: Colors.white,
-                      padding: EdgeInsets.zero,
-                    ),
-                    child: Text(
-                      '${amount}P',
-                      style: const TextStyle(fontWeight: FontWeight.w900),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
+        BetAmountPanel(
+          rules: _betRules,
+          balance: _chipBalance,
+          wager: _wager,
+          presets: _betPresets,
+          accent: _mint,
+          enabled: !busy,
+          onChanged: (value) => setState(() => _wager = value),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         SizedBox(
           height: 52,
           child: FilledButton.icon(
-            onPressed: _spinning || _autoPlaying || _loading
-                ? null
-                : _startSelectedGame,
+            onPressed: busy ? null : _startSelectedGame,
             icon: Icon(
               _autoMode ? Icons.autorenew_rounded : Icons.play_arrow_rounded,
             ),
@@ -3485,9 +3394,9 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               _runnerBust
                   ? '다시 도전'
                   : _autoMode
-                  ? '자동 시작'
-                  : '출발',
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+                  ? '연속 자동 $_repeatCount회 · $_wager칩'
+                  : '$_wager칩으로 출발',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: _mint,

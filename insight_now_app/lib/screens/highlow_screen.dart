@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
 import '../services/session.dart';
+import '../widgets/bet_controls.dart';
 
 /// 하이로우 세븐 — 기준 카드와 다음 카드를 비교하는 칩 전용 테이블.
 ///
@@ -38,12 +39,15 @@ class _HighLowScreenState extends State<HighLowScreen>
   static const _violet = Color(0xFFC084FC);
 
   static const _bets = <int>[1, 5, 10, 20];
+  // 서버 상한(app/services/arcade_engine.py HIGHLOW_MAX_WAGER=20)
+  static const BetRules _betRules = BetRules(min: 1, max: 20);
 
   late int _chips;
   int _wager = 5;
   bool _busy = false;
   _HighLowGame? _game;
   String? _notice;
+  bool _skipAnimation = false;
 
   late final AnimationController _resultController;
 
@@ -114,6 +118,9 @@ class _HighLowScreenState extends State<HighLowScreen>
     });
     widget.onBalanceChanged?.call(_chips);
     if (settledNow) {
+      _resultController.duration = _skipAnimation
+          ? const Duration(milliseconds: 1)
+          : const Duration(milliseconds: 620);
       _resultController.forward(from: 0);
       _playResultHaptic(game.result);
     } else {
@@ -271,6 +278,13 @@ class _HighLowScreenState extends State<HighLowScreen>
                     _table(game),
                     const SizedBox(height: 14),
                     if (_notice != null) _noticeBanner(game),
+                    const SizedBox(height: 10),
+                    SkipToggle(
+                      value: _skipAnimation,
+                      enabled: !_busy,
+                      onChanged: (value) => setState(() => _skipAnimation = value),
+                      label: '연출 스킵 · 카드 공개 연출 없이 바로 결과',
+                    ),
                     const SizedBox(height: 12),
                     _controls(game),
                     const SizedBox(height: 14),
@@ -800,50 +814,14 @@ class _HighLowScreenState extends State<HighLowScreen>
   }
 
   Widget _betSelector({required bool enabled}) {
-    return Row(
-      children: [
-        const Text(
-          '베팅',
-          style: TextStyle(color: Colors.white54, fontSize: 11),
-        ),
-        const SizedBox(width: 8),
-        ..._bets.map(
-          (amount) => Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 3),
-              child: InkWell(
-                onTap: enabled
-                    ? () => setState(() => _wager = amount)
-                    : null,
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: _wager == amount
-                        ? _gold.withValues(alpha: 0.18)
-                        : Colors.white.withValues(alpha: 0.04),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: _wager == amount
-                          ? _gold.withValues(alpha: 0.6)
-                          : Colors.white12,
-                    ),
-                  ),
-                  child: Text(
-                    '$amount',
-                    style: TextStyle(
-                      color: _wager == amount ? _gold : Colors.white60,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    return BetAmountPanel(
+      rules: _betRules,
+      balance: _chips,
+      wager: _wager,
+      presets: _bets,
+      accent: _gold,
+      enabled: enabled,
+      onChanged: (value) => setState(() => _wager = value),
     );
   }
 }

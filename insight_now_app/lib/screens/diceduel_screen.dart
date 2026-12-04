@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
 import '../services/session.dart';
+import '../widgets/bet_controls.dart';
 import 'oddeven_screen.dart' show DieFace;
 
 /// 주사위 대전 — 내 2d6과 딜러 2d6을 비교하는 단판 게임.
@@ -39,6 +40,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
   static const _violet = Color(0xFFC084FC);
 
   static const _bets = <int>[1, 5, 10, 20];
+  static const BetRules _betRules = BetRules(min: 1, max: 20);
 
   late int _chips;
   int _wager = 5;
@@ -50,6 +52,13 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
   String? _notice;
   Timer? _rollTimer;
   final math.Random _random = math.Random();
+
+  // 자유 베팅 · 연출 스킵 · 연속 자동
+  bool _skipAnimation = false;
+  bool _autoMode = false;
+  bool _autoPlaying = false;
+  int _repeatCount = 10;
+  AutoPlayRun? _autoRun;
 
   @override
   void initState() {
@@ -64,27 +73,29 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     super.dispose();
   }
 
-  Future<void> _roll() async {
-    if (_busy) return;
+  Future<bool> _roll() async {
+    if (_busy) return false;
     if (_wager > _chips) {
       setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
       HapticFeedback.vibrate();
-      return;
+      return false;
     }
     setState(() {
       _busy = true;
-      _rolling = true;
+      _rolling = !_skipAnimation;
       _notice = null;
       _game = null;
     });
     _rollTimer?.cancel();
-    _rollTimer = Timer.periodic(const Duration(milliseconds: 80), (_) {
-      if (!mounted || !_rolling) return;
-      setState(() {
-        _playerDice = [_random.nextInt(6) + 1, _random.nextInt(6) + 1];
-        _dealerDice = [_random.nextInt(6) + 1, _random.nextInt(6) + 1];
+    if (!_skipAnimation) {
+      _rollTimer = Timer.periodic(const Duration(milliseconds: 80), (_) {
+        if (!mounted || !_rolling) return;
+        setState(() {
+          _playerDice = [_random.nextInt(6) + 1, _random.nextInt(6) + 1];
+          _dealerDice = [_random.nextInt(6) + 1, _random.nextInt(6) + 1];
+        });
       });
-    });
+    }
     final startedAt = DateTime.now();
     try {
       final response = await http
@@ -104,11 +115,14 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       }
       final game = _DiceDuelGame.fromJson(Map<String, dynamic>.from(gameMap));
       final elapsed = DateTime.now().difference(startedAt);
-      final remaining = const Duration(milliseconds: 850) - elapsed;
+      final target = _skipAnimation
+          ? const Duration(milliseconds: 60)
+          : const Duration(milliseconds: 850);
+      final remaining = target - elapsed;
       if (remaining > Duration.zero) {
         await Future<void>.delayed(remaining);
       }
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
         _rolling = false;
         _game = game;
@@ -129,11 +143,13 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
         HapticFeedback.selectionClick();
       }
       widget.onBalanceChanged?.call(_chips);
+      return true;
     } catch (error) {
       if (mounted) {
         setState(() => _notice = _cleanError(error));
         HapticFeedback.vibrate();
       }
+      return false;
     } finally {
       _rollTimer?.cancel();
       if (mounted) {
@@ -143,6 +159,45 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
         });
       }
     }
+  }
+
+  Future<void> _startAuto() async {
+    if (_autoPlaying) return;
+    if (_wager > _chips) {
+      setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
+      return;
+    }
+    final run = AutoPlayRun(rounds: _repeatCount, wager: _wager);
+    _autoRun = run;
+    setState(() {
+      _autoPlaying = true;
+      _notice = '연속 자동 $_repeatCount회를 시작했습니다.';
+    });
+    var wins = 0;
+    final pause = _skipAnimation ? 60 : 300;
+    try {
+      while (mounted && run.canPlay(_chips)) {
+        final settled = await _roll();
+        if (!mounted) return;
+        if (!settled) break;
+        run.tick();
+        if (_game?.result == 'win') wins += 1;
+        await Future<void>.delayed(Duration(milliseconds: pause));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _autoPlaying = false;
+          _autoRun = null;
+          _notice = '${run.finishMessage(_chips)} · $wins승 · 현재 $_chips칩';
+        });
+      }
+    }
+  }
+
+  void _stopAuto() {
+    _autoRun?.stop();
+    if (mounted) setState(() => _autoPlaying = false);
   }
 
   Future<void> _claimDailyChips() async {
@@ -210,7 +265,9 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
                     _table(game),
                     const SizedBox(height: 14),
                     if (_notice != null) _noticeBanner(),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
+                    _playModeRow(),
+                    const SizedBox(height: 10),
                     _rollButton(),
                     const SizedBox(height: 12),
                     _wagerRow(),
@@ -485,19 +542,55 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     );
   }
 
+  Widget _playModeRow() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlayModeSelector(
+          auto: _autoMode,
+          rounds: _repeatCount,
+          enabled: !_busy && !_autoPlaying,
+          accent: _violet,
+          roundsFieldKey: const ValueKey('diceduel-repeat-field'),
+          onAutoChanged: (value) => setState(() => _autoMode = value),
+          onRoundsChanged: (value) => setState(() => _repeatCount = value),
+        ),
+        const SizedBox(height: 6),
+        SkipToggle(
+          value: _skipAnimation,
+          enabled: !_busy,
+          accent: _violet,
+          onChanged: (value) => setState(() => _skipAnimation = value),
+          label: '연출 스킵 · 주사위 굴림 없이 결과 바로 보기',
+        ),
+      ],
+    );
+  }
+
   Widget _rollButton() {
+    final auto = _autoMode;
     return SizedBox(
       height: 64,
       width: double.infinity,
       child: ElevatedButton(
-        onPressed: _busy ? null : _roll,
+        onPressed: _autoPlaying
+            ? _stopAuto
+            : (_busy
+                  ? null
+                  : (auto ? _startAuto : _roll)),
         style: ElevatedButton.styleFrom(
-          backgroundColor: _violet.withValues(alpha: 0.2),
+          backgroundColor: _autoPlaying
+              ? _rose.withValues(alpha: 0.2)
+              : _violet.withValues(alpha: 0.2),
           foregroundColor: Colors.white,
           disabledBackgroundColor: Colors.white10,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: _violet.withValues(alpha: 0.5)),
+            side: BorderSide(
+              color: _autoPlaying
+                  ? _rose.withValues(alpha: 0.6)
+                  : _violet.withValues(alpha: 0.5),
+            ),
           ),
           elevation: 0,
         ),
@@ -505,13 +598,25 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              _rolling ? Icons.casino_rounded : Icons.play_arrow_rounded,
-              color: _violet,
+              _autoPlaying
+                  ? Icons.stop_circle_outlined
+                  : _rolling
+                  ? Icons.casino_rounded
+                  : auto
+                  ? Icons.autorenew_rounded
+                  : Icons.play_arrow_rounded,
+              color: _autoPlaying ? _rose : _violet,
               size: 22,
             ),
             const SizedBox(width: 8),
             Text(
-              _rolling ? '주사위 굴리는 중…' : '$_wager칩 걸고 굴리기',
+              _autoPlaying
+                  ? '연속 자동 중지'
+                  : _rolling
+                  ? '주사위 굴리는 중…'
+                  : auto
+                  ? '연속 자동 $_repeatCount회 · $_wager칩'
+                  : '$_wager칩 걸고 굴리기',
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
             ),
           ],
@@ -522,10 +627,11 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
 
   Widget _wagerRow() {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            const Text('베팅', style: TextStyle(color: Colors.white54, fontSize: 11)),
+            const Text('베팅 설정', style: TextStyle(color: Colors.white54, fontSize: 11)),
             const Spacer(),
             TextButton.icon(
               onPressed: _busy ? null : _claimDailyChips,
@@ -537,47 +643,15 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        Row(
-          children: _bets.map((amount) {
-            final selected = _wager == amount;
-            return Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: InkWell(
-                  onTap: _busy
-                      ? null
-                      : () {
-                          setState(() => _wager = amount);
-                          HapticFeedback.selectionClick();
-                        },
-                  borderRadius: BorderRadius.circular(12),
-                  child: Ink(
-                    padding: const EdgeInsets.symmetric(vertical: 11),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? _gold.withValues(alpha: 0.18)
-                          : Colors.white.withValues(alpha: 0.04),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: selected ? _gold.withValues(alpha: 0.55) : Colors.white12,
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        '$amount',
-                        style: TextStyle(
-                          color: selected ? _gold : Colors.white70,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
+        const SizedBox(height: 2),
+        BetAmountPanel(
+          rules: _betRules,
+          balance: _chips,
+          wager: _wager,
+          presets: _bets,
+          accent: _violet,
+          enabled: !_busy && !_autoPlaying,
+          onChanged: (value) => setState(() => _wager = value),
         ),
       ],
     );

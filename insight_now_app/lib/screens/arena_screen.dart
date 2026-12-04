@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
 import '../services/session.dart';
+import '../widgets/arena_art.dart';
+import '../widgets/bet_controls.dart';
 
 /// 아레나 — 게임 칩으로 캐릭터를 키워 AI·다른 유저와 대전하는 성장형 콘텐츠.
 ///
@@ -39,7 +41,6 @@ class _ArenaScreenState extends State<ArenaScreen>
   static const _violet = Color(0xFFC084FC);
   static const _blue = Color(0xFF60A5FA);
 
-  static const _wagers = <int>[10, 25, 50, 100];
   static const _statOrder = <String>['attack', 'defense', 'hp', 'crit'];
   static const _statLabels = <String, String>{
     'attack': '공격력',
@@ -76,6 +77,7 @@ class _ArenaScreenState extends State<ArenaScreen>
 
   int _wager = 10;
   bool _busy = false;
+  bool _skipAnimation = false;
 
   @override
   void initState() {
@@ -382,11 +384,16 @@ class _ArenaScreenState extends State<ArenaScreen>
     _chips = _int(body['chips'], _chips);
     widget.onBalanceChanged?.call(_chips);
     if (!mounted) return;
+    final playerLook = _playerLook;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => BattleSheet(battle: body),
+      builder: (_) => BattleSheet(
+        battle: body,
+        skip: _skipAnimation,
+        playerLook: playerLook,
+      ),
     );
     await _refreshArena();
   }
@@ -558,6 +565,36 @@ class _ArenaScreenState extends State<ArenaScreen>
   // 화면
   // ---------------------------------------------------------------------------
 
+  /// 내 검객의 2D 외형 — 장착 장비와 강화 레벨이 그대로 반영됩니다.
+  ArenaLook get _playerLook {
+    final character = _character;
+    if (character == null) return ArenaLook.empty;
+    final equipped = _equippedItems();
+    if (equipped.isNotEmpty) return ArenaLook.fromEquipment(equipped);
+    final bonus = character['equipment_bonus'];
+    if (bonus is List) return ArenaLook.fromEquipment(bonus);
+    return ArenaLook.empty;
+  }
+
+  /// 지금 장착 중인 장비(상점 뷰 항목) 목록.
+  List<Map<String, dynamic>> _equippedItems() {
+    return _equipment
+        .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .where((entry) => entry['equipped'] == true)
+        .toList();
+  }
+
+  ArenaLook _lookFor(Map<String, dynamic> raw, {String? difficulty}) {
+    final stats = raw['stats'] is Map
+        ? Map<String, dynamic>.from(raw['stats'] as Map)
+        : <String, dynamic>{};
+    return ArenaLook.fromStats(
+      stats,
+      difficulty: difficulty ?? raw['difficulty']?.toString(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -700,10 +737,20 @@ class _ArenaScreenState extends State<ArenaScreen>
     final baseStats = character['base_stats'] is Map
         ? Map<String, dynamic>.from(character['base_stats'] as Map)
         : <String, dynamic>{};
-    final equipment = character['equipment'] is List ? character['equipment'] as List : const [];
+    // 장착 목록은 상점 응답(_equipment)의 equipped 플래그에서 가져옵니다.
+    // (캐릭터 행에는 장비 목록이 없어 예전에는 항상 0/3으로 보였습니다.)
+    final equipment = _equippedItems();
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
+        ArenaShowcase(
+          look: _playerLook,
+          name: _str(character['name']),
+          subtitle:
+              '${_tierName(_int(character['rating']))} · ${_int(character['rating'])}',
+          height: 208,
+        ),
+        const SizedBox(height: 12),
         _characterCard(character),
         const SizedBox(height: 12),
         _sectionTitle('전투 스탯', '기본 + 장착 장비 + 강화'),
@@ -919,19 +966,17 @@ class _ArenaScreenState extends State<ArenaScreen>
       ),
       child: Row(
         children: [
-          Icon(
-            switch (slot) {
-              'weapon' => Icons.gavel_rounded,
-              'armor' => Icons.shield_rounded,
-              _ => Icons.diamond_rounded,
-            },
-            size: 16,
-            color: _gold,
+          ArenaItemIcon(
+            itemId: _str(entry['item_id'] ?? entry['id']),
+            size: 34,
+            tier: _int(entry['tier'], arenaItemById(_str(entry['item_id'] ?? entry['id']))?.tier ?? 1),
+            glow: level > 0,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '${_slotLabels[slot] ?? ''} · ${_str(entry['name'])} · ${_bonusText(entry['bonus'])}',
+              '${_slotLabels[slot] ?? ''} · ${_str(entry['name'])} · '
+              '${_bonusText(entry['bonus'] ?? entry['total_stats'])}',
               style: const TextStyle(color: Colors.white70, fontSize: 11),
             ),
           ),
@@ -1126,8 +1171,13 @@ class _ArenaScreenState extends State<ArenaScreen>
         children: [
           Row(
             children: [
-              Text(_str(item['emoji']), style: const TextStyle(fontSize: 22)),
-              const SizedBox(width: 8),
+              ArenaItemIcon(
+                itemId: _str(item['id']),
+                size: 46,
+                tier: tier,
+                glow: equipped || level > 0,
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1240,48 +1290,13 @@ class _ArenaScreenState extends State<ArenaScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
-        _sectionTitle('베팅 칩', '$_wager칩'),
-        const SizedBox(height: 8),
-        Row(
-          children: _wagers.map((amount) {
-            final selected = _wager == amount;
-            return Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: InkWell(
-                  onTap: _busy
-                      ? null
-                      : () {
-                          setState(() => _wager = amount);
-                          HapticFeedback.selectionClick();
-                        },
-                  borderRadius: BorderRadius.circular(11),
-                  child: Ink(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? _gold.withValues(alpha: 0.18)
-                          : Colors.white.withValues(alpha: 0.04),
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(
-                        color: selected ? _gold.withValues(alpha: 0.55) : Colors.white12,
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        '$amount',
-                        style: TextStyle(
-                          color: selected ? _gold : Colors.white70,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 12.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
+        ArenaBetSelector(
+          wager: _wager,
+          chips: _chips,
+          enabled: !_busy,
+          skip: _skipAnimation,
+          onWagerChanged: (value) => setState(() => _wager = value),
+          onSkipChanged: (value) => setState(() => _skipAnimation = value),
         ),
         const SizedBox(height: 16),
         _sectionTitle('AI 대전', '항상 열려 있음'),
@@ -1343,8 +1358,11 @@ class _ArenaScreenState extends State<ArenaScreen>
         children: [
           Row(
             children: [
-              Text(_str(bot['emoji']), style: const TextStyle(fontSize: 22)),
-              const SizedBox(width: 8),
+              ArenaFighterThumb(
+                look: _lookFor(bot),
+                size: 40,
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1434,14 +1452,13 @@ class _ArenaScreenState extends State<ArenaScreen>
       child: Row(
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 40,
+            height: 40,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _violet.withValues(alpha: 0.16),
+            child: ArenaFighterThumb(
+              look: _lookFor(opponent),
+              size: 38,
             ),
-            child: Text(_tierEmoji(_int(opponent['rating'])), style: const TextStyle(fontSize: 18)),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -1647,14 +1664,96 @@ class _ArenaScreenState extends State<ArenaScreen>
   static String _str(dynamic value) => value?.toString() ?? '';
 }
 
-/// 대전 결과를 턴별로 재생하는 시트.
+/// 대전 탭의 베팅 칩 선택 + 연출 스킵.
 ///
-/// 서버가 돌려준 전투 로그를 0.45초 간격으로 하나씩 보여 주며,
-/// 체력 바와 결과·보상은 마지막에 표시합니다.
+/// 서버가 허용하는 5~100칩 범위를 [BetRules]로 검증하고, 아레나 화면이
+/// 로딩 중이어도 그대로 보여 줄 수 있게 독립 위젯으로 분리했습니다.
+class ArenaBetSelector extends StatelessWidget {
+  const ArenaBetSelector({
+    super.key,
+    required this.wager,
+    required this.chips,
+    required this.skip,
+    required this.onWagerChanged,
+    required this.onSkipChanged,
+    this.enabled = true,
+  });
+
+  // 서버 상한(app/services/arena.py ARENA_MIN_WAGER=5 · ARENA_MAX_WAGER=100)
+  static const BetRules rules = BetRules(min: 5, max: 100);
+  static const List<int> presets = <int>[10, 25, 50, 100];
+
+  final int wager;
+  final int chips;
+  final bool skip;
+  final ValueChanged<int> onWagerChanged;
+  final ValueChanged<bool> onSkipChanged;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Text(
+              '베팅 칩',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '$wager칩',
+              style: const TextStyle(
+                color: Color(0xFFF6C85F),
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        BetAmountPanel(
+          rules: rules,
+          balance: chips,
+          wager: wager,
+          presets: presets,
+          accent: const Color(0xFFF6C85F),
+          enabled: enabled,
+          onChanged: onWagerChanged,
+        ),
+        const SizedBox(height: 8),
+        SkipToggle(
+          value: skip,
+          enabled: enabled,
+          onChanged: onSkipChanged,
+          label: '연출 스킵 · 전투 로그를 한 번에 보기',
+        ),
+      ],
+    );
+  }
+}
+
+/// 대전 결과를 2D 무대에서 턴별로 재생하는 시트.
+///
+/// 서버가 돌려준 전투 로그를 0.43초 간격으로 하나씩 재생하며, 검객이 실제로
+/// 내닫고 맞는 연출·체력 바·피해 숫자를 보여 줍니다. 연출 스킵이 켜져 있으면
+/// 로그와 결과를 한 번에 보여 줍니다.
 class BattleSheet extends StatefulWidget {
-  const BattleSheet({super.key, required this.battle});
+  const BattleSheet({
+    super.key,
+    required this.battle,
+    this.skip = false,
+    this.playerLook = ArenaLook.empty,
+  });
 
   final Map<String, dynamic> battle;
+  final bool skip;
+  final ArenaLook playerLook;
 
   @override
   State<BattleSheet> createState() => _BattleSheetState();
@@ -1666,8 +1765,8 @@ class _BattleSheetState extends State<BattleSheet> {
   static const _gold = Color(0xFFF6C85F);
 
   Timer? _timer;
-  int _visible = 0;
-  bool _finished = false;
+  late int _visible;
+  late bool _finished;
   late final List<dynamic> _log;
   late final int _playerMax;
   late final int _opponentMax;
@@ -1679,6 +1778,11 @@ class _BattleSheetState extends State<BattleSheet> {
     _playerMax = math.max(1, _ArenaScreenState._int(widget.battle['player_max_hp'], 1));
     _opponentMax =
         math.max(1, _ArenaScreenState._int(widget.battle['opponent_max_hp'], 1));
+    if (widget.skip) {
+      _visible = _log.length;
+      _finished = true;
+      return;
+    }
     _visible = 0;
     _finished = _log.isEmpty;
     _timer = Timer.periodic(const Duration(milliseconds: 430), (timer) {
@@ -1713,6 +1817,16 @@ class _BattleSheetState extends State<BattleSheet> {
     return _ArenaScreenState._int((entry as Map)['opponent_hp'], _opponentMax);
   }
 
+  ArenaLook get _opponentLook {
+    final raw = widget.battle['opponent'];
+    if (raw is! Map) return ArenaLook.empty;
+    final map = Map<String, dynamic>.from(raw);
+    final stats = map['stats'] is Map
+        ? Map<String, dynamic>.from(map['stats'] as Map)
+        : <String, dynamic>{};
+    return ArenaLook.fromStats(stats, difficulty: map['difficulty']?.toString());
+  }
+
   @override
   Widget build(BuildContext context) {
     final result = _ArenaScreenState._str(widget.battle['result']);
@@ -1724,183 +1838,153 @@ class _BattleSheetState extends State<BattleSheet> {
     final opponent = widget.battle['opponent'] is Map
         ? Map<String, dynamic>.from(widget.battle['opponent'] as Map)
         : <String, dynamic>{};
+    final opponentName = _ArenaScreenState._str(opponent['name']);
     final net = _ArenaScreenState._int(widget.battle['payout']) -
         _ArenaScreenState._int(widget.battle['wager']);
     return SafeArea(
       top: false,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
         decoration: const BoxDecoration(
           color: Color(0xFF0B1A28),
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 42,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _finished
-                  ? result == 'win'
-                      ? '승리!'
-                      : result == 'lose'
-                      ? '패배'
-                      : '무승부'
-                  : '전투 중…',
-              style: TextStyle(
-                color: _finished ? color : Colors.white70,
-                fontSize: 20,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'vs ${_ArenaScreenState._str(opponent['name'])}',
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
-            ),
-            const SizedBox(height: 14),
-            _hpRow(
-              label: '나',
-              hp: _playerHp,
-              max: _playerMax,
-              color: _mint,
-            ),
-            const SizedBox(height: 8),
-            _hpRow(
-              label: _ArenaScreenState._str(opponent['name']),
-              hp: _opponentHp,
-              max: _opponentMax,
-              color: _rose,
-            ),
-            const SizedBox(height: 12),
-            Container(
-              height: 190,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.25),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                itemCount: _visible,
-                itemBuilder: (context, index) {
-                  final entry = _log[index] is Map
-                      ? Map<String, dynamic>.from(_log[index] as Map)
-                      : <String, dynamic>{};
-                  final mine = _ArenaScreenState._str(entry['actor']) == 'player';
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      children: [
-                        Icon(
-                          mine ? Icons.arrow_forward_rounded : Icons.arrow_back_rounded,
-                          size: 13,
-                          color: mine ? _mint : _rose,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            _ArenaScreenState._str(entry['text']),
-                            style: TextStyle(
-                              color: entry['crit'] == true ? _gold : Colors.white70,
-                              fontSize: 11.5,
-                              fontWeight: entry['crit'] == true
-                                  ? FontWeight.w900
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (_finished) ...[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  _resultStat('베팅', '${_ArenaScreenState._int(widget.battle['wager'])}칩'),
-                  _resultStat(
-                    '정산',
-                    '${net >= 0 ? '+' : ''}$net칩',
-                    color: net >= 0 ? _mint : _rose,
-                  ),
-                  _resultStat(
-                    '레이팅',
-                    '${_ArenaScreenState._int(widget.battle['rating_before'])} → '
-                        '${_ArenaScreenState._int(widget.battle['rating_after'])}',
-                    color: _gold,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  style: TextButton.styleFrom(
-                    backgroundColor: color.withValues(alpha: 0.16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: Text(
-                    '닫기',
-                    style: TextStyle(color: color, fontWeight: FontWeight.w900),
-                  ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
                 ),
               ),
+              const SizedBox(height: 12),
+              Text(
+                _finished
+                    ? result == 'win'
+                        ? '승리!'
+                        : result == 'lose'
+                        ? '패배'
+                        : '무승부'
+                    : '전투 중…',
+                style: TextStyle(
+                  color: _finished ? color : Colors.white70,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'vs $opponentName',
+                style: const TextStyle(color: Colors.white38, fontSize: 11),
+              ),
+              const SizedBox(height: 10),
+              ArenaBattleStage(
+                player: widget.playerLook,
+                opponent: _opponentLook,
+                playerName: '나',
+                opponentName: opponentName,
+                log: _log,
+                visible: _visible,
+                playerHp: _playerHp,
+                opponentHp: _opponentHp,
+                playerMaxHp: _playerMax,
+                opponentMaxHp: _opponentMax,
+                skip: widget.skip,
+                height: 226,
+              ),
+              const SizedBox(height: 10),
+              Container(
+                height: 120,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  itemCount: _visible.clamp(0, 6),
+                  itemBuilder: (context, i) {
+                    final index = _visible - 1 - i;
+                    final entry = _log[index] is Map
+                        ? Map<String, dynamic>.from(_log[index] as Map)
+                        : <String, dynamic>{};
+                    final mine = _ArenaScreenState._str(entry['actor']) == 'player';
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        children: [
+                          Icon(
+                            mine
+                                ? Icons.arrow_forward_rounded
+                                : Icons.arrow_back_rounded,
+                            size: 13,
+                            color: mine ? _mint : _rose,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _ArenaScreenState._str(entry['text']),
+                              style: TextStyle(
+                                color: entry['crit'] == true ? _gold : Colors.white70,
+                                fontSize: 11.5,
+                                fontWeight: entry['crit'] == true
+                                    ? FontWeight.w900
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              if (_finished) ...[
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _resultStat('베팅', '${_ArenaScreenState._int(widget.battle['wager'])}칩'),
+                    _resultStat(
+                      '정산',
+                      '${net >= 0 ? '+' : ''}$net칩',
+                      color: net >= 0 ? _mint : _rose,
+                    ),
+                    _resultStat(
+                      '레이팅',
+                      '${_ArenaScreenState._int(widget.battle['rating_before'])} → '
+                          '${_ArenaScreenState._int(widget.battle['rating_after'])}',
+                      color: _gold,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: TextButton.styleFrom(
+                      backgroundColor: color.withValues(alpha: 0.16),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      '닫기',
+                      style: TextStyle(color: color, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
-    );
-  }
-
-  Widget _hpRow({
-    required String label,
-    required int hp,
-    required int max,
-    required Color color,
-  }) {
-    final ratio = max <= 0 ? 0.0 : (hp / max).clamp(0.0, 1.0);
-    return Row(
-      children: [
-        SizedBox(
-          width: 72,
-          child: Text(
-            label,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-          ),
-        ),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: ratio,
-              minHeight: 9,
-              backgroundColor: Colors.white12,
-              valueColor: AlwaysStoppedAnimation<Color>(color),
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        SizedBox(
-          width: 66,
-          child: Text(
-            '$hp / $max',
-            textAlign: TextAlign.right,
-            style: TextStyle(color: color, fontSize: 10.5, fontWeight: FontWeight.w800),
-          ),
-        ),
-      ],
     );
   }
 
