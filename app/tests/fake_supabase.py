@@ -46,6 +46,14 @@ def _matches(row: dict[str, Any], filters: list[tuple[str, str, Any]]) -> bool:
             return False
         if op == "in" and current not in value:
             return False
+        if op == "ilike":
+            pattern = str(value)
+            text = "" if current is None else str(current)
+            if pattern.endswith("%"):
+                if not text.lower().startswith(pattern[:-1].lower()):
+                    return False
+            elif text.lower() != pattern.lower():
+                return False
         if op == "gte":
             if current is None or str(current) < str(value):
                 return False
@@ -99,6 +107,10 @@ class FakeQuery:
 
     def in_(self, column: str, values: list[Any]) -> "FakeQuery":
         self.filters.append(("in", column, list(values)))
+        return self
+
+    def ilike(self, column: str, pattern: str) -> "FakeQuery":
+        self.filters.append(("ilike", column, pattern))
         return self
 
     def gte(self, column: str, value: Any) -> "FakeQuery":

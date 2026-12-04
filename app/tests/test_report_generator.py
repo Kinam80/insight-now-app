@@ -571,3 +571,195 @@ def test_prompt_includes_previous_same_edition_for_continuity():
     assert "[같은 회차의 지난 브리핑 (비교 기준)]" in prompt
     assert "어제는 5,500선 회복을" in prompt
     assert "지속" in prompt and "반전" in prompt
+
+
+# --- 2026-12-05 실제 발행분에서 발견한 데이터·형식 결함 --------------------------
+class _FakeIndex:
+    def __init__(self, date: str):
+        self.date = date
+
+    def strftime(self, fmt: str) -> str:
+        return self.date
+
+
+class _FakeHistory:
+    def __init__(self, dates: list[str], closes: list[float]):
+        self.index = [_FakeIndex(date) for date in dates]
+        self._closes = closes
+
+    @property
+    def empty(self) -> bool:
+        return not self._closes
+
+    def __getitem__(self, key: str):
+        assert key == "Close"
+        history = self
+
+        class _Series:
+            def tolist(self_inner):
+                return list(history._closes)
+
+        return _Series()
+
+
+class _FakeTicker:
+    def __init__(self, history: _FakeHistory):
+        self._history = history
+
+    def history(self, period: str = "10d", auto_adjust: bool = False):
+        return self._history
+
+
+class _FakeYf:
+    def __init__(self, mapping: dict[str, _FakeHistory]):
+        self._mapping = mapping
+
+    def Ticker(self, ticker: str):
+        return _FakeTicker(self._mapping[ticker])
+
+
+def test_nan_close_row_does_not_shift_the_date(monkeypatch):
+    """Yahoo가 당일 행을 NaN으로 넣어도 어제 종가에 오늘 날짜가 붙지 않아야 합니다."""
+    import sys
+    import types
+
+    fake = _FakeYf(
+        {
+            "^KS11": _FakeHistory(
+                ["2026-12-02", "2026-12-03", "2026-12-04"], [5348.86, 5518.27, float("nan")]
+            )
+        }
+    )
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=fake.Ticker))
+    monkeypatch.setattr(report_generator, "_naver_domestic_index_quotes", lambda: {})
+
+    pairs = report_generator._yfinance_closes(fake, "^KS11")
+
+    assert pairs[-1] == ("2026-12-03", 5518.27)
+    assert all(value == value for _, value in pairs)
+
+
+def test_naver_quote_overrides_stale_yahoo_domestic_index(monkeypatch):
+    """코스피·코스닥은 네이버 금융 확정치(기준일·등락률)를 우선합니다."""
+    import sys
+    import types
+
+    fake = _FakeYf(
+        {
+            "^KS11": _FakeHistory(["2026-12-03", "2026-12-04"], [5518.27, float("nan")]),
+            "^KQ11": _FakeHistory(["2026-12-03", "2026-12-04"], [756.13, float("nan")]),
+        }
+    )
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=fake.Ticker))
+    monkeypatch.setattr(
+        report_generator,
+        "_naver_domestic_index_quotes",
+        lambda: {
+            "코스피": {
+                "value": 5241.55,
+                "change_pct": -5.01,
+                "prev_value": 5518.27,
+                "as_of": "2026-12-04",
+                "as_of_time": "15:30",
+                "market_status": "CLOSE",
+            },
+            "코스닥": {
+                "value": 711.39,
+                "change_pct": -5.92,
+                "prev_value": 756.13,
+                "as_of": "2026-12-04",
+                "as_of_time": "15:30",
+                "market_status": "CLOSE",
+            },
+        },
+    )
+
+    snapshot = report_generator._market_snapshot()
+    by_name = {item["name"]: item for item in snapshot}
+
+    assert by_name["코스피"]["value"] == 5241.55
+    assert by_name["코스피"]["change_pct"] == -5.01
+    assert by_name["코스피"]["as_of"] == "2026-12-04"
+    assert by_name["코스피"]["recent_closes"][-1] == {"date": "2026-12-04", "value": 5241.55}
+    # 어제 종가가 오늘 값으로 중복되지 않습니다.
+    assert [row["date"] for row in by_name["코스피"]["recent_closes"]].count("2026-12-04") == 1
+
+
+def test_section_guide_does_not_mix_instructions_into_headings():
+    info = report_generator.REPORT_EDITIONS["pre_open"]
+    prompt, _ = report_generator._build_report_prompt(
+        None, None, NOW, _market_sample(), _news_sample(), info
+    )
+
+    assert "1. ## 30초 요약\n   지침:" in prompt
+    assert "## 30초 요약 —" not in prompt
+
+
+def test_manual_run_republishes_and_hides_previous_same_day_report(monkeypatch):
+    from app.tests.fake_supabase import FakeSupabase
+
+    db = FakeSupabase()
+    db.tables.setdefault("analysis_posts", [])
+    stale_id = "old-post"
+    db.tables["analysis_posts"].append(
+        {
+            "id": stale_id,
+            "title": "[휴장일] 코스피 5,518.27 마감…잘못된 수치",
+            "preview": "잘못된 요약",
+            "content": REPORT_BODY,
+            "category": "레포트",
+            "is_published": True,
+            "published_at": "2026-12-04T23:09:33+00:00",
+            "created_at": "2026-12-04T23:09:34+00:00",
+        }
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 5, 8, 30, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_gemini_client",
+        lambda: FakeGeminiClient(
+            lambda model, count: FakeResponse(_valid_report_json("코스피 5,241.55 급락"))
+        ),
+    )
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
+    monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)
+    monkeypatch.setattr(report_generator, "_market_snapshot", lambda: [])
+    monkeypatch.setattr(report_generator, "_recent_korean_news", lambda c: [])
+    monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
+
+    result = report_generator.generate_and_upload_report(
+        force=True, edition="pre_open", allow_republish=True
+    )
+
+    assert result["status"] == "published"
+    assert result["retracted_reports"] == 1
+    stale = next(row for row in db.tables["analysis_posts"] if row["id"] == stale_id)
+    assert stale["is_published"] is False
+    published = [row for row in db.tables["analysis_posts"] if row["is_published"]]
+    assert len(published) == 1
+    assert published[0]["title"].startswith("[휴장일]")
+
+
+def test_scheduled_run_still_skips_already_published_edition(monkeypatch):
+    from app.tests.fake_supabase import FakeSupabase
+
+    db = FakeSupabase()
+    db.tables.setdefault("analysis_posts", [])
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 5, 8, 30, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
+    monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: True)
+
+    result = report_generator.generate_and_upload_report(
+        force=True, edition="pre_open", allow_republish=False
+    )
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "edition_already_published"

@@ -528,52 +528,147 @@ MARKET_INSTRUMENTS: tuple[tuple[str, str, str], ...] = (
 
 
 def _market_snapshot() -> list[dict[str, Any]]:
-    """Yahoo Finance에서 레포트가 인용할 수 있는 지수·금리·환율·원자재를 모읍니다.
+    """Yahoo Finance와 네이버 금융에서 레포트가 인용할 수 있는 지수·금리·환율·원자재를 모읍니다.
 
     각 항목에 **기준일(as_of)** 과 최근 5거래일 종가를 함께 담아, 휴장일이나
     지연 데이터를 마치 실시간처럼 쓰는 오류를 막습니다.
+
+    국내 지수(코스피·코스닥)는 네이버 금융 확정치를 우선합니다. Yahoo의 ^KS11은
+    당일 행이 NaN으로 먼저 들어오거나 종가 갱신이 하루 늦어, 2026-12-05 발행분이
+    12-03 종가를 12-04 수치처럼 쓰는 오류가 있었습니다.
     """
     try:
         import yfinance as yf
     except Exception:
-        return []
+        yf = None
 
     snapshot: list[dict[str, Any]] = []
+    naver_quotes = _naver_domestic_index_quotes()
+
     for name, ticker, group in MARKET_INSTRUMENTS:
-        try:
-            history = yf.Ticker(ticker).history(period="10d", auto_adjust=False)
-        except Exception:
+        pairs = _yfinance_closes(yf, ticker) if yf is not None else []
+        quote = naver_quotes.get(name)
+        if len(pairs) < 2 and quote is None:
             continue
-        if history is None or history.empty or len(history) < 2:
-            continue
-        closes = [float(value) for value in history["Close"].tolist() if value == value]
-        if len(closes) < 2:
-            continue
-        current, previous = closes[-1], closes[-2]
-        if previous == 0:
-            continue
-        dates = [
-            index.strftime("%Y-%m-%d") if hasattr(index, "strftime") else str(index)[:10]
-            for index in history.index
-        ]
-        item: dict[str, Any] = {
-            "name": name,
-            "group": group,
-            "value": round(current, 2),
-            "change_pct": round(((current - previous) / previous) * 100, 2),
-            "prev_value": round(previous, 2),
-            "as_of": dates[-1] if dates else None,
-            "prev_as_of": dates[-2] if len(dates) > 1 else None,
-            "recent_closes": [
-                {"date": date, "value": round(value, 2)}
-                for date, value in list(zip(dates, closes))[-5:]
-            ],
-        }
-        if group == "금리":
-            # ^TNX는 금리를 % 단위로 표시합니다. 변동은 bp(1bp=0.01%p)로 알려 줍니다.
-            item["change_bp"] = round((current - previous) * 100, 1)
+
+        item: dict[str, Any] = {"name": name, "group": group}
+        if len(pairs) >= 2:
+            current, previous = pairs[-1][1], pairs[-2][1]
+            item.update(
+                {
+                    "value": current,
+                    "change_pct": round(((current - previous) / previous) * 100, 2),
+                    "prev_value": previous,
+                    "as_of": pairs[-1][0],
+                    "prev_as_of": pairs[-2][0],
+                    "recent_closes": [
+                        {"date": date, "value": value} for date, value in pairs[-5:]
+                    ],
+                }
+            )
+            if group == "금리":
+                # ^TNX는 금리를 % 단위로 표시합니다. 변동은 bp(1bp=0.01%p)로 알려 줍니다.
+                item["change_bp"] = round((current - previous) * 100, 1)
+
+        if quote is not None:
+            item.update(
+                {
+                    "value": quote["value"],
+                    "change_pct": quote["change_pct"],
+                    "prev_value": quote["prev_value"],
+                    "as_of": quote["as_of"],
+                    "as_of_time": quote.get("as_of_time"),
+                    "market_status": quote.get("market_status"),
+                    "day": quote.get("day"),
+                }
+            )
+            recent = [row for row in item.get("recent_closes", []) if row["date"] != quote["as_of"]]
+            recent.append({"date": quote["as_of"], "value": quote["value"]})
+            item["recent_closes"] = recent[-5:]
+            if len(item["recent_closes"]) >= 2:
+                item["prev_as_of"] = item["recent_closes"][-2]["date"]
         snapshot.append(item)
     return snapshot
+
+
+NAVER_INDEX_ENDPOINT = "https://polling.finance.naver.com/api/realtime/domestic/index/{code}"
+NAVER_DOMESTIC_INDICES = (("코스피", "KOSPI"), ("코스닥", "KOSDAQ"))
+
+
+def _naver_domestic_index_quotes() -> dict[str, dict[str, Any]]:
+    """네이버 금융에서 코스피·코스닥의 마감 확정치와 기준일을 가져옵니다."""
+    quotes: dict[str, dict[str, Any]] = {}
+    for name, code in NAVER_DOMESTIC_INDICES:
+        request = urllib.request.Request(
+            NAVER_INDEX_ENDPOINT.format(code=code),
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+                ),
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except Exception:
+            continue
+        data = (payload.get("datas") or [{}])[0] if isinstance(payload, dict) else {}
+        try:
+            close = float(data["closePriceRaw"])
+            diff = float(data["compareToPreviousClosePriceRaw"])
+            ratio = float(data["fluctuationsRatioRaw"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        traded_at = str(data.get("localTradedAt") or "")
+        quote: dict[str, Any] = {
+            "value": round(close, 2),
+            "change_pct": round(ratio, 2),
+            "prev_value": round(close - diff, 2),
+            "as_of": traded_at[:10] or None,
+            "as_of_time": traded_at[11:16] or None,
+            "market_status": data.get("marketStatus"),
+        }
+        day: dict[str, float] = {}
+        for key, raw in (("open", "openPriceRaw"), ("high", "highPriceRaw"), ("low", "lowPriceRaw")):
+            try:
+                day[key] = round(float(data[raw]), 2)
+            except (KeyError, TypeError, ValueError):
+                continue
+        if day:
+            quote["day"] = day
+        quotes[name] = quote
+    return quotes
+
+
+def _yfinance_closes(yf: Any, ticker: str) -> list[tuple[str, float]]:
+    """종가와 날짜를 짝지어 돌려줍니다.
+
+    Yahoo는 당일 행을 Close=NaN으로 먼저 넣는 경우가 있습니다. 값을 걸러낼 때
+    날짜도 같이 빼지 않으면 어제 종가에 오늘 날짜가 붙어 버립니다.
+    """
+    try:
+        history = yf.Ticker(ticker).history(period="10d", auto_adjust=False)
+    except Exception:
+        return []
+    if history is None or history.empty:
+        return []
+    pairs: list[tuple[str, float]] = []
+    try:
+        closes = history["Close"].tolist()
+    except (KeyError, TypeError):
+        return []
+    for index, raw in zip(history.index, closes):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value != value:  # NaN
+            continue
+        date = index.strftime("%Y-%m-%d") if hasattr(index, "strftime") else str(index)[:10]
+        pairs.append((date, round(value, 2)))
+    return pairs
 
 
 def _report_candidates(client: Client) -> list[dict[str, Any]]:
@@ -865,10 +960,16 @@ def _format_news_input(news: list[dict[str, str]]) -> str:
 
 
 def _section_guide(edition_info: dict[str, Any]) -> str:
-    return "\n".join(
-        f"{index}. ## {name} — {guide}"
-        for index, (name, guide) in enumerate(edition_info["sections"], start=1)
-    )
+    """소제목과 작성 지침을 분리해 보여 줍니다.
+
+    같은 줄에 붙여 주면 모델이 지침까지 `##` 제목으로 복사하는 일이 있어(2026-12-05 실제 발행분),
+    지침은 다음 줄에 따로 적습니다.
+    """
+    lines: list[str] = []
+    for index, (name, guide) in enumerate(edition_info["sections"], start=1):
+        lines.append(f"{index}. ## {name}")
+        lines.append(f"   지침: {guide}")
+    return "\n".join(lines)
 
 
 def _previous_same_edition(
@@ -975,7 +1076,7 @@ def _build_report_prompt(
   "content": "마크다운 본문"
 }}
 
-[본문 필수 구조] (순서와 제목을 그대로 사용)
+[본문 필수 구조] (순서와 제목을 그대로 사용. `##` 뒤에는 소제목만 쓰고, 아래 '지침' 문장은 제목에 붙이지 않는다)
 {_section_guide(edition_info)}
 """.strip()
 
@@ -1091,6 +1192,59 @@ def _ai_report(
         )
     return report, diagnostics
 
+def _is_manual_run() -> bool:
+    """사람이 직접 돌린 실행(workflow_dispatch)인지 판단합니다.
+
+    정정 발행은 사람이 의도해서 다시 돌릴 때만 허용합니다. 예약 실행에서 허용하면
+    백업 실행끼리 같은 회차를 계속 다시 발행하게 됩니다.
+    """
+    return os.getenv("GITHUB_EVENT_NAME", "").strip() == "workflow_dispatch"
+
+
+def _same_day_edition_reports(
+    client: Client,
+    edition_info: dict[str, Any],
+    now: datetime,
+    exclude_id: Any = None,
+) -> list[dict[str, Any]]:
+    """같은 날 같은 회차로 이미 공개된 브리핑을 찾습니다(정정 발행 시 숨길 대상)."""
+    try:
+        response = (
+            client.table("analysis_posts")
+            .select("id,title,published_at,created_at")
+            .eq("is_published", True)
+            .eq("category", REPORT_CATEGORY)
+            .ilike("title", f"{edition_info['title_prefix']}%")
+            .order("created_at", desc=True)
+            .limit(10)
+            .execute()
+        )
+    except Exception:
+        return []
+    stale: list[dict[str, Any]] = []
+    for item in response.data or []:
+        if exclude_id is not None and item.get("id") == exclude_id:
+            continue
+        published = _to_datetime(item.get("published_at") or item.get("created_at"))
+        if published and published.astimezone(KST).date() == now.astimezone(KST).date():
+            stale.append(item)
+    return stale
+
+
+def _hide_reports(client: Client, report_ids: list[Any]) -> int:
+    """정정 발행된 브리핑을 피드에서 숨깁니다(삭제 대신 공개 여부만 바꿉니다)."""
+    hidden = 0
+    for report_id in report_ids:
+        try:
+            client.table("analysis_posts").update({"is_published": False}).eq(
+                "id", report_id
+            ).execute()
+            hidden += 1
+        except Exception as exc:
+            _log(f"기존 브리핑 숨김 실패({report_id}): {type(exc).__name__}")
+    return hidden
+
+
 def _hide_legacy_placeholder_reports(client: Client) -> int:
     """정교한 레포트가 생성된 뒤에만 과거 테스트성 공개 항목을 피드에서 숨깁니다."""
     try:
@@ -1117,14 +1271,21 @@ def generate_and_upload_report(
     force: bool = False,
     min_interval_hours: int = 3,
     edition: str | None = None,
+    allow_republish: bool | None = None,
 ) -> dict[str, Any]:
     """재시도·모델 폴백·Groq 폴백으로 레포트를 생성·검증한 뒤 공개 발행합니다.
 
     `force=True`는 정해진 3회 발행이나 장애 복구에서 중복 시간 제한을 넘겨
     현재 회차를 생성할 때 사용합니다. 모델 실패는 공개 임시 콘텐츠가 아닌
     `deferred` 상태로 반환됩니다.
+
+    `allow_republish=True`(사람이 직접 돌린 workflow_dispatch)이면 같은 날 같은
+    회차의 기존 브리핑을 **정정 발행**으로 교체합니다. 새 글을 발행한 뒤 기존 글은
+    삭제하지 않고 `is_published=False`로 내려 피드에서만 내립니다.
     """
     now = _now_kst()
+    if allow_republish is None:
+        allow_republish = _is_manual_run()
     try:
         client = _supabase_client()
         edition_info = _resolve_report_edition(edition, now)
@@ -1141,7 +1302,7 @@ def generate_and_upload_report(
             _log(
                 f"요청 회차 {edition} → 발행 회차 {used_edition}로 변경(예약 실행 지연)"
             )
-        if _edition_report_exists(client, edition_info, now):
+        if _edition_report_exists(client, edition_info, now) and not allow_republish:
             return {
                 "status": "skipped",
                 "reason": "edition_already_published",
@@ -1203,6 +1364,15 @@ def generate_and_upload_report(
         }
         inserted = client.table("analysis_posts").insert(data).execute()
         created = (inserted.data or [data])[0]
+        # 정정 발행: 같은 날 같은 회차의 기존 글은 삭제하지 않고 피드에서만 내립니다.
+        retracted = 0
+        if allow_republish:
+            stale = _same_day_edition_reports(
+                client, edition_info, now, exclude_id=created.get("id")
+            )
+            retracted = _hide_reports(client, [item.get("id") for item in stale])
+            if retracted:
+                _log(f"정정 발행으로 기존 브리핑 {retracted}건을 피드에서 내렸습니다.")
         hidden_placeholders = _hide_legacy_placeholder_reports(client)
         provider = str(report.get("provider") or "gemini")
         provider_family = provider.split(":", 1)[0]
@@ -1217,6 +1387,8 @@ def generate_and_upload_report(
             "market_items": len(market),
             "news_items": len(recent_news),
             "previous_same_edition": bool(previous_same),
+            "republished": bool(allow_republish),
+            "retracted_reports": retracted,
             "unverified_numbers": provider_diagnostics.get("unverified_numbers", []),
             "unverified_numbers_after_repair": provider_diagnostics.get(
                 "unverified_numbers_after_repair", []
@@ -1232,6 +1404,7 @@ if __name__ == "__main__":
     result = generate_and_upload_report(
         force=force_from_env,
         edition=os.getenv("REPORT_EDITION") or None,
+        allow_republish=_is_manual_run(),
     )
     print(json.dumps(result, ensure_ascii=False))
     if result.get("status") in {"failed", "deferred"}:
