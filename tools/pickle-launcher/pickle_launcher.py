@@ -12,6 +12,14 @@
 - 새 커밋이 있으면 git pull → 빌드 → (웹) 미리보기 서버 재시작 / (플러터) APK → 폰에 자동 설치까지 무인으로 진행합니다.
 - 빌드가 실패하면 켜져 있던 서버는 그대로 두고, 실패 이유를 화면과 logs/auto_watch.log 에 남깁니다.
 
+실행기 스스로 업데이트
+- [🔄 런처 업데이트] 를 누르면 GitHub(main)의 tools/pickle-launcher 최신 파일을 받아
+  버전을 비교하고, 새 버전이면 이 실행기 파일들을 제자리에서 바꾼 뒤 다시 실행합니다.
+
+내 프로젝트 목록
+- 한 번이라도 받아서 실행한 프로젝트는 목록에 남습니다.
+- 목록의 [🔄 업데이트] 한 번이면 폴더·저장소를 다시 고르지 않고 그 자리에서 갱신합니다.
+
 설계 원칙
 - 외부 패키지 없이 파이썬 3.10+ 표준 라이브러리만 사용합니다 (pip install 불필요).
 - 화면(tkinter)과 로직(명령 생성·설정 저장·출력 해석)을 분리해,
@@ -31,18 +39,20 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Sequence
+from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 CONFIG_APP_DIR = "PickleLauncher"
 
 IS_WINDOWS = os.name == "nt"
@@ -178,6 +188,8 @@ DEFAULT_CONFIG: dict[str, object] = {
     "last_device": "",
     "window_geometry": "",
     "log_font_size": 9,
+    # 한 번 실행한 프로젝트 목록 (내 프로젝트 · 1클릭 업데이트)
+    "projects": [],
     # 자동 감시(Auto-Watch) 설정
     "watch_enabled": False,
     "watch_interval_min": 3,
@@ -229,6 +241,9 @@ def load_config(path: Optional[Path | str] = None) -> dict[str, object]:
         if key in DEFAULT_CONFIG and not isinstance(value, type(DEFAULT_CONFIG[key])):
             continue
         cfg[key] = value
+    # 기본값의 빈 목록을 함께 쓰지 않도록 복사해 둔다
+    if isinstance(cfg.get("projects"), list):
+        cfg["projects"] = [dict(item) for item in cfg["projects"] if isinstance(item, dict)]
     return cfg
 
 
@@ -373,30 +388,182 @@ class Step:
     recover_if: str = ""  # 이 정규식이 출력에 걸리면 fallback 으로 넘어간다
 
 
+# ── 윈도우 명령줄 인용(따옴표 처리) ────────────────────────────
+#
+# 윈도우에서 흔한 고장 두 가지를 여기서 한 번에 막는다.
+#
+#  ① `C:\Program Files\nodejs\npm.cmd` 처럼 경로에 공백이 있는 경우
+#     → 실행 파일 이름을 그대로 넘기면 `C:\Program` 까지만 보고 실패한다.
+#  ② 파이썬에 **리스트**로 넘긴 인자 중 따옴표가 있으면 subprocess 가
+#     `\"C:\Program Files\...\"` 처럼 역슬래시로 이스케이프해 cmd.exe 에 전달한다.
+#     cmd.exe 는 이스케이프를 풀지 않아 경로를 잃고, npm install 이
+#     엉뚱한 종료 코드(예: 1156)로 끝난다.
+#
+# 그래서 `.cmd`/`.bat` 는
+#   ① 안쪽 인자를 MS C 런타임 규칙으로 인용한 **명령줄 문자열**을 만들고
+#   ② 그 문자열을 cmd.exe 의 **명령줄(문자열)** 으로 그대로 넘긴다.
+#      (리스트로 넘기면 ②에서 다시 이스케이프된다)
+# cmd.exe /s /c 는 명령 문자열이 따옴표로 시작하면 맨 앞·맨 뒤 따옴표를 하나씩
+# 떼어 내므로, 전체를 한 겹 더 감싼 `""C:\...\npm.cmd" install"` 형태로 넘긴다.
+
+# cmd.exe 가 따옴표 없이 만나면 특별히 해석하는 문자들 (공백 포함)
+_CMD_SPECIAL = " \t\n\v\"&|<>^()"
+
+
+def windows_command_line(parts: Sequence[str]) -> str:
+    """CreateProcess·cmd.exe 가 그대로 받아들이는 명령줄 문자열을 만든다.
+
+    subprocess.list2cmdline 과 같은 규칙(따옴표·끝 역슬래시)에 더해,
+    cmd.exe 가 특별히 해석하는 문자(& | < > ^ ( ))가 든 인자도 따옴표로 감싼다.
+    """
+    rendered: list[str] = []
+    for part in parts:
+        text = str(part)
+        if text and not any(ch in text for ch in _CMD_SPECIAL):
+            rendered.append(text)
+            continue
+        buffer = ['"']
+        backslashes = 0
+        for ch in text:
+            if ch == "\\":
+                backslashes += 1
+                continue
+            if ch == '"':
+                buffer.append("\\" * (backslashes * 2 + 1))
+                buffer.append('"')
+            else:
+                buffer.append("\\" * backslashes)
+                buffer.append(ch)
+            backslashes = 0
+        buffer.append("\\" * (backslashes * 2))
+        buffer.append('"')
+        rendered.append("".join(buffer))
+    return " ".join(rendered)
+
+
+def display_command(parts: Sequence[str], os_name: Optional[str] = None) -> str:
+    """로그에 보여 줄 명령 한 줄 (이스케이프된 따옴표 없이 읽기 좋게)."""
+    os_name = os_name or os.name
+    if os_name == "nt":
+        return windows_command_line(parts)
+    try:
+        return shlex.join([str(p) for p in parts])
+    except (TypeError, ValueError):  # pragma: no cover - 방어용
+        return " ".join(str(p) for p in parts)
+
+
+def cmd_exe_path(which: Optional[Callable[[str], Optional[str]]] = None, exists: Optional[Callable[[str], bool]] = None) -> str:
+    """cmd.exe 전체 경로.  COMSPEC → %SystemRoot%\\System32 → PATH 순서.
+
+    PATH 가 망가진 PC 에서도 cmd.exe 를 찾도록 환경변수를 먼저 본다.
+    """
+    which = which or shutil.which
+    exists = exists or (lambda path: Path(path).exists())
+    candidates = [os.environ.get("COMSPEC"), os.environ.get("ComSpec")]
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if root:
+        candidates.append(str(Path(root) / "System32" / "cmd.exe"))
+    candidates.append(which("cmd.exe"))
+    candidates.append(which("cmd"))
+    for candidate in candidates:
+        if candidate and exists(candidate):
+            return str(candidate)
+    return "cmd.exe"
+
+
+@dataclass(frozen=True)
+class PreparedCommand:
+    """실행에 넘길 명령 한 건.
+
+    argv       : 원래 인자 목록 (로그·테스트에서 읽기용)
+    popen_args : subprocess 에 실제로 넘길 값 — list[str] 또는 cmd.exe 용 문자열
+    executable : lpApplicationName (cmd.exe 전체 경로). 문자열일 때만 채운다.
+    display    : 로그에 보여 줄 한 줄
+
+    왜 dataclass 인가: cmd.exe 를 거치는 명령은 리스트가 아니라 **문자열**로
+    넘겨야 하기 때문이다. 리스트로 넘기면 subprocess 가 따옴표를 `\\"` 로
+    이스케이프해 cmd.exe 가 경로를 잃는다.
+    """
+
+    argv: tuple[str, ...]
+    popen_args: object
+    executable: Optional[str] = None
+    display: str = ""
+
+    def __len__(self) -> int:
+        return len(self.argv)
+
+    def __iter__(self):
+        return iter(self.argv)
+
+    def __getitem__(self, index):
+        return self.argv[index]
+
+    @property
+    def is_shell_wrapped(self) -> bool:
+        """cmd.exe 를 거치는 명령인지."""
+        return self.executable is not None
+
+    def spawn(self, **kwargs) -> "subprocess.Popen[str]":
+        if self.executable:
+            return subprocess.Popen(self.popen_args, executable=self.executable, **kwargs)  # type: ignore[arg-type]
+        return subprocess.Popen(self.popen_args, **kwargs)  # type: ignore[arg-type]
+
+    def run(self, **kwargs) -> "subprocess.CompletedProcess[str]":
+        if self.executable:
+            return subprocess.run(self.popen_args, executable=self.executable, **kwargs)  # type: ignore[arg-type]
+        return subprocess.run(self.popen_args, **kwargs)  # type: ignore[arg-type]
+
+
+def wrap_batch_command(
+    exe: str,
+    args: Sequence[str],
+    cmd: Optional[str] = None,
+    which: Optional[Callable[[str], Optional[str]]] = None,
+) -> PreparedCommand:
+    """`.bat`/`.cmd` 를 cmd.exe 로 실행할 명령을 만든다.
+
+    넘기는 명령줄은 표준 형태인 `cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\npm.cmd" install"`
+    이다. (맨 앞·맨 뒤에 따옴표가 한 겹 더 있는 것이 정상 — /s 가 그 한 겹을 벗겨 낸다)
+    """
+    cmd_path = cmd or cmd_exe_path(which)
+    inner = windows_command_line([exe, *[str(a) for a in args]])
+    raw = f"{windows_command_line([cmd_path])} /d /s /c \"{inner}\""
+    return PreparedCommand(
+        argv=(cmd_path, "/d", "/s", "/c", inner),
+        popen_args=raw,
+        executable=cmd_path,
+        display=raw,
+    )
+
+
 def prepare_command(
     args: Sequence[str],
     os_name: Optional[str] = None,
     which: Optional[Callable[[str], Optional[str]]] = None,
-) -> list[str]:
+    cmd: Optional[str] = None,
+) -> PreparedCommand:
     """OS에 맞는 실행 명령으로 바꾼다.
 
     윈도우에서 flutter·npm·adb 는 .bat/.cmd 인 경우가 많아 그대로는 실행되지 않는다.
-    배치 파일이면 cmd.exe /c 로 감싸고, 찾은 실행 파일의 전체 경로를 쓴다.
+    배치 파일이면 cmd.exe /d /s /c 로 감싸고, 찾은 실행 파일의 전체 경로를 쓴다.
     """
     os_name = os_name or os.name
     which = which or shutil.which
-    args = [str(a) for a in args]
-    if not args:
-        return []
-    if os_name != "nt":
-        return list(args)
+    items = [str(a) for a in args]
+    if not items:
+        return PreparedCommand((), [], None, "")
 
-    exe = args[0]
+    if os_name != "nt":
+        argv = tuple(items)
+        return PreparedCommand(argv, list(items), None, display_command(items, os_name))
+
+    exe = items[0]
     resolved = which(exe) or exe
-    if resolved.lower().endswith((".bat", ".cmd")):
-        inner = subprocess.list2cmdline([resolved, *args[1:]])
-        return ["cmd.exe", "/d", "/s", "/c", inner]
-    return [resolved, *args[1:]]
+    if resolved.lower().endswith((".bat", ".cmd", ".btm")):
+        return wrap_batch_command(resolved, items[1:], cmd=cmd, which=which)
+    argv = (resolved, *items[1:])
+    return PreparedCommand(argv, list(argv), None, display_command(argv, os_name))
 
 
 def serial_args(device: Optional[str]) -> list[str]:
@@ -887,12 +1054,12 @@ class TaskRunner(threading.Thread):
                 "APK 빌드가 실패했는지 위쪽 로그를 확인해 주세요."
             )
 
-        args = prepare_command(step.args)
+        prepared = prepare_command(step.args)
         cwd = step.cwd or str(self.base_dir)
-        self.emit(("log", ("$ " + subprocess.list2cmdline(args), "cmd")))
+        self.emit(("log", ("$ " + prepared.display, "cmd")))
 
         try:
-            proc = subprocess.Popen(args, cwd=cwd, **popen_kwargs())  # type: ignore[arg-type]
+            proc = prepared.spawn(cwd=cwd, **popen_kwargs())
         except FileNotFoundError:
             raise LauncherError(
                 f"'{step.args[0]}' 명령을 찾을 수 없습니다.\n"
@@ -955,12 +1122,11 @@ class TaskRunner(threading.Thread):
         raise LauncherError(message)
 
     def _run_probe(self, probe: Probe) -> None:
-        args = prepare_command(probe.args)
+        prepared = prepare_command(probe.args)
         output = ""
         returncode = -1
         try:
-            proc = subprocess.run(
-                args,
+            proc = prepared.run(
                 **popen_kwargs(),  # type: ignore[arg-type]
                 timeout=90,
             )
@@ -1016,8 +1182,7 @@ def open_target(target: str) -> None:
 def adb_devices(timeout: float = 20.0) -> tuple[list[dict[str, str]], str]:
     """연결된 기기 목록과 오류 메시지."""
     try:
-        proc = subprocess.run(
-            prepare_command(["adb", "devices"]),
+        proc = prepare_command(["adb", "devices"]).run(
             **popen_kwargs(),  # type: ignore[arg-type]
             timeout=timeout,
         )
@@ -1199,19 +1364,18 @@ def run_command(
     raw = [str(a) for a in args]
     prepared = prepare_command(raw, os_name=os_name)
     try:
-        proc = subprocess.run(
-            prepared,
+        proc = prepared.run(
             cwd=str(cwd) if cwd is not None else None,
             timeout=timeout,
             **popen_kwargs(),  # type: ignore[arg-type]
         )
     except FileNotFoundError:
-        return CommandResult(tuple(prepared), 127, f"'{raw[0] if raw else ''}' 명령을 찾을 수 없습니다.")
+        return CommandResult(prepared.argv, 127, f"'{raw[0] if raw else ''}' 명령을 찾을 수 없습니다.")
     except subprocess.TimeoutExpired:
-        return CommandResult(tuple(prepared), 124, f"시간 초과 ({timeout:.0f}초)")
+        return CommandResult(prepared.argv, 124, f"시간 초과 ({timeout:.0f}초)")
     except OSError as exc:
-        return CommandResult(tuple(prepared), 126, f"명령을 시작하지 못했습니다: {exc}")
-    return CommandResult(tuple(prepared), proc.returncode, proc.stdout or "")
+        return CommandResult(prepared.argv, 126, f"명령을 시작하지 못했습니다: {exc}")
+    return CommandResult(prepared.argv, proc.returncode, proc.stdout or "")
 
 
 @dataclass(frozen=True)
@@ -1522,8 +1686,7 @@ def spawn_server(args: Sequence[str], cwd: Path | str, log_path: Optional[Path |
         kwargs["stdout"] = handle
         kwargs["stderr"] = subprocess.STDOUT
     try:
-        return subprocess.Popen(  # type: ignore[arg-type]
-            prepare_command(list(args)),
+        return prepare_command(list(args)).spawn(
             cwd=str(cwd) if cwd else None,
             **kwargs,
         )
@@ -1874,7 +2037,399 @@ class AutoWatcher:
 
 
 # ──────────────────────────────────────────────────────────────
-# 7. 화면 (tkinter)
+# 7. 실행기 스스로 업데이트 (Self-Update)
+#
+#     [🔄 런처 업데이트] 한 번이면 GitHub(main)의 tools/pickle-launcher 최신 파일을
+#     받아 버전을 비교하고, 새 버전이면 이 실행기 파일들을 제자리에서 바꿔 다시 실행한다.
+#     - 받는 길은 두 가지: git(sparse clone) → 안 되면 원본 파일 다운로드
+#     - 새 파일이 고장났으면 덮어쓰지 않는다 (문법 검사 → 백업 → 교체 → 실패 시 되돌림)
+# ──────────────────────────────────────────────────────────────
+
+LAUNCHER_REPO = "Kinam80/insight-now-app"
+LAUNCHER_REPO_DIR = "tools/pickle-launcher"
+LAUNCHER_FILES: tuple[str, ...] = ("pickle_launcher.py", "실행하기.bat", "run.bat", "README.md")
+LAUNCHER_VERSION_RE = re.compile(r'^APP_VERSION\s*=\s*"([0-9][0-9A-Za-z.+-]*)"', re.MULTILINE)
+
+
+def parse_app_version(text: str) -> str:
+    """파이썬 소스에서 APP_VERSION 값을 읽는다."""
+    match = LAUNCHER_VERSION_RE.search(text or "")
+    return match.group(1) if match else ""
+
+
+def version_key(text: str) -> tuple[int, ...]:
+    """'1.3.10' → (1, 3, 10). 숫자가 아닌 부분을 만나면 거기서 끊는다."""
+    numbers: list[int] = []
+    for piece in re.split(r"[.+-]", (text or "").strip()):
+        if not piece.isdigit():
+            break
+        numbers.append(int(piece))
+    return tuple(numbers)
+
+
+def is_newer_version(remote: str, current: str = APP_VERSION) -> bool:
+    """remote 가 current 보다 새 버전인지 (1.3.10 > 1.3.9).
+
+    버전을 읽지 못하면 False — 확인되지 않은 파일로 덮어쓰지 않는다.
+    """
+    remote_key, current_key = version_key(remote), version_key(current)
+    if not remote_key or not current_key:
+        return False
+    return remote_key > current_key
+
+
+@dataclass
+class LauncherUpdate:
+    """업데이트 확인 결과 한 건."""
+
+    current: str = APP_VERSION
+    remote: str = ""
+    files: dict[str, bytes] = field(default_factory=dict)
+    method: str = ""  # "git" | "http"
+    error: str = ""
+
+    @property
+    def available(self) -> bool:
+        return bool(self.files) and is_newer_version(self.remote, self.current)
+
+    @property
+    def status_text(self) -> str:
+        if self.error:
+            return "업데이트를 확인하지 못했습니다 — " + self.error
+        if not self.remote:
+            return "받은 파일에서 버전을 읽지 못했습니다."
+        if self.available:
+            return f"새 버전 v{self.remote} 이 있습니다 (지금 v{self.current})."
+        return f"이미 최신 버전(v{self.current})입니다."
+
+
+def launcher_raw_url(name: str, slug: str = LAUNCHER_REPO, folder: str = LAUNCHER_REPO_DIR) -> str:
+    """GitHub 원본(raw) 파일 주소 (한글 파일명은 퍼센트 인코딩)."""
+    from urllib.parse import quote
+
+    return f"https://raw.githubusercontent.com/{slug}/main/{folder}/{quote(name)}"
+
+
+def http_get_bytes(url: str, timeout: float = 30.0) -> bytes:
+    import urllib.request
+
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"PickleLauncher/{APP_VERSION}", "Cache-Control": "no-store"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - 고정된 GitHub 주소
+        return response.read()
+
+
+def fetch_launcher_files_via_git(
+    tmp_dir: Path | str,
+    runner: Optional[Callable[..., "CommandResult"]] = None,
+    slug: str = LAUNCHER_REPO,
+    folder: str = LAUNCHER_REPO_DIR,
+    files: Sequence[str] = LAUNCHER_FILES,
+) -> dict[str, bytes]:
+    """git 으로 도구 폴더만 받아 온다 (공개·비공개 저장소 모두, 기존 git 로그인 그대로)."""
+    run = runner or run_command
+    clone_dir = Path(tmp_dir) / "insight-now-app"
+    shutil.rmtree(clone_dir, ignore_errors=True)
+    clone = run(
+        [
+            "git",
+            "clone",
+            "--depth",
+            "1",
+            "--filter=blob:none",
+            "--sparse",
+            f"https://github.com/{slug}.git",
+            str(clone_dir),
+        ],
+        timeout=300,
+    )
+    if not clone.ok:
+        raise LauncherError("git 으로 받지 못했습니다: " + clone.reason)
+    checkout = run(["git", "-C", str(clone_dir), "sparse-checkout", "set", folder], timeout=120)
+    if not checkout.ok:
+        raise LauncherError("필요한 폴더만 꺼내지 못했습니다: " + checkout.reason)
+
+    base = clone_dir / folder
+    collected: dict[str, bytes] = {}
+    for name in files:
+        path = base / name
+        if path.is_file():
+            collected[name] = path.read_bytes()
+    if "pickle_launcher.py" not in collected:
+        raise LauncherError("받은 폴더에 pickle_launcher.py 가 없습니다.")
+    return collected
+
+
+def download_launcher_files(
+    downloader: Optional[Callable[[str], bytes]] = None,
+    slug: str = LAUNCHER_REPO,
+    folder: str = LAUNCHER_REPO_DIR,
+    files: Sequence[str] = LAUNCHER_FILES,
+) -> dict[str, bytes]:
+    """GitHub 원본 주소에서 파일을 직접 받는다 (git 이 없거나 실패했을 때)."""
+    fetch = downloader or http_get_bytes
+    collected: dict[str, bytes] = {}
+    for name in files:
+        collected[name] = fetch(launcher_raw_url(name, slug=slug, folder=folder))
+    if "pickle_launcher.py" not in collected:
+        raise LauncherError("pickle_launcher.py 를 받지 못했습니다.")
+    return collected
+
+
+def check_launcher_update(
+    runner: Optional[Callable[..., "CommandResult"]] = None,
+    downloader: Optional[Callable[[str], bytes]] = None,
+    tmp_dir: Optional[Path | str] = None,
+    current: str = APP_VERSION,
+    slug: str = LAUNCHER_REPO,
+    folder: str = LAUNCHER_REPO_DIR,
+) -> LauncherUpdate:
+    """GitHub(main)의 실행기 파일을 받아 지금 버전과 비교한다. 실패해도 예외를 던지지 않는다."""
+    errors: list[str] = []
+    files: dict[str, bytes] = {}
+    method = ""
+    temp_root = Path(tmp_dir) if tmp_dir is not None else Path(tempfile.mkdtemp(prefix="pickle-launcher-update-"))
+    try:
+        files = fetch_launcher_files_via_git(temp_root, runner=runner, slug=slug, folder=folder)
+        method = "git"
+    except Exception as exc:  # git 이 없거나 저장소가 막혔으면 다운로드로
+        errors.append("git: " + str(exc))
+        try:
+            files = download_launcher_files(downloader=downloader, slug=slug, folder=folder)
+            method = "다운로드"
+        except Exception as exc2:
+            errors.append("다운로드: " + str(exc2))
+            return LauncherUpdate(current=current, error=" / ".join(errors))
+
+    text = (files.get("pickle_launcher.py") or b"").decode("utf-8", "replace")
+    return LauncherUpdate(current=current, remote=parse_app_version(text), files=files, method=method)
+
+
+@dataclass
+class UpdateInstall:
+    """업데이트 설치 결과."""
+
+    paths: tuple[Path, ...] = ()
+    backup_dir: Optional[Path] = None
+    version: str = ""
+
+
+def install_launcher_update(
+    files: Mapping[str, bytes],
+    target_dir: Optional[Path | str] = None,
+    backup_dir: Optional[Path | str] = None,
+    names: Sequence[str] = LAUNCHER_FILES,
+) -> UpdateInstall:
+    """받은 파일로 실행기 폴더를 덮어쓴다.
+
+    - 새 pickle_launcher.py 가 문법에 맞는지 먼저 확인한다 (고장난 파일로 덮어쓰지 않는다)
+    - 바꿀 파일은 임시 폴더에 원본을 백업하고, 중간에 실패하면 전부 되돌린다
+    """
+    target = Path(target_dir) if target_dir is not None else Path(__file__).resolve().parent
+    target.mkdir(parents=True, exist_ok=True)
+    backup_root = Path(backup_dir) if backup_dir is not None else Path(tempfile.mkdtemp(prefix="pickle-launcher-backup-"))
+    backup_root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+
+    payload = {name: files[name] for name in names if name in files}
+    if not payload:
+        raise LauncherError("받은 파일이 없습니다.")
+    if "pickle_launcher.py" in payload:
+        try:
+            compile(payload["pickle_launcher.py"].decode("utf-8"), "pickle_launcher.py", "exec")
+        except (SyntaxError, UnicodeDecodeError) as exc:
+            raise LauncherError(f"받은 pickle_launcher.py 가 올바른 파이썬 파일이 아닙니다: {exc}")
+    version = parse_app_version((payload.get("pickle_launcher.py") or b"").decode("utf-8", "replace"))
+
+    originals: list[tuple[Path, Optional[bytes]]] = []
+    written: list[Path] = []
+    temporary: Optional[Path] = None
+    try:
+        for name, data in payload.items():
+            path = target / name
+            previous = path.read_bytes() if path.is_file() else None
+            if previous is not None:  # 원본은 임시 폴더에 잠깐 남겨 둔다
+                (backup_root / f"{name}.{stamp}.bak").write_bytes(previous)
+            originals.append((path, previous))
+            temporary = target / (name + ".new")
+            temporary.write_bytes(data)
+            os.replace(temporary, path)
+            temporary = None
+            written.append(path)
+    except OSError as exc:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for path, previous in reversed(originals):
+            try:
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(previous)
+            except OSError:
+                pass
+        raise LauncherError(
+            "파일을 바꾸지 못했습니다: " + str(exc) + "\n"
+            "실행기가 놓인 폴더에 쓸 수 있는 권한이 있는지 확인해 주세요. (예: Program Files 안이면 안 됩니다)"
+        )
+    return UpdateInstall(paths=tuple(written), backup_dir=backup_root, version=version)
+
+
+def relaunch_python(python: str, os_name: Optional[str] = None) -> str:
+    """업데이트 뒤 다시 실행할 파이썬 — 윈도우에서는 검은 창이 안 뜨는 pythonw 를 먼저 본다."""
+    os_name = os_name or os.name
+    if os_name == "nt" and python.lower().endswith("python.exe"):
+        candidate = python[: -len("python.exe")] + "pythonw.exe"
+        if Path(candidate).is_file():
+            return candidate
+    return python
+
+
+def relaunch_args(target_dir: Optional[Path | str] = None) -> list[str]:
+    """업데이트 뒤 실행기를 다시 띄울 인자."""
+    base = Path(target_dir) if target_dir is not None else Path(__file__).resolve().parent
+    return [relaunch_python(sys.executable), str(base / "pickle_launcher.py")]
+
+
+# ──────────────────────────────────────────────────────────────
+# 8. 내 프로젝트 목록 (한 번 실행한 프로젝트를 골라서 바로 업데이트)
+#
+#     config.json 의 "projects" 에 남긴다:
+#       {name, slug, repo_url, target_dir, mode, last_updated_at}
+#     같은 폴더 + 같은 저장소는 한 줄로 보고 시각만 새로 고친다.
+# ──────────────────────────────────────────────────────────────
+
+PROJECT_MODE_LABELS: dict[str, str] = {
+    "android": "📱 폰에 설치",
+    "web": "🌐 PC 웹",
+    "sync": "🔄 코드 받기",
+    "check": "🛠️ 점검",
+}
+PROJECT_FIELDS = ("name", "slug", "repo_url", "target_dir", "mode", "last_updated_at")
+MAX_SAVED_PROJECTS = 30
+
+
+def spec_for_slug(slug: str) -> RepoSpec:
+    """저장소 이름으로 프로젝트 사양을 찾는다 (모르는 저장소는 직접 입력 사양)."""
+    wanted = (slug or "").strip().lower()
+    for spec in REPOS:
+        if spec.slug.lower() == wanted:
+            return spec
+    return custom_spec(slug)
+
+
+def normalize_project(raw: object) -> Optional[dict[str, str]]:
+    """저장된 한 줄을 믿을 수 있는 모양으로 정리한다. 쓸 수 없으면 None."""
+    if not isinstance(raw, dict):
+        return None
+    entry = {key: str(raw.get(key) or "") for key in PROJECT_FIELDS}
+    if not entry["target_dir"] or not entry["slug"]:
+        return None
+    entry["name"] = entry["name"] or entry["slug"].split("/")[-1]
+    entry["repo_url"] = entry["repo_url"] or clone_url(entry["slug"])
+    if entry["mode"] not in PROJECT_MODE_LABELS:
+        entry["mode"] = "sync"
+    return entry
+
+
+def project_identity(entry: Mapping[str, str]) -> str:
+    """같은 폴더의 같은 저장소인지 판단하는 열쇠 (경로 대소문자·끝 구분자 무시)."""
+    folder = str(entry.get("target_dir") or "").replace("\\", "/").rstrip("/").lower()
+    return f"{str(entry.get('slug') or '').lower()}|{folder}"
+
+
+def load_projects(config: Mapping[str, object]) -> list[dict[str, str]]:
+    """설정에서 프로젝트 목록을 읽는다 (깨진 줄·중복은 버린다)."""
+    raw = config.get("projects")
+    items: list[dict[str, str]] = []
+    if not isinstance(raw, (list, tuple)):
+        return items
+    seen: set[str] = set()
+    for item in raw:
+        entry = normalize_project(item)
+        if entry is None:
+            continue
+        identity = project_identity(entry)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        items.append(entry)
+        if len(items) >= MAX_SAVED_PROJECTS:
+            break
+    return items
+
+
+def record_project(
+    config: dict[str, object],
+    *,
+    name: str,
+    slug: str,
+    target_dir: Path | str,
+    mode: str,
+    repo_url: str = "",
+    at: Optional[float] = None,
+) -> list[dict[str, str]]:
+    """실행·설치한 프로젝트를 목록 맨 앞에 남긴다 (같은 폴더·저장소는 시각만 새로)."""
+    when = time.time() if at is None else at
+    entry = normalize_project(
+        {
+            "name": name,
+            "slug": slug,
+            "repo_url": repo_url or clone_url(slug),
+            "target_dir": str(Path(str(target_dir)).expanduser()),
+            "mode": mode,
+            "last_updated_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(when)),
+        }
+    )
+    if entry is None:
+        return load_projects(config)
+    identity = project_identity(entry)
+    items = [item for item in load_projects(config) if project_identity(item) != identity]
+    items.insert(0, entry)
+    config["projects"] = items[:MAX_SAVED_PROJECTS]
+    return list(items[:MAX_SAVED_PROJECTS])
+
+
+def remove_project(config: dict[str, object], entry: Mapping[str, str]) -> list[dict[str, str]]:
+    """목록에서 한 줄을 지운다."""
+    identity = project_identity(entry)
+    items = [item for item in load_projects(config) if project_identity(item) != identity]
+    config["projects"] = items
+    return items
+
+
+def project_steps(entry: Mapping[str, str], device: Optional[str] = None) -> list[Step]:
+    """목록 한 줄의 [🔄 업데이트]가 실행할 작업 (폴더·저장소를 다시 고를 필요 없음)."""
+    slug = str(entry.get("slug") or "")
+    raw_dir = str(entry.get("target_dir") or "")
+    if not slug or not raw_dir:
+        raise LauncherError("저장된 프로젝트 정보가 올바르지 않습니다.")
+    spec = spec_for_slug(slug)
+    mode = str(entry.get("mode") or "sync")
+    if mode == "check":  # 점검은 업데이트 대상이 아니다 → 코드 받기로 대신한다
+        mode = "sync"
+    return build_steps(mode, spec, Path(raw_dir).expanduser(), device=device)
+
+
+def project_without_device_steps(steps: Sequence[Step]) -> list[Step]:
+    """연결된 폰이 없을 때: adb 설치 단계를 빼고 APK 만 만든다."""
+    kept = [step for step in steps if not (step.args and str(step.args[0]).lower() == "adb")]
+    kept.append(
+        Step(
+            kind="note",
+            title="기기 없음",
+            note="연결된 폰이 없어 APK 만 만들었습니다. 폰을 USB 로 연결한 뒤 [🔄 업데이트]를 다시 누르면 설치됩니다.",
+        )
+    )
+    return kept
+
+
+# ──────────────────────────────────────────────────────────────
+# 9. 화면 (tkinter)
 # ──────────────────────────────────────────────────────────────
 
 
@@ -1897,6 +2452,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.watcher: Optional[AutoWatcher] = None
         self.watch_on = False
         self._watch_after_id: Optional[str] = None
+        self._updating = False
+        self._project_buttons: list["ttk.Button"] = []
+        self._pending_run: Optional[dict[str, object]] = None
 
         self._build_style()
         self._build_ui()
@@ -1942,8 +2500,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     def _build_ui(self) -> None:
         root = self.root
         root.title(APP_NAME)
-        root.minsize(900, 720)
+        root.minsize(1000, 640)
         root.columnconfigure(0, weight=1)
+        root.columnconfigure(1, minsize=320)
         root.rowconfigure(5, weight=1)
 
         # 머리말
@@ -1956,7 +2515,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             text="GitHub 프로젝트를 최신으로 받아 → 안드로이드 폰에 설치하거나, PC 브라우저에서 바로 실행합니다.",
             style="Sub.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(3, 0))
-        ttk.Label(header, text=f"v{APP_VERSION}", style="Sub.TLabel").grid(row=0, column=1, sticky="e")
+
+        header_side = ttk.Frame(header)
+        header_side.grid(row=0, column=1, sticky="e")
+        self.version_var = tk.StringVar(value=f"v{APP_VERSION}")
+        ttk.Label(header_side, textvariable=self.version_var, style="Sub.TLabel").grid(row=0, column=0, padx=(0, 10))
+        self.update_button = ttk.Button(
+            header_side, text="🔄 런처 업데이트", style="Small.TButton", command=self._self_update
+        )
+        self.update_button.grid(row=0, column=1)
 
         # 1. 프로젝트 / 폴더
         project = ttk.LabelFrame(root, text=" 1. 프로젝트와 폴더 ", padding=(14, 10))
@@ -2137,6 +2704,119 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.bind("<F5>", lambda _e: self.refresh_devices())
         self.root.bind("<Escape>", lambda _e: self._stop())
 
+        self._build_projects_panel(root)
+
+    # ── 내 프로젝트 목록 ──
+    def _panel_bg(self) -> str:
+        try:
+            return str(self.root.cget("background"))
+        except Exception:  # pragma: no cover - 방어용
+            return "#f2f2f2"
+
+    def _build_projects_panel(self, parent) -> None:
+        panel = ttk.LabelFrame(parent, text=" 내 프로젝트 · 누르면 바로 업데이트 ", padding=(10, 8))
+        panel.grid(row=1, column=1, rowspan=5, sticky="nsew", padx=(0, 18), pady=(6, 6))
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+
+        self.projects_hint_var = tk.StringVar(value="")
+        ttk.Label(panel, textvariable=self.projects_hint_var, style="Sub.TLabel", wraplength=280).grid(
+            row=0, column=0, sticky="w", pady=(0, 6)
+        )
+
+        holder = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
+        holder.grid(row=1, column=0, sticky="nsew")
+        holder.columnconfigure(0, weight=1)
+        holder.rowconfigure(0, weight=1)
+        self.projects_canvas = tk.Canvas(holder, bg=self._panel_bg(), highlightthickness=0, width=296)
+        self.projects_canvas.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.projects_canvas.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.projects_canvas.configure(yscrollcommand=scroll.set)
+
+        self.projects_inner = tk.Frame(self.projects_canvas, bg=self._panel_bg())
+        self._projects_window = self.projects_canvas.create_window((0, 0), window=self.projects_inner, anchor="nw")
+        self.projects_inner.bind(
+            "<Configure>",
+            lambda _e: self.projects_canvas.configure(scrollregion=self.projects_canvas.bbox("all")),
+        )
+        self.projects_canvas.bind(
+            "<Configure>",
+            lambda e: self.projects_canvas.itemconfigure(self._projects_window, width=e.width),
+        )
+        self._refresh_projects()
+
+    def _refresh_projects(self) -> None:
+        """저장된 프로젝트 목록으로 패널을 다시 그린다."""
+        for child in self.projects_inner.winfo_children():
+            child.destroy()
+        self._project_buttons = []
+        projects = load_projects(self.config)
+        if not projects:
+            self.projects_hint_var.set("아직 기록이 없습니다. 위에서 한 번 실행하면 여기에 남고, 다음부터는 [🔄 업데이트] 한 번으로 갱신됩니다.")
+            return
+        self.projects_hint_var.set(
+            f"{len(projects)}개 · 폴더를 다시 고를 필요 없이 [🔄 업데이트]를 누르면 됩니다."
+        )
+        for entry in projects:
+            self._add_project_row(entry)
+
+    def _add_project_row(self, entry: dict[str, str]) -> None:
+        card = tk.Frame(self.projects_inner, bg=self._panel_bg(), pady=6)
+        card.pack(fill="x", padx=2)
+        card.columnconfigure(0, weight=1)
+
+        tk.Label(
+            card,
+            text=entry.get("name") or entry.get("slug") or "",
+            bg=self._panel_bg(),
+            font=(self.family, 10, "bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            card,
+            text=PROJECT_MODE_LABELS.get(entry.get("mode", ""), entry.get("mode", "")),
+            bg=self._panel_bg(),
+            font=(self.family, 9),
+            anchor="e",
+        ).grid(row=0, column=1, sticky="e")
+        tk.Label(
+            card,
+            text=entry.get("target_dir") or "",
+            bg=self._panel_bg(),
+            fg="#5b6472",
+            font=(self.family, 8),
+            anchor="w",
+            justify="left",
+            wraplength=270,
+        ).grid(row=1, column=0, columnspan=2, sticky="w")
+        tk.Label(
+            card,
+            text="마지막: " + (entry.get("last_updated_at") or "기록 없음"),
+            bg=self._panel_bg(),
+            fg="#5b6472",
+            font=(self.family, 8),
+            anchor="w",
+        ).grid(row=2, column=0, columnspan=2, sticky="w")
+
+        buttons = tk.Frame(card, bg=self._panel_bg())
+        buttons.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        update_button = ttk.Button(
+            buttons, text="🔄 업데이트", style="Small.TButton", command=lambda e=entry: self._run_saved_project(e)
+        )
+        update_button.grid(row=0, column=0)
+        self._project_buttons.append(update_button)
+        ttk.Button(
+            buttons, text="▶ 실행", style="Small.TButton", command=lambda e=entry: self._run_saved_project(e, mode="web")
+        ).grid(row=0, column=1, padx=(4, 0))
+        ttk.Button(
+            buttons, text="📂 열기", style="Small.TButton", command=lambda e=entry: self._open_saved_folder(e)
+        ).grid(row=0, column=2, padx=(4, 0))
+        ttk.Button(
+            buttons, text="✕", style="Small.TButton", command=lambda e=entry: self._forget_project(e)
+        ).grid(row=0, column=3, padx=(4, 0))
+        ttk.Separator(self.projects_inner, orient="horizontal").pack(fill="x", pady=(2, 0))
+
     # ── 상태 복원/저장 ──
     def _restore_state(self) -> None:
         labels = repo_labels()
@@ -2147,7 +2827,16 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.custom_var.set(str(self.config.get("custom_url") or ""))
         self.workdir_var.set(str(self.config.get("work_dir") or DEFAULT_CONFIG["work_dir"]))
         geometry = str(self.config.get("window_geometry") or "")
-        self.root.geometry(geometry if geometry else "1000x780")
+        if geometry:
+            self.root.geometry(geometry)
+        else:
+            width, height = 1240, 820
+            try:  # 작은 화면에서 창이 화면 밖으로 나가지 않게
+                width = min(width, max(1000, int(self.root.winfo_screenwidth()) - 80))
+                height = min(height, max(640, int(self.root.winfo_screenheight()) - 100))
+            except Exception:
+                pass
+            self.root.geometry(f"{width}x{height}")
         self._on_repo_change()
         self._update_preview()
         self._append(f"설정 파일: {self.config_path}", "info")
@@ -2262,17 +2951,55 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
             return
 
+        title = f"{ACTION_TITLES.get(action, action)} · {spec.slug}"
+        extra = [f"작업 폴더: {work_dir}"]
+        if action == "android" and device:
+            extra.append(f"설치 대상 기기: {device}")
+        self._launch_steps(
+            steps,
+            work_dir,
+            title,
+            extra=extra,
+            spec=spec,
+            mode=action,
+            record=action != "check",
+        )
+
+    def _launch_steps(
+        self,
+        steps: Sequence[Step],
+        work_dir: Path | str,
+        title: str,
+        *,
+        extra: Sequence[str] = (),
+        spec: Optional[RepoSpec] = None,
+        mode: str = "",
+        record: bool = False,
+    ) -> None:
+        """작업 목록을 실행기에 넘긴다 (직접 고른 작업·목록의 1클릭 업데이트 공통).
+
+        record=True 이면 이 프로젝트를 [내 프로젝트] 목록에 남긴다.
+        """
+        if record and spec is not None:
+            record_project(self.config, name=spec.label, slug=spec.slug, target_dir=str(work_dir), mode=mode)
+            self._pending_run = {
+                "name": spec.label,
+                "slug": spec.slug,
+                "target_dir": str(work_dir),
+                "mode": mode,
+            }
+        else:
+            self._pending_run = None
         self._save_state()
         self._append("", "plain")
-        self._append(
-            f"══════ {time.strftime('%H:%M:%S')}  {ACTION_TITLES.get(action, action)} · {spec.slug} ══════", "step"
-        )
-        self._append(f"작업 폴더: {work_dir}", "info")
-        if action == "android" and device:
-            self._append(f"설치 대상 기기: {device}", "info")
+        self._append(f"══════ {time.strftime('%H:%M:%S')}  {title} ══════", "step")
+        for line in extra:
+            self._append(line, "info")
+        if record:
+            self._refresh_projects()
 
         self._set_running(True)
-        self.status_var.set(f"⏳ {ACTION_TITLES.get(action, action)} 시작…")
+        self.status_var.set(f"⏳ {title} 시작…")
         self.runner = TaskRunner(steps, work_dir, self.queue.put)
         self.runner.start()
 
@@ -2484,6 +3211,179 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         else:
             self.device_state.configure(text=f"{len(devices)}대 연결됨 — 설치 준비 완료")
 
+    # ── 내 프로젝트 목록 동작 (1클릭 업데이트) ──
+    def _run_saved_project(self, entry: dict[str, str], mode: Optional[str] = None) -> None:
+        """저장된 줄 하나를 그 자리에서 갱신·실행한다 (폴더·저장소를 다시 고를 필요 없음)."""
+        if self.runner is not None and self.runner.is_alive():
+            messagebox.showinfo(APP_NAME, "다른 작업이 진행 중입니다.\n끝난 뒤에 눌러 주세요.", parent=self.root)
+            return
+        chosen = dict(entry)
+        if mode:
+            chosen["mode"] = mode
+        device = self._device_map.get(self.device_var.get(), "")
+        try:
+            steps = project_steps(chosen, device=device or None)
+        except LauncherError as exc:
+            messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
+            return
+
+        work_dir = Path(str(chosen.get("target_dir") or "")).expanduser()
+        slug = str(chosen.get("slug") or "")
+        extra = [f"저장된 프로젝트 · {slug}", f"작업 폴더: {work_dir}"]
+        if chosen.get("mode") == "android" and not device:
+            steps = project_without_device_steps(steps)
+            extra.append("연결된 기기가 없어 APK 만 만듭니다.")
+        title = f"{PROJECT_MODE_LABELS.get(str(chosen.get('mode')), chosen.get('mode', ''))} · {slug}"
+        self._launch_steps(
+            steps,
+            work_dir,
+            title,
+            extra=extra,
+            spec=spec_for_slug(slug),
+            mode=str(chosen.get("mode") or "sync"),
+            record=True,
+        )
+
+    def _open_saved_folder(self, entry: dict[str, str]) -> None:
+        try:
+            spec = spec_for_slug(str(entry.get("slug") or ""))
+            folder = project_path(spec, Path(str(entry.get("target_dir") or "")).expanduser())
+        except Exception as exc:  # pragma: no cover - 방어용
+            messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
+            return
+        target = folder if folder.exists() else Path(str(entry.get("target_dir") or "")).expanduser()
+        if not target.exists():
+            messagebox.showwarning(APP_NAME, "폴더가 없습니다:\n" + str(target), parent=self.root)
+            return
+        open_target(str(target))
+        self._append(f"📂 폴더를 열었습니다: {target}", "ok")
+
+    def _forget_project(self, entry: dict[str, str]) -> None:
+        name = entry.get("name") or entry.get("slug") or "이 프로젝트"
+        if not messagebox.askyesno(APP_NAME, f"'{name}' 을(를) 목록에서 지울까요?\n(PC에 받은 파일은 지우지 않습니다)", parent=self.root):
+            return
+        remove_project(self.config, entry)
+        self._save_state()
+        self._refresh_projects()
+        self._append(f"• 목록에서 지웠습니다: {name}", "info")
+
+    # ── 실행기 스스로 업데이트 ──
+    def _self_update(self) -> None:
+        if self._updating:
+            return
+        self._updating = True
+        self.update_button.configure(state="disabled")
+        self.status_var.set("⏳ 런처 업데이트를 확인하는 중…")
+        self._append("\n▶ 런처 업데이트 확인 — GitHub(main)의 최신 실행기 파일을 봅니다.", "step")
+        threading.Thread(target=self._self_update_worker, daemon=True).start()
+
+    def _self_update_worker(self) -> None:
+        try:
+            result = check_launcher_update()
+        except Exception as exc:  # pragma: no cover - 방어용
+            self.queue.put(("update", ("error", str(exc))))
+            return
+        if result.error:
+            self.queue.put(("update", ("error", result.error)))
+        elif result.available:
+            self.queue.put(("update", ("available", result)))
+        else:
+            self.queue.put(("update", ("current", result)))
+
+    def _apply_update_event(self, kind: str, payload: object) -> None:
+        self._updating = False
+        self.update_button.configure(state="normal")
+        if kind == "error":
+            self.status_var.set("⚠ 런처 업데이트 확인 실패")
+            self._append("⚠ 런처 업데이트를 확인하지 못했습니다: " + str(payload), "err")
+            messagebox.showwarning(
+                APP_NAME,
+                "런처 업데이트를 확인하지 못했습니다.\n\n" + str(payload) + "\n\n인터넷 연결과 git 설치를 확인해 주세요.",
+                parent=self.root,
+            )
+            return
+        if kind == "current":
+            result = payload  # type: LauncherUpdate
+            self.status_var.set("✅ " + result.status_text)
+            self._append("✅ " + result.status_text, "ok")
+            messagebox.showinfo(APP_NAME, result.status_text, parent=self.root)
+            return
+
+        result = payload  # type: LauncherUpdate
+        self._append(
+            f"• 새 버전 v{result.remote} 발견 (지금 v{result.current}) · {result.method} 방식으로 받음",
+            "info",
+        )
+        if not messagebox.askyesno(
+            APP_NAME,
+            f"새 버전 v{result.remote} 이 있습니다.\n지금 업데이트할까요?\n\n"
+            f"현재 v{result.current} · 실행기 파일 {len(result.files)}개를 바꿉니다.",
+            parent=self.root,
+        ):
+            self._updating = False
+            self.update_button.configure(state="normal")
+            self.status_var.set("런처 업데이트를 미뤘습니다")
+            self._append("• 업데이트를 미뤘습니다.", "warn")
+            return
+        self._install_update(result)
+
+    def _install_update(self, result: "LauncherUpdate") -> None:
+        base = Path(__file__).resolve().parent
+        try:
+            installed = install_launcher_update(result.files, target_dir=base)
+        except (LauncherError, OSError) as exc:
+            self._updating = False
+            self.update_button.configure(state="normal")
+            self._append("✖ " + str(exc), "err")
+            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+            return
+
+        self._updating = False
+        self.update_button.configure(state="normal")
+        for path in installed.paths:
+            self._append("  · 바꿈: " + str(path), "ok")
+        if installed.backup_dir:
+            self._append("  · 이전 파일 백업: " + str(installed.backup_dir), "info")
+        version = installed.version or result.remote
+        self.version_var.set(f"v{version}")
+        self.status_var.set("✅ 런처 업데이트 완료")
+        self._append(f"✅ 런처를 v{version} 로 업데이트했습니다.", "ok")
+        if messagebox.askyesno(
+            APP_NAME,
+            f"업데이트 완료 (v{version}).\n지금 실행기를 다시 시작할까요?\n\n(다시 시작하면 새 버전으로 열립니다)",
+            parent=self.root,
+        ):
+            self._restart_launcher(base)
+
+    def _restart_launcher(self, base: Path) -> None:
+        try:
+            subprocess.Popen(
+                relaunch_args(base),
+                cwd=str(base),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0,
+                close_fds=True,
+            )
+        except OSError as exc:
+            self._append("⚠ 다시 시작하지 못했습니다: " + str(exc), "err")
+            messagebox.showwarning(
+                APP_NAME,
+                "다시 시작하지 못했습니다. 실행하기.bat 을 다시 더블클릭해 주세요.\n\n" + str(exc),
+                parent=self.root,
+            )
+            return
+        self._append("🔁 새 버전으로 다시 시작합니다.", "ok")
+        self._shutdown()
+
+    def _shutdown(self) -> None:
+        if self.watcher is not None:
+            self._cancel_watch_timer()
+            self.watcher.close()
+        self._save_state()
+        self.root.destroy()
+
     # ── 큐 처리 ──
     def _drain_queue(self) -> None:
         try:
@@ -2505,6 +3405,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     self._apply_devices(devices, error, previous)
                 elif kind == "watch":
                     self._apply_watch_result(payload)  # type: ignore[arg-type]
+                elif kind == "update":
+                    event, data = payload  # type: ignore[misc]
+                    self._apply_update_event(str(event), data)
                 elif kind == "done":
                     ok, message = payload  # type: ignore[misc]
                     self._finish(bool(ok), str(message))
@@ -2514,6 +3417,19 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     def _finish(self, ok: bool, message: str) -> None:
         self._set_running(False)
+        if ok and self._pending_run:
+            # 끝까지 성공했으면 '마지막 업데이트' 시각을 다시 한 번 맞춘다
+            pending = self._pending_run
+            record_project(
+                self.config,
+                name=str(pending.get("name") or ""),
+                slug=str(pending.get("slug") or ""),
+                target_dir=str(pending.get("target_dir") or ""),
+                mode=str(pending.get("mode") or "sync"),
+            )
+            self._pending_run = None
+            self._save_state()
+            self._refresh_projects()
         if ok:
             self.status_var.set("✅ 완료 — " + message)
             self._append("\n✅ " + message, "ok")
@@ -2529,6 +3445,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     def _set_running(self, running: bool) -> None:
         for button in self._action_buttons:
             button.configure(state="disabled" if running else "normal")
+        for button in getattr(self, "_project_buttons", []):
+            button.configure(state="disabled" if running else "normal")
+        if hasattr(self, "update_button"):
+            self.update_button.configure(state="disabled" if running or self._updating else "normal")
         self.stop_button.configure(state="normal" if running else "disabled")
         if running:
             self.progress.start(12)
@@ -2575,7 +3495,7 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     print("환경 점검  :")
     for probe in env_probes():
         try:
-            proc = subprocess.run(prepare_command(probe.args), **popen_kwargs(), timeout=90)  # type: ignore[arg-type]
+            proc = prepare_command(probe.args).run(**popen_kwargs(), timeout=90)  # type: ignore[arg-type]
             ok, message = summarize_probe(probe, proc.returncode, proc.stdout or "")
         except FileNotFoundError:
             ok, message = summarize_probe(probe, 127, "")

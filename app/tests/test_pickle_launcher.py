@@ -324,26 +324,225 @@ def test_check_steps_cover_required_tools():
     assert {"git", "python", "flutter", "adb", "node"} <= set(probes)
 
 
-def test_prepare_command_wraps_batch_files_on_windows():
-    args = pl.prepare_command(
-        ["flutter", "build", "apk", "--release"],
+def _cmd_remainder_after_slash_c(command_line: str) -> str:
+    """cmd.exe /s /c 뒤의 문자열을 꺼내고 /s 규칙(바깥 따옴표 한 겹 벗기기)을 적용한다."""
+    marker = " /d /s /c "
+    index = command_line.find(marker)
+    assert index >= 0, command_line
+    remainder = command_line[index + len(marker) :]
+    if remainder.startswith('"'):
+        assert remainder.endswith('"'), remainder
+        remainder = remainder[1:-1]
+    return remainder
+
+
+def _windows_argv(command_line: str) -> list[str]:
+    """CommandLineToArgvW 규칙으로 명령줄을 인자 목록으로 나눈다 (테스트용 구현)."""
+    args: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    started = False
+    for ch in command_line:
+        if ch == '"':
+            backslashes = 0
+            while current and current[-1] == "\\":
+                current.pop()
+                backslashes += 1
+            current.append("\\" * (backslashes // 2))
+            if backslashes % 2:
+                current.append('"')
+            else:
+                in_quotes = not in_quotes
+            started = True
+            continue
+        if ch == " " and not in_quotes:
+            if started or current:
+                args.append("".join(current))
+                current = []
+                started = False
+            continue
+        current.append(ch)
+        started = True
+    if started or current:
+        args.append("".join(current))
+    return args
+
+
+def test_prepare_command_batch_hands_cmd_a_string_with_one_extra_quote_layer():
+    prepared = pl.prepare_command(
+        ["npm", "install"],
         os_name="nt",
-        which=lambda name: r"C:\flutter\bin\flutter.bat",
+        which=lambda name: r"C:\Program Files\nodejs\npm.cmd",
+        cmd=r"C:\Windows\system32\cmd.exe",
     )
-    assert args[0].lower() == "cmd.exe"
-    assert args[1:4] == ["/d", "/s", "/c"]
-    assert "flutter.bat" in args[4]
-    assert "build apk --release" in args[4]
+    assert prepared.executable == r"C:\Windows\system32\cmd.exe"
+    assert isinstance(prepared.popen_args, str)  # 리스트로 넘기면 따옴표가 이스케이프된다
+    assert prepared.popen_args == (
+        'C:\\Windows\\system32\\cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\npm.cmd" install"'
+    )
+    assert '\\"' not in prepared.popen_args  # 역슬래시 이스케이프된 따옴표가 없다
+    assert prepared.argv[0] == r"C:\Windows\system32\cmd.exe"
+    assert list(prepared.argv[1:4]) == ["/d", "/s", "/c"]
+    assert prepared.display == prepared.popen_args
 
 
-def test_prepare_command_uses_full_exe_path_on_windows():
-    args = pl.prepare_command(["git", "status"], os_name="nt", which=lambda name: r"C:\Program Files\Git\cmd\git.exe")
-    assert args == [r"C:\Program Files\Git\cmd\git.exe", "status"]
+@pytest.mark.parametrize(
+    "exe,args",
+    [
+        (r"C:\Program Files\nodejs\npm.cmd", ["install"]),
+        (r"C:\Program Files\nodejs\npm.cmd", ["run", "build"]),
+        (r"C:\Program Files\nodejs\npx.cmd", ["vite", "--port", "5173"]),
+        (r"C:\Program Files\flutter\bin\flutter.bat", ["build", "apk", "--release"]),
+        (r"C:\Program Files\flutter\bin\flutter.bat", ["pub", "get"]),
+        (r"C:\flutter\bin\flutter.bat", ["build", "apk"]),
+        (r"D:\내 도구\npm.cmd", ["install"]),
+    ],
+)
+def test_cmd_wrapper_keeps_exe_and_args_as_single_tokens(exe, args):
+    """cmd.exe /s /c 를 거친 뒤에도 실행 파일 경로와 인자가 그대로 살아 있어야 한다."""
+    prepared = pl.prepare_command([exe, *args], os_name="nt", which=lambda name: name, cmd="cmd.exe")
+    assert '\\"' not in str(prepared.popen_args)
+    remainder = _cmd_remainder_after_slash_c(str(prepared.popen_args))
+    assert _windows_argv(remainder) == [exe, *args]
+
+
+def test_cmd_wrapper_keeps_spaced_arguments_whole():
+    """APK 경로에 사용자 이름·공백·한글이 섞여도 한 인자로 전달된다."""
+    apk = r"C:\Users\권 기남\AppData\Local\app-release.apk"
+    prepared = pl.prepare_command(
+        ["adb", "-s", "R3CT90", "install", "-r", apk],
+        os_name="nt",
+        which=lambda name: r"C:\Program Files\platform-tools\adb.cmd",
+        cmd="cmd.exe",
+    )
+    remainder = _cmd_remainder_after_slash_c(str(prepared.popen_args))
+    assert _windows_argv(remainder) == [
+        r"C:\Program Files\platform-tools\adb.cmd",
+        "-s",
+        "R3CT90",
+        "install",
+        "-r",
+        apk,
+    ]
+
+
+def test_prepare_command_uses_full_exe_path_on_windows_without_cmd():
+    prepared = pl.prepare_command(
+        ["git", "status"],
+        os_name="nt",
+        which=lambda name: r"C:\Program Files\Git\cmd\git.exe",
+    )
+    assert prepared.executable is None
+    assert prepared.popen_args == [r"C:\Program Files\Git\cmd\git.exe", "status"]
+
+
+def test_windows_exe_path_with_spaces_is_passed_as_one_argument():
+    prepared = pl.prepare_command(
+        ["git", "clone", "--depth", "1", "https://github.com/Kinam80/insight-now-app.git", r"C:\내 작업\repo"],
+        os_name="nt",
+        which=lambda name: r"C:\Program Files\Git\cmd\git.exe",
+    )
+    line = pl.windows_command_line(prepared.popen_args)  # type: ignore[arg-type]
+    assert '\\"' not in line
+    assert _windows_argv(line) == [
+        r"C:\Program Files\Git\cmd\git.exe",
+        "clone",
+        "--depth",
+        "1",
+        "https://github.com/Kinam80/insight-now-app.git",
+        r"C:\내 작업\repo",
+    ]
+
+
+def test_windows_command_line_quotes_cmd_metacharacters():
+    line = pl.windows_command_line(["cmd", "a&b", "c|d", "e^f", "plain"])
+    assert _windows_argv(line) == ["cmd", "a&b", "c|d", "e^f", "plain"]
 
 
 def test_prepare_command_passthrough_on_posix():
-    args = pl.prepare_command(["git", "status"], os_name="posix", which=lambda name: "/usr/bin/git")
-    assert args == ["git", "status"]
+    prepared = pl.prepare_command(["git", "status"], os_name="posix", which=lambda name: "/usr/bin/git")
+    assert prepared.popen_args == ["git", "status"]
+    assert prepared.executable is None
+    assert prepared.display == "git status"
+
+
+def test_cmd_exe_path_prefers_comspec(monkeypatch, tmp_path):
+    fake = tmp_path / "cmd.exe"
+    fake.write_bytes(b"")
+    monkeypatch.setenv("COMSPEC", str(fake))
+    assert pl.cmd_exe_path() == str(fake)
+
+
+def test_cmd_exe_path_falls_back_to_plain_name(monkeypatch):
+    monkeypatch.delenv("COMSPEC", raising=False)
+    monkeypatch.delenv("ComSpec", raising=False)
+    monkeypatch.setattr(pl.shutil, "which", lambda name: None)
+    assert pl.cmd_exe_path(exists=lambda path: False) == "cmd.exe"
+
+
+def test_task_runner_spawns_a_raw_string_for_batch_commands(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class FakeProc:
+        stdout = iter(())
+        pid = 4242
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return FakeProc()
+
+    monkeypatch.setattr(pl.subprocess, "Popen", fake_popen)
+    real_prepare = pl.prepare_command
+    monkeypatch.setattr(
+        pl,
+        "prepare_command",
+        lambda args, **kwargs: real_prepare(
+            args, os_name="nt", which=lambda name: r"C:\Program Files\nodejs\npm.cmd", cmd="cmd.exe"
+        ),
+    )
+    emitted: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([], ".", lambda event: emitted.append(event))
+    runner._run_cmd(pl.Step(kind="cmd", title="npm install", args=["npm", "install"]))
+
+    assert isinstance(captured["args"], str)
+    assert str(captured["args"]).startswith('cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\npm.cmd" install"')
+    assert captured["kwargs"].get("executable") == "cmd.exe"  # type: ignore[union-attr]
+    log_lines = [payload[0] for kind, payload in emitted if kind == "log"]
+    assert any(line.startswith("$ cmd.exe /d /s /c") for line in log_lines)
+    assert not any('\\"' in line for line in log_lines)
+
+
+def test_run_command_passes_a_raw_string_for_batch_commands(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout="ok")
+
+    monkeypatch.setattr(pl.subprocess, "run", fake_run)
+    real_prepare = pl.prepare_command
+    monkeypatch.setattr(
+        pl,
+        "prepare_command",
+        lambda args, **kwargs: real_prepare(
+            args, os_name="nt", which=lambda name: r"C:\Program Files\nodejs\npm.cmd", cmd="cmd.exe"
+        ),
+    )
+    result = pl.run_command(["npm", "install"])
+
+    assert result.ok
+    assert result.args[0] == "cmd.exe"
+    assert isinstance(captured["args"], str)
+    assert '\\"' not in str(captured["args"])
 
 
 def test_serial_args():
@@ -1717,3 +1916,400 @@ def test_venv_step_uses_current_python(tmp_path):
 def test_env_probe_uses_current_python():
     probe = next(p for p in pl.env_probes() if p.name == "python")
     assert probe.args[0] == pl.python_executable()
+
+
+# ──────────────────────────────────────────────────────────────
+# 실행기 스스로 업데이트 (🔄 런처 업데이트)
+# ──────────────────────────────────────────────────────────────
+
+
+def _write_remote_launcher(tmp_root: Path, version: str = "9.9.9") -> None:
+    """sparse clone 이 만들어 줬을 파일들을 미리 만들어 둔다."""
+    folder = tmp_root / "insight-now-app" / "tools" / "pickle-launcher"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "pickle_launcher.py").write_bytes(f'#!/usr/bin/env python3\nAPP_VERSION = "{version}"\n'.encode("utf-8"))
+    (folder / "run.bat").write_bytes(b"@echo off\r\n")
+    (folder / "\uc2e4\ud589\ud558\uae30.bat").write_bytes(b"@echo off\r\n")
+
+
+def test_parse_app_version_reads_the_module_constant():
+    assert pl.parse_app_version('APP_VERSION = "1.3.0"\n') == "1.3.0"
+    assert pl.parse_app_version('x = 1\nAPP_VERSION = "2.0.0rc1"\n') == "2.0.0rc1"
+    assert pl.parse_app_version("no version here") == ""
+
+
+def test_version_compare_handles_multi_digit_parts():
+    assert pl.version_key("1.3.10") == (1, 3, 10)
+    assert pl.is_newer_version("1.3.10", "1.3.9")
+    assert pl.is_newer_version("2.0.0", "1.9.9")
+    assert not pl.is_newer_version("1.3.0", "1.3.0")
+    assert not pl.is_newer_version("1.2.9", "1.3.0")
+    # 버전을 읽지 못하면 새 버전이라고 하지 않는다 (엉뚱한 덮어쓰기 방지)
+    assert not pl.is_newer_version("", "1.3.0")
+
+
+def test_check_launcher_update_uses_a_sparse_git_clone(tmp_path):
+    commands: list[list[str]] = []
+
+    def fake_runner(args, cwd=None, timeout=None, os_name=None):
+        commands.append([str(a) for a in args])
+        if "clone" in args:
+            _write_remote_launcher(tmp_path)
+        return pl.CommandResult(tuple(args), 0, "")
+
+    result = pl.check_launcher_update(runner=fake_runner, tmp_dir=tmp_path, current="1.3.0")
+
+    assert result.method == "git"
+    assert result.remote == "9.9.9"
+    assert result.available
+    assert "새 버전 v9.9.9" in result.status_text
+    assert "pickle_launcher.py" in result.files and "run.bat" in result.files
+
+    clone = commands[0]
+    assert clone[:2] == ["git", "clone"]
+    assert "--depth" in clone and "--sparse" in clone
+    assert "--filter=blob:none" in clone
+    assert commands[1][:5] == ["git", "-C", str(tmp_path / "insight-now-app"), "sparse-checkout", "set"]
+    assert commands[1][5] == "tools/pickle-launcher"
+
+
+def test_check_launcher_update_reports_already_latest(tmp_path):
+    def fake_runner(args, cwd=None, timeout=None, os_name=None):
+        if "clone" in args:
+            _write_remote_launcher(tmp_path, version="1.3.0")
+        return pl.CommandResult(tuple(args), 0, "")
+
+    result = pl.check_launcher_update(runner=fake_runner, tmp_dir=tmp_path, current="1.3.0")
+
+    assert not result.available
+    assert result.status_text == "이미 최신 버전(v1.3.0)입니다."
+
+
+def test_check_launcher_update_falls_back_to_raw_download():
+    def broken_runner(args, cwd=None, timeout=None, os_name=None):
+        return pl.CommandResult(tuple(args), 128, "fatal: could not read from remote")
+
+    seen: list[str] = []
+
+    def fake_download(url):
+        seen.append(url)
+        return b'APP_VERSION = "2.0.0"\n' if url.endswith("pickle_launcher.py") else b"x"
+
+    result = pl.check_launcher_update(runner=broken_runner, downloader=fake_download, current="1.3.0")
+
+    assert result.method == "다운로드"
+    assert result.remote == "2.0.0"
+    assert result.available
+    assert any(url.startswith("https://raw.githubusercontent.com/Kinam80/insight-now-app/main/") for url in seen)
+    # 한글 파일명은 퍼센트 인코딩해서 받는다
+    assert any("%" in url for url in seen if url.endswith(".bat"))
+
+
+def test_check_launcher_update_reports_error_when_both_routes_fail():
+    def broken_runner(args, cwd=None, timeout=None, os_name=None):
+        return pl.CommandResult(tuple(args), 1, "boom")
+
+    def broken_download(url):
+        raise OSError("network down")
+
+    result = pl.check_launcher_update(runner=broken_runner, downloader=broken_download)
+
+    assert result.error
+    assert not result.files
+    assert not result.available
+    assert "업데이트를 확인하지 못했습니다" in result.status_text
+
+
+def test_install_launcher_update_overwrites_files_and_keeps_backups(tmp_path):
+    target = tmp_path / "launcher"
+    target.mkdir()
+    (target / "pickle_launcher.py").write_bytes(b'APP_VERSION = "1.2.0"\n')
+    (target / "run.bat").write_bytes(b"old")
+
+    files = {"pickle_launcher.py": b'APP_VERSION = "1.3.0"\n', "run.bat": b"new"}
+    installed = pl.install_launcher_update(files, target_dir=target, backup_dir=tmp_path / "backup")
+
+    assert installed.version == "1.3.0"
+    assert (target / "pickle_launcher.py").read_bytes() == b'APP_VERSION = "1.3.0"\n'
+    assert (target / "run.bat").read_bytes() == b"new"
+    backup_names = [p.name for p in (tmp_path / "backup").iterdir()]
+    assert any(name.startswith("pickle_launcher.py") and name.endswith(".bak") for name in backup_names)
+    assert (tmp_path / "backup" / next(n for n in backup_names if n.startswith("pickle_launcher.py"))).read_bytes() == (
+        b'APP_VERSION = "1.2.0"\n'
+    )
+    assert not list(target.glob("*.new"))
+
+
+def test_install_launcher_update_adds_files_that_did_not_exist(tmp_path):
+    target = tmp_path / "launcher"
+    installed = pl.install_launcher_update({"README.md": b"hello"}, target_dir=target, backup_dir=tmp_path / "bk")
+    assert (target / "README.md").read_bytes() == b"hello"
+    assert installed.paths == (target / "README.md",)
+
+
+def test_install_launcher_update_refuses_a_broken_python_file(tmp_path):
+    target = tmp_path / "launcher"
+    target.mkdir()
+    (target / "pickle_launcher.py").write_bytes(b'APP_VERSION = "1.2.0"\n')
+    (target / "run.bat").write_bytes(b"old")
+
+    with pytest.raises(pl.LauncherError):
+        pl.install_launcher_update(
+            {"pickle_launcher.py": b"def broken(:\n", "run.bat": b"new"},
+            target_dir=target,
+            backup_dir=tmp_path / "bk",
+        )
+
+    assert (target / "pickle_launcher.py").read_bytes() == b'APP_VERSION = "1.2.0"\n'
+    assert (target / "run.bat").read_bytes() == b"old"  # 하나도 바뀌지 않았다
+
+
+def test_install_launcher_update_restores_everything_when_a_write_fails(tmp_path, monkeypatch):
+    target = tmp_path / "launcher"
+    target.mkdir()
+    (target / "pickle_launcher.py").write_bytes(b'APP_VERSION = "1.2.0"\n')
+    (target / "run.bat").write_bytes(b"old")
+
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def flaky_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("다른 프로그램이 파일을 쓰고 있습니다")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(pl.os, "replace", flaky_replace)
+    with pytest.raises(pl.LauncherError):
+        pl.install_launcher_update(
+            {"pickle_launcher.py": b'APP_VERSION = "9.9.9"\n', "run.bat": b"new"},
+            target_dir=target,
+            backup_dir=tmp_path / "bk",
+        )
+
+    assert (target / "pickle_launcher.py").read_bytes() == b'APP_VERSION = "1.2.0"\n'
+    assert (target / "run.bat").read_bytes() == b"old"
+    assert not list(target.glob("*.new"))
+
+
+def test_relaunch_args_point_at_the_new_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl.sys, "executable", "/usr/bin/python3")
+    args = pl.relaunch_args(tmp_path)
+    assert args[0] == "/usr/bin/python3"
+    assert args[1] == str(tmp_path / "pickle_launcher.py")
+
+
+def test_relaunch_python_prefers_pythonw_on_windows(tmp_path):
+    pythonw = tmp_path / "pythonw.exe"
+    pythonw.write_bytes(b"")
+    assert pl.relaunch_python(str(tmp_path / "python.exe"), os_name="nt") == str(pythonw)
+    assert pl.relaunch_python("/usr/bin/python3", os_name="posix") == "/usr/bin/python3"
+
+
+# ──────────────────────────────────────────────────────────────
+# 내 프로젝트 목록 (저장 · 1클릭 업데이트)
+# ──────────────────────────────────────────────────────────────
+
+
+def _entry(**overrides):
+    entry = {
+        "name": "인사이트 나우 앱",
+        "slug": "Kinam80/insight-now-app",
+        "repo_url": "https://github.com/Kinam80/insight-now-app.git",
+        "target_dir": r"C:\dev",
+        "mode": "android",
+        "last_updated_at": "2026-12-05 00:00",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def test_record_project_keeps_one_row_per_folder_and_repo():
+    config: dict[str, object] = {}
+    pl.record_project(
+        config, name="인사이트 나우 앱", slug="Kinam80/insight-now-app", target_dir=r"C:\dev", mode="android", at=1_700_000_000
+    )
+    pl.record_project(
+        config, name="MBTI 심리 게임", slug="Kinam80/behavior-mbti-game", target_dir=r"C:\dev", mode="web", at=1_700_000_100
+    )
+    items = pl.load_projects(config)
+    assert [item["name"] for item in items] == ["MBTI 심리 게임", "인사이트 나우 앱"]
+
+    # 같은 저장소·같은 폴더(대소문자·끝 구분자만 다름)는 새 줄을 만들지 않는다
+    pl.record_project(
+        config, name="인사이트 나우 앱", slug="Kinam80/insight-now-app", target_dir="c:/DEV/", mode="web", at=1_700_003_600
+    )
+    items = pl.load_projects(config)
+    assert len(items) == 2
+    assert items[0]["slug"] == "Kinam80/insight-now-app"
+    assert items[0]["mode"] == "web"
+    assert items[0]["last_updated_at"] == time.strftime("%Y-%m-%d %H:%M", time.localtime(1_700_003_600))
+
+
+def test_record_project_fills_repo_url_and_sane_mode():
+    config: dict[str, object] = {}
+    items = pl.record_project(config, name="", slug="Kinam80/x", target_dir="~/x", mode="nonsense")
+    assert items[0]["name"] == "x"
+    assert items[0]["repo_url"] == "https://github.com/Kinam80/x.git"
+    assert items[0]["mode"] == "sync"
+
+
+def test_load_projects_ignores_broken_and_duplicate_rows():
+    config = {
+        "projects": [
+            _entry(name="a", slug="o/a", target_dir=r"C:\a"),
+            _entry(name="a2", slug="o/a", target_dir=r"c:\A\\"),
+            {"slug": "o/b"},  # 폴더가 없다
+            "broken",
+            _entry(name="c", slug="o/c", target_dir=r"C:\c", mode="weird"),
+        ]
+    }
+    items = pl.load_projects(config)
+    assert [item["name"] for item in items] == ["a", "c"]
+    assert items[1]["mode"] == "sync"
+
+
+def test_remove_project_deletes_only_that_row():
+    config: dict[str, object] = {}
+    pl.record_project(config, name="a", slug="o/a", target_dir=r"C:\a", mode="sync")
+    pl.record_project(config, name="b", slug="o/b", target_dir=r"C:\b", mode="sync")
+
+    entry = pl.load_projects(config)[1]
+    remaining = pl.remove_project(config, entry)
+
+    assert [item["name"] for item in remaining] == ["b"]
+    assert [item["name"] for item in pl.load_projects(config)] == ["b"]
+
+
+def test_projects_survive_the_config_roundtrip(tmp_path):
+    path = tmp_path / "config.json"
+    config = dict(pl.DEFAULT_CONFIG)
+    pl.record_project(
+        config,
+        name="인사이트 나우 앱",
+        slug="Kinam80/insight-now-app",
+        target_dir=r"C:\내 작업\dev",
+        mode="android",
+    )
+    pl.save_config(config, path)
+
+    loaded = pl.load_config(path)
+    assert loaded["projects"][0]["target_dir"] == r"C:\내 작업\dev"
+    assert loaded["projects"][0]["mode"] == "android"
+    # 기본값의 빈 목록을 그대로 쓰지 않는다
+    assert pl.DEFAULT_CONFIG["projects"] == []
+
+
+def test_project_steps_rebuild_the_saved_action(tmp_path):
+    entry = _entry(target_dir=str(tmp_path))
+    steps = pl.project_steps(entry, device="R3CT90")
+
+    titles = [step.title for step in steps]
+    assert any("git clone" in title for title in titles)
+    assert any("APK" in title for title in titles)
+    assert any(list(step.args[:1]) == ["adb"] for step in steps)
+    assert any(step.args[:3] == [step.args[0], "-s", "R3CT90"] for step in steps if list(step.args[:1]) == ["adb"])
+
+
+def test_project_steps_for_unknown_repo_only_syncs(tmp_path):
+    entry = _entry(name="x", slug="someone/other-r", target_dir=str(tmp_path), mode="sync")
+    steps = pl.project_steps(entry)
+    assert any("git clone" in (step.title or "") for step in steps)
+
+
+def test_project_steps_rejects_a_broken_entry():
+    with pytest.raises(pl.LauncherError):
+        pl.project_steps({"name": "x", "slug": "", "target_dir": "", "mode": "sync"})
+
+
+def test_project_without_device_steps_drops_adb_calls(tmp_path):
+    steps = pl.project_steps(_entry(target_dir=str(tmp_path)), device=None)
+    trimmed = pl.project_without_device_steps(steps)
+
+    assert not any(list(step.args[:1]) == ["adb"] for step in trimmed)
+    assert any(step.kind == "note" for step in trimmed)
+
+
+def test_gui_updates_a_saved_project_without_repicking_the_folder(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    captured: dict[str, object] = {}
+
+    def fake_build_steps(action, spec, work_dir, device=None):
+        captured.update(action=action, slug=spec.slug, work_dir=str(work_dir), device=device)
+        return [pl.Step(kind="note", note="갱신 완료")]
+
+    monkeypatch.setattr(pl, "build_steps", fake_build_steps)
+
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path / "other")
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    entry = _entry(target_dir=str(tmp_path / "dev"), mode="sync")
+    app.config["projects"] = [entry]
+    app._refresh_projects()
+    assert app.projects_inner.children  # 목록 줄이 그려졌다
+
+    app._run_saved_project(entry)
+    assert app.runner is not None
+    app.runner.join(60)
+    app._drain_queue()
+
+    # 작업 폴더를 다시 고르지 않고 저장된 위치·모드로 실행했다
+    assert captured["work_dir"] == str(tmp_path / "dev")
+    assert captured["slug"] == "Kinam80/insight-now-app"
+    assert captured["action"] == "sync"
+    assert "완료" in app.status_var.get()
+    assert pl.load_projects(app.config)[0]["slug"] == "Kinam80/insight-now-app"
+
+
+def test_gui_self_update_reports_already_latest(tmp_path, monkeypatch):
+    popups = fake_tk.install(monkeypatch, pl)
+    monkeypatch.setattr(
+        pl,
+        "check_launcher_update",
+        lambda **kwargs: pl.LauncherUpdate(current=pl.APP_VERSION, remote=pl.APP_VERSION, files={"pickle_launcher.py": b""}),
+    )
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app._self_update()
+    for _ in range(50):
+        app._drain_queue()
+        if not app._updating:
+            break
+        time.sleep(0.02)
+
+    assert popups.last == "info"
+    assert pl.APP_VERSION in app.status_var.get()
+    assert "최신" in app.log.content
+
+
+def test_gui_self_update_installs_and_offers_restart(tmp_path, monkeypatch):
+    popups = fake_tk.install(monkeypatch, pl)
+    remote = b'APP_VERSION = "9.9.9"\n'
+    monkeypatch.setattr(
+        pl,
+        "check_launcher_update",
+        lambda **kwargs: pl.LauncherUpdate(current="1.3.0", remote="9.9.9", files={"pickle_launcher.py": remote}, method="git"),
+    )
+    launched: list[list[str]] = []
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda args, **kwargs: launched.append(list(args)))
+
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    # 이 테스트에서는 실행기 파일을 임시 폴더에 바꿔 쓴다 (진짜 실행기 파일은 건드리지 않는다)
+    monkeypatch.setattr(pl, "__file__", str(tmp_path / "launcher" / "pickle_launcher.py"))
+    (tmp_path / "launcher").mkdir()
+    (tmp_path / "launcher" / "pickle_launcher.py").write_bytes(b'APP_VERSION = "1.3.0"\n')
+
+    app._self_update()
+    for _ in range(50):
+        app._drain_queue()
+        if not app._updating:
+            break
+        time.sleep(0.02)
+
+    assert (tmp_path / "launcher" / "pickle_launcher.py").read_bytes() == remote
+    assert launched and launched[0][1].endswith("pickle_launcher.py")
+    assert "9.9.9" in app.version_var.get()
