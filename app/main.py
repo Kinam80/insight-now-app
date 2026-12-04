@@ -440,16 +440,17 @@ async def startup_event():
             max_instances=1,
             coalesce=True,
         )
-        for job_id, hour, edition in (
-            ("refresh_daily_reports_pre_open", 8, "pre_open"),
-            ("refresh_daily_reports_intraday", 12, "intraday"),
-            ("refresh_daily_reports_closing", 15, "closing_next_day"),
+        # 장마감 브리핑은 정규장 마감(15:30) 뒤에 발행해야 '마감 확정 수치'를 쓸 수 있습니다.
+        for job_id, hour, minute, edition in (
+            ("refresh_daily_reports_pre_open", 8, 5, "pre_open"),
+            ("refresh_daily_reports_intraday", 12, 5, "intraday"),
+            ("refresh_daily_reports_closing", 15, 35, "closing_next_day"),
         ):
             automation_scheduler.add_job(
                 refresh_daily_reports_in_background,
                 trigger="cron",
                 hour=hour,
-                minute=5,
+                minute=minute,
                 id=job_id,
                 kwargs={"force": True, "edition": edition},
                 replace_existing=True,

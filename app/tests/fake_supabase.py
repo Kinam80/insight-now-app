@@ -69,6 +69,7 @@ class FakeQuery:
         self.update_payload: dict[str, Any] | None = None
         self.order_by: tuple[str, bool] | None = None
         self.limit_value: int | None = None
+        self.range_values: tuple[int, int] | None = None
         self.delete_mode = False
         self.delete_returning = "representation"
 
@@ -114,6 +115,12 @@ class FakeQuery:
 
     def limit(self, value: int) -> "FakeQuery":
         self.limit_value = value
+        return self
+
+    def range(self, start: int, end: int) -> "FakeQuery":
+        """PostgREST의 range(양끝 포함) 페이지네이션을 흉내 냅니다."""
+        self.range_values = (start, end)
+        self.limit_value = end - start + 1
         return self
 
     def execute(self) -> FakeResponse:
@@ -169,23 +176,32 @@ class FakeQuery:
             return FakeResponse(removed if keep_body else [], count=len(removed))
 
         if self.insert_payload is not None:
-            payload = dict(self.insert_payload)
-            payload.setdefault("id", db.next_id(self.table))
-            payload.setdefault("created_at", datetime.now(timezone.utc).isoformat())
-            if self.table == "point_ledger":
-                payload.setdefault("status", "posted")
-            if self.table == "point_ledger" and payload.get("dedupe_key"):
-                for existing in rows:
-                    if existing.get("dedupe_key") == payload["dedupe_key"]:
-                        raise Exception(
-                            {
-                                "code": "23505",
-                                "message": "duplicate key value violates unique constraint "
-                                "\"point_ledger_dedupe_key_idx\"",
-                            }
-                        )
-            rows.append(payload)
-            return FakeResponse([dict(payload)])
+            # 한 번에 여러 행을 넣는 일괄 insert도 지원합니다.
+            payloads = (
+                list(self.insert_payload)
+                if isinstance(self.insert_payload, list)
+                else [self.insert_payload]
+            )
+            inserted_rows: list[dict[str, Any]] = []
+            for raw in payloads:
+                payload = dict(raw)
+                payload.setdefault("id", db.next_id(self.table))
+                payload.setdefault("created_at", datetime.now(timezone.utc).isoformat())
+                if self.table == "point_ledger":
+                    payload.setdefault("status", "posted")
+                if self.table == "point_ledger" and payload.get("dedupe_key"):
+                    for existing in rows:
+                        if existing.get("dedupe_key") == payload["dedupe_key"]:
+                            raise Exception(
+                                {
+                                    "code": "23505",
+                                    "message": "duplicate key value violates unique constraint "
+                                    "\"point_ledger_dedupe_key_idx\"",
+                                }
+                            )
+                rows.append(payload)
+                inserted_rows.append(dict(payload))
+            return FakeResponse(inserted_rows)
 
         if self.update_payload is not None:
             updated = []
@@ -200,7 +216,11 @@ class FakeQuery:
             column, desc = self.order_by
             selected.sort(key=lambda item: str(item.get(column) or ""), reverse=desc)
         if self.limit_value is not None:
-            selected = selected[: self.limit_value]
+            if self.range_values is not None:
+                start, end = self.range_values
+                selected = selected[start : end + 1]
+            else:
+                selected = selected[: self.limit_value]
         if self.columns and self.columns != "*":
             keep = [part.strip() for part in self.columns.split(",")]
             selected = [{key: row.get(key) for key in keep} for row in selected]
