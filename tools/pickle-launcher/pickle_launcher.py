@@ -20,6 +20,13 @@
 - 한 번이라도 받아서 실행한 프로젝트는 목록에 남습니다.
 - 목록의 [🔄 업데이트] 한 번이면 폴더·저장소를 다시 고르지 않고 그 자리에서 갱신합니다.
 
+멀티 서버 · 병렬 작업 (v1.4.0)
+- 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
+  A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
+- PC 웹 서버는 백그라운드로 넘겨 [실행 중인 서버] 목록에 쌓입니다.
+  여러 프로젝트의 서버가 서로 다른 포트로 **동시에** 뜨고, 하나만 골라 멈출 수 있습니다.
+- 같은 폴더에만 잠금이 걸립니다 (git·빌드가 한 폴더에서 두 번 겹치지 않게).
+
 설계 원칙
 - 외부 패키지 없이 파이썬 3.10+ 표준 라이브러리만 사용합니다 (pip install 불필요).
 - 화면(tkinter)과 로직(명령 생성·설정 저장·출력 해석)을 분리해,
@@ -41,6 +48,7 @@ import queue
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -52,7 +60,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 
@@ -391,6 +399,30 @@ def expand_path(text: str) -> Path:
     return Path(os.path.expandvars(str(text))).expanduser()
 
 
+def normalize_folder(path: Path | str) -> str:
+    """같은 폴더를 가리키는 문자열을 하나로 맞춘다 (윈도우 대소문자·백슬래시 무시)."""
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    raw = Path(os.path.expandvars(text)).expanduser()
+    try:
+        raw = raw.resolve()
+    except OSError:  # pragma: no cover - 권한 문제·없는 경로
+        pass
+    return os.path.normcase(str(raw).replace("\\", "/").rstrip("/"))
+
+
+def project_key(spec: Optional[RepoSpec], target_dir: Path | str) -> str:
+    """한 프로젝트(저장소 + 작업 폴더)를 가리키는 열쇠.
+
+    열쇠가 다르면 **동시에** 실행되고, 같으면 같은 폴더라서 한 번에 하나만 실행된다.
+    같은 저장소라도 작업 폴더가 다르면 다른 열쇠다.
+    """
+    slug = (spec.slug if spec is not None else "") or ""
+    folder = normalize_folder(target_dir)
+    return f"{slug}|{folder}" if folder else slug
+
+
 def venv_python(venv_dir: Path | str, os_name: Optional[str] = None) -> str:
     """가상환경 안 파이썬 실행 파일 경로."""
     os_name = os_name or os.name
@@ -453,6 +485,11 @@ class Step:
     note: str = ""
     fallback: list["Step"] = field(default_factory=list)  # 실패 시 대신 시도할 작업
     recover_if: str = ""  # 이 정규식이 출력에 걸리면 fallback 으로 넘어간다
+    # serve: 개발 서버를 '백그라운드 서버'로 넘기고 이 작업은 바로 끝낸다 (v1.4.0)
+    server_key: str = ""  # 실행 중인 서버 목록의 열쇠 (비우면 작업 폴더로 만든다)
+    server_name: str = ""  # 목록에 보여 줄 프로젝트 이름
+    server_port: Optional[int] = None  # 원하는 포트 (이미 쓰면 다음 빈 포트로)
+    open_server: bool = True  # 주소가 확인되면 브라우저까지 열지 (flutter 는 직접 연다)
 
 
 # ── 윈도우 명령줄 인용(따옴표 처리) ────────────────────────────
@@ -869,10 +906,16 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
                 ),
                 Step(kind="cmd", title="패키지 받기 (flutter pub get)", args=["flutter", "pub", "get"], cwd=str(project)),
                 Step(
-                    kind="cmd",
+                    kind="serve",
                     title="크롬에서 실행 (flutter run -d chrome)",
                     args=["flutter", "run", "-d", "chrome", "--web-port", str(spec.web_port or 8080)],
                     cwd=str(project),
+                    url_after=spec.web_url,
+                    url_from_output=True,
+                    delay=120.0,
+                    server_name=spec.label,
+                    server_port=spec.web_port or 8080,
+                    open_server=False,  # flutter run 이 크롬을 직접 열므로 또 열지 않는다
                     hint=(
                         "크롬이 설치돼 있지 않거나 기기 목록이 비어 있으면 터미널에서 "
                         "'flutter devices' 로 확인해 주세요. (엣지: flutter run -d edge)"
@@ -891,16 +934,24 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
                     hint="Node.js LTS(https://nodejs.org/ko)가 설치돼 있어야 합니다.",
                 ),
                 Step(
-                    kind="cmd",
+                    kind="serve",
                     title="개발 서버 실행 (npm run dev)",
-                    args=list(spec.dev_command or ("npm", "run", "dev")),
+                    args=[
+                        *list(spec.dev_command or ("npm", "run", "dev")),
+                        "--",
+                        "--port",
+                        str(spec.web_port or 5173),
+                    ],
                     cwd=str(project),
                     url_after=spec.web_url,
                     url_from_output=True,
-                    delay=25.0,
+                    delay=30.0,
+                    server_name=spec.label,
+                    server_port=spec.web_port or 5173,
                     hint=(
                         "개발 서버가 로그에 찍는 실제 주소(예: http://127.0.0.1:5173)를 그대로 엽니다. "
-                        "25초 안에 주소가 안 나오면 기본 주소로 열고, [🌐 브라우저 열기]로 다시 열 수 있습니다."
+                        "이미 다른 프로젝트가 그 포트를 쓰고 있으면 다음 빈 포트로 뜨고, "
+                        "두 서버는 동시에 실행됩니다."
                     ),
                 ),
             ]
@@ -1181,16 +1232,58 @@ def popen_kwargs() -> dict[str, object]:
 Event = tuple[str, object]
 
 
+def _prefixed_emit(
+    emit: Callable[[Event], None],
+    prefix_provider: Optional[Callable[[], str]],
+) -> Callable[[Event], None]:
+    """로그 줄 앞에 [프로젝트명] 을 붙이는 emit 래퍼.
+
+    여러 프로젝트가 동시에 돌 때만 붙인다 (prefix_provider 가 빈 문자열을 주면 그대로).
+    """
+    if prefix_provider is None:
+        return emit
+
+    def wrapped(event: Event) -> None:
+        kind, payload = event
+        if kind == "log" and isinstance(payload, tuple) and len(payload) == 2:
+            text, tag = payload
+            try:
+                prefix = str(prefix_provider() or "")
+            except Exception:  # pragma: no cover - 화면이 닫힌 뒤 등
+                prefix = ""
+            if prefix:
+                event = (kind, (prefix + str(text), tag))
+        emit(event)
+
+    return wrapped
+
+
 class TaskRunner(threading.Thread):
     """작업 목록을 차례로 실행하며 진행 상황을 큐로 알린다."""
 
-    def __init__(self, steps: Sequence[Step], base_dir: Path | str, emit: Callable[[Event], None]):
+    def __init__(
+        self,
+        steps: Sequence[Step],
+        base_dir: Path | str,
+        emit: Callable[[Event], None],
+        *,
+        servers: Optional["ServerManager"] = None,
+        job_key: str = "",
+        job_label: str = "",
+        log_dir: Optional[Path | str] = None,
+        prefix_provider: Optional[Callable[[], str]] = None,
+    ):
         super().__init__(daemon=True)
         self.steps = list(steps)
         self.base_dir = Path(base_dir)
-        self.emit = emit
+        self.emit = _prefixed_emit(emit, prefix_provider)
+        self.servers = servers if servers is not None else ServerManager()
+        self.job_key = job_key
+        self.job_label = job_label
+        self.log_dir = Path(log_dir) if log_dir is not None else None
         self._stop_event = threading.Event()
         self._proc: Optional[subprocess.Popen[str]] = None
+        self._serving: Optional[ServerProcess] = None
         self._lock = threading.Lock()
         self.ok = False
 
@@ -1199,8 +1292,12 @@ class TaskRunner(threading.Thread):
         self._stop_event.set()
         with self._lock:
             proc = self._proc
+            serving = self._serving
         if proc is not None:
             kill_tree(proc)
+        if serving is not None:
+            # 서버를 띄우는 도중에 멈추면 그 서버도 정리한다 (이미 떠 있던 다른 서버는 그대로)
+            self.servers.stop(serving.key)
 
     @property
     def stopped(self) -> bool:
@@ -1230,10 +1327,13 @@ class TaskRunner(threading.Thread):
         finally:
             with self._lock:
                 self._proc = None
+                self._serving = None
 
     def _run_step(self, step: Step) -> None:
         if step.kind == "cmd":
             self._run_cmd(step)
+        elif step.kind == "serve":
+            self._run_serve(step)
         elif step.kind == "probe":
             if step.probe is None:
                 return
@@ -1342,6 +1442,110 @@ class TaskRunner(threading.Thread):
             self.emit(("log", ("⚠ " + message + " — 계속 진행합니다.", "warn")))
             return
         raise LauncherError(message)
+
+    def _run_serve(self, step: Step) -> None:
+        """개발 서버를 백그라운드로 넘긴다.
+
+        예전에는 서버 명령이 이 작업 안에서 계속 돌아 '작업 중'이 끝나지 않았지만,
+        이제는 서버를 ServerManager 에 넘기고 이 작업은 바로 끝난다.
+        그래서 서버를 띄운 뒤에도 다른 프로젝트를 받거나 실행할 수 있다.
+        """
+        key = step.server_key or normalize_folder(step.cwd or self.base_dir)
+        name = step.server_name or step.title or key
+        prepared = prepare_command(step.args)
+        self.emit(("log", ("$ " + prepared.display + "   (백그라운드로 실행)", "cmd")))
+
+        wanted = step.server_port or port_from_args(step.args)
+        port = self.servers.choose_port(wanted)
+        args = replace_port_arg(step.args, port) if wanted else list(step.args)
+        opened = {"done": False}
+
+        def on_log(line: str, record: ServerProcess) -> None:
+            self.emit(("log", (line, "plain")))
+
+        def on_url(url: str, record: ServerProcess) -> None:
+            if opened["done"] or not step.open_server or self.stopped:
+                return
+            opened["done"] = True
+            self._open(url)
+            self.emit(("web_url", (record.key, url)))
+            self.emit(("log", ("🌐 브라우저를 열었습니다: " + url, "ok")))
+
+        def on_exit(record: ServerProcess) -> None:
+            code = record.proc.poll() if record.proc is not None else None
+            self.emit(("log", (f"■ {record.label} 서버가 종료되었습니다 (종료 코드 {code})", "warn")))
+
+        ok, message = self.servers.start(
+            key,
+            args,
+            step.cwd or str(self.base_dir),
+            name=name,
+            port=wanted,
+            log_path=self._server_log_path(step, key, name),
+            url=step.url_after,
+            on_log=on_log,
+            on_url=on_url,
+            on_exit=on_exit,
+        )
+        record = self.servers.get(key)
+        if not ok or record is None:
+            raise LauncherError(message or "서버를 시작하지 못했습니다.")
+
+        with self._lock:
+            self._serving = record
+        try:
+            self.emit(("server", record))
+            self.emit(("web_url", (record.key, record.display_url)))
+
+            if step.open_server:
+                detected = record.wait_for_url(step.delay)
+                if self.stopped:
+                    raise LauncherError("사용자가 중지했습니다.")
+                if detected and not opened["done"]:
+                    opened["done"] = True
+                    self._open(detected)
+                    self.emit(("web_url", (record.key, detected)))
+                    self.emit(("log", ("🌐 브라우저를 열었습니다: " + detected, "ok")))
+                elif not opened["done"] and step.url_after:
+                    opened["done"] = True
+                    self._open(step.url_after)
+                    self.emit(("web_url", (record.key, step.url_after)))
+                    self.emit(
+                        (
+                            "log",
+                            (
+                                f"🌐 {int(step.delay)}초 안에 서버 로그에서 주소를 못 찾아 기본 주소({step.url_after})로 열었습니다. "
+                                "[🌐 열기]로 다시 열 수 있습니다.",
+                                "warn",
+                            ),
+                        )
+                    )
+                if not record.running:
+                    raise LauncherError(
+                        f"서버가 바로 종료되었습니다 (종료 코드 {record.proc.poll() if record.proc else '?'}). "
+                        "위 로그에서 'vite'·'npm' 오류를 확인해 주세요."
+                    )
+
+            port_text = f"포트 {record.port}" if record.port else "백그라운드"
+            self.emit(
+                (
+                    "log",
+                    (
+                        f"✔ {record.label} 서버가 {port_text}에서 실행 중입니다 — [실행 중인 서버] 목록에서 열거나 멈출 수 있고, "
+                        "다른 프로젝트도 지금 함께 실행할 수 있습니다.",
+                        "ok",
+                    ),
+                )
+            )
+        finally:
+            with self._lock:
+                self._serving = None
+
+    def _server_log_path(self, step: Step, key: str, name: str) -> Optional[Path]:
+        if self.log_dir is None:
+            return None
+        safe = re.sub(r"[^0-9A-Za-z가-힣._-]+", "-", name or key).strip("-")[:60]
+        return Path(self.log_dir) / f"server-{safe or 'server'}.log"
 
     def _run_probe(self, probe: Probe) -> None:
         prepared = prepare_command(probe.args)
@@ -1460,6 +1664,159 @@ def adb_devices(timeout: float = 20.0) -> tuple[list[dict[str, str]], str]:
         return [], "adb 응답이 없습니다. USB 연결을 확인해 주세요."
     devices = parse_adb_devices(proc.stdout or "")
     return devices, ""
+
+
+# ──────────────────────────────────────────────────────────────
+# 5-b. 프로젝트별 동시 작업 (JobBoard)
+#
+#     v1.4.0: 전역 '작업 중' 잠금을 없앴습니다.
+#     - 열쇠(프로젝트 + 작업 폴더)마다 작업 하나 → 같은 폴더에만 잠금
+#     - 열쇠가 다르면 서로 기다리지 않고 동시에 실행
+# ──────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Job:
+    """한 프로젝트에서 지금 돌고 있는 작업."""
+
+    key: str
+    label: str
+    title: str
+    runner: "TaskRunner"
+    started: float = field(default_factory=time.time)
+    mode: str = ""
+
+    @property
+    def alive(self) -> bool:
+        try:
+            return bool(self.runner is not None and self.runner.is_alive())
+        except RuntimeError:  # pragma: no cover - 방어용
+            return False
+
+    @property
+    def elapsed_text(self) -> str:
+        seconds = int(max(0.0, time.time() - float(self.started or 0.0)))
+        if seconds < 60:
+            return f"{seconds}초"
+        return f"{seconds // 60}분 {seconds % 60}초"
+
+
+class JobBoard:
+    """프로젝트별로 동시에 도는 작업을 기억한다.
+
+    - 같은 열쇠(프로젝트 폴더)에는 작업 하나만: git·빌드가 한 폴더에서 겹치지 않는다.
+    - 다른 열쇠의 작업은 **동시에** 실행된다 (기다리지 않는다).
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self._jobs: dict[str, Job] = {}
+        self._lock = threading.RLock()
+        self._clock = clock
+
+    # ── 조회 ──
+    def prune(self) -> list[str]:
+        """이미 끝난 작업을 목록에서 지운다."""
+        with self._lock:
+            dead = [key for key, job in self._jobs.items() if not job.alive]
+            for key in dead:
+                self._jobs.pop(key, None)
+        return dead
+
+    def get(self, key: str) -> Optional[Job]:
+        with self._lock:
+            return self._jobs.get(str(key))
+
+    def is_busy(self, key: str) -> bool:
+        self.prune()
+        job = self.get(key)
+        return bool(job is not None and job.alive)
+
+    def busy_keys(self) -> list[str]:
+        self.prune()
+        with self._lock:
+            return [key for key, job in self._jobs.items() if job.alive]
+
+    def count(self) -> int:
+        return len(self.busy_keys())
+
+    def jobs(self) -> list[Job]:
+        self.prune()
+        with self._lock:
+            return sorted(self._jobs.values(), key=lambda job: job.started)
+
+    def can_start(self, key: str) -> tuple[bool, str]:
+        """이 프로젝트에서 지금 작업을 시작해도 되는지 (다른 프로젝트는 상관없다)."""
+        self.prune()
+        job = self.get(key)
+        if job is not None and job.alive:
+            return False, (
+                f"'{job.label}' 작업이 이미 진행 중입니다.\n"
+                f"({job.title} · {job.elapsed_text} 지남)\n\n"
+                "그 작업이 끝난 뒤에 다시 눌러 주세요. 다른 프로젝트는 지금도 실행할 수 있습니다."
+            )
+        return True, ""
+
+    # ── 변경 ──
+    def start(self, key: str, label: str, title: str, runner: "TaskRunner", mode: str = "") -> Job:
+        job = Job(
+            key=str(key),
+            label=str(label),
+            title=str(title),
+            runner=runner,
+            started=float(self._clock()),
+            mode=str(mode),
+        )
+        with self._lock:
+            self._jobs[job.key] = job
+        return job
+
+    def finish(self, key: str, runner: Optional["TaskRunner"] = None) -> Optional[Job]:
+        """끝난 작업을 목록에서 지운다 (다른 runner 의 기록은 건드리지 않는다)."""
+        with self._lock:
+            job = self._jobs.get(str(key))
+            if job is None:
+                return None
+            if runner is not None and job.runner is not runner:
+                return None
+            self._jobs.pop(str(key), None)
+            return job
+
+    def request_stop(self, key: Optional[str] = None) -> list[str]:
+        """한 프로젝트(또는 모두)의 작업을 중지한다. 중지를 요청한 열쇠들을 돌려준다."""
+        if key is None:
+            targets = self.jobs()
+        else:
+            job = self.get(key)
+            targets = [job] if job is not None else []
+        stopped: list[str] = []
+        for job in targets:
+            if job is None or not job.alive:
+                continue
+            try:
+                job.runner.request_stop()
+            except Exception:  # pragma: no cover - 방어용
+                continue
+            stopped.append(job.key)
+        return stopped
+
+    def prefix_for(self, key: str) -> str:
+        """동시에 여러 작업이 돌 때만 붙일 '[프로젝트명] '."""
+        self.prune()
+        with self._lock:
+            concurrent = len(self._jobs) > 1
+            job = self._jobs.get(str(key))
+        if not concurrent or job is None:
+            return ""
+        return f"[{job.label}] "
+
+    def summary(self) -> str:
+        jobs = self.jobs()
+        if not jobs:
+            return "준비됨"
+        if len(jobs) == 1:
+            job = jobs[0]
+            return f"⏳ {job.label} — {job.title} ({job.elapsed_text})"
+        return " · ".join(f"{job.label} {job.elapsed_text}" for job in jobs) + f" — {len(jobs)}개 동시 진행 중"
 
 
 # ──────────────────────────────────────────────────────────────
@@ -1944,48 +2301,272 @@ class CycleResult:
 
 
 def spawn_server(args: Sequence[str], cwd: Path | str, log_path: Optional[Path | str] = None) -> "subprocess.Popen[str]":
-    """미리보기 서버를 백그라운드로 띄운다 (출력은 서버 로그 파일로)."""
-    kwargs = popen_kwargs()
-    handle = None
-    if log_path is not None:
-        target = Path(log_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handle = target.open("a", encoding="utf-8")
-        kwargs["stdout"] = handle
-        kwargs["stderr"] = subprocess.STDOUT
-    try:
-        return prepare_command(list(args)).spawn(
-            cwd=str(cwd) if cwd else None,
-            **kwargs,
-        )
-    finally:
-        if handle is not None:
-            handle.close()  # 자식 프로세스가 물려받은 사본은 그대로 살아 있다
+    """미리보기 서버를 백그라운드로 띄운다.
+
+    출력은 항상 파이프로 받는다 — ServerManager 가 줄 단위로 읽어
+    (1) 로그 파일에 쓰고 (2) 화면에 보내고 (3) 서버가 알려 주는 실제 주소를 찾기 때문이다.
+    log_path 는 호출부 호환을 위해 받아만 두고, 파일 쓰기는 ServerManager 가 한다.
+    """
+    return prepare_command(list(args)).spawn(cwd=str(cwd) if cwd else None, **popen_kwargs())
+
+
+_PORT_FLAGS = ("--port", "--web-port")
+_DEFAULT_DEV_PORT = 5173
 
 
 def port_from_args(args: Sequence[str]) -> Optional[int]:
+    """명령줄에서 원하는 포트를 읽는다 (--port 5174 / --web-port 8080)."""
     items = list(args)
-    for index, item in enumerate(items):
-        if item == "--port" and index + 1 < len(items):
-            try:
-                return int(items[index + 1])
-            except ValueError:
-                return None
+    for flag in _PORT_FLAGS:
+        for index, item in enumerate(items):
+            if item == flag and index + 1 < len(items):
+                try:
+                    return int(items[index + 1])
+                except ValueError:
+                    return None
     return None
 
 
-class ServerManager:
-    """자동 감시가 띄운 미리보기 서버들을 기억하고 다시 시작한다."""
+def replace_port_arg(args: Sequence[str], port: int) -> list[str]:
+    """명령줄의 포트 값을 다른 포트로 바꿔 준다 (없으면 그대로)."""
+    items = [str(item) for item in args]
+    for flag in _PORT_FLAGS:
+        if flag in items:
+            index = items.index(flag)
+            if index + 1 < len(items):
+                items[index + 1] = str(int(port))
+                return items
+    return items
 
-    def __init__(self, spawn: Optional[Callable[..., "subprocess.Popen[str]"]] = None):
+
+def port_is_free(port: int, host: str = "127.0.0.1") -> bool:
+    """지금 이 PC에서 그 포트를 쓸 수 있는지 확인한다."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+
+
+def choose_port(
+    preferred: Optional[int] = None,
+    taken: Iterable[int] = (),
+    is_free: Optional[Callable[[int], bool]] = None,
+    attempts: int = 40,
+) -> int:
+    """이미 쓰는 포트(다른 프로젝트의 서버·PC의 다른 프로그램)를 피해 빈 포트를 고른다.
+
+    5173 이 쓰이고 있으면 5174, 5175 … 순서로 처음 비어 있는 포트를 돌려준다.
+    빈 포트를 끝내 못 찾으면 원하는 포트를 그대로 돌려준다 (Vite 등이 스스로 다음 포트를 잡는다).
+    """
+    is_free = is_free or port_is_free
+    used = {int(port) for port in taken if port}
+    start = int(preferred or _DEFAULT_DEV_PORT)
+    for offset in range(max(1, int(attempts))):
+        candidate = start + offset
+        if candidate in used:
+            continue
+        if is_free(candidate):
+            return candidate
+    return start
+
+
+@dataclass
+class ServerProcess:
+    """백그라운드로 돌고 있는 웹 서버 한 건."""
+
+    key: str
+    name: str
+    proc: "subprocess.Popen[str]"
+    port: Optional[int] = None
+    fallback_url: str = ""  # 서버가 주소를 알려 주기 전까지 쓸 기본 주소
+    log_path: Optional[Path] = None
+    started: float = field(default_factory=time.time)
+    args: tuple[str, ...] = ()
+    cwd: str = ""
+    last_line: str = ""
+    url: str = ""  # 서버 로그에서 확인한 실제 주소
+    reader: Optional[threading.Thread] = None
+
+    @property
+    def running(self) -> bool:
+        try:
+            return self.proc is not None and self.proc.poll() is None
+        except (OSError, ValueError):  # pragma: no cover - 이미 정리된 프로세스
+            return False
+
+    @property
+    def label(self) -> str:
+        return self.name or self.key
+
+    @property
+    def display_url(self) -> str:
+        if self.url:
+            return self.url
+        if self.fallback_url:
+            return self.fallback_url
+        return f"http://localhost:{self.port}" if self.port else ""
+
+    @property
+    def uptime_seconds(self) -> float:
+        return max(0.0, time.time() - float(self.started or 0.0))
+
+    def uptime_text(self) -> str:
+        seconds = int(self.uptime_seconds)
+        if seconds < 60:
+            return f"{seconds}초"
+        minutes = seconds // 60
+        if minutes < 60:
+            return f"{minutes}분"
+        return f"{minutes // 60}시간 {minutes % 60}분"
+
+    def wait_for_url(self, timeout: float) -> str:
+        """서버 로그에서 실제 주소가 나올 때까지(또는 서버가 죽을 때까지) 기다린다."""
+        deadline = time.monotonic() + max(0.0, float(timeout or 0.0))
+        while time.monotonic() < deadline:
+            if self.url:
+                return self.url
+            if not self.running:
+                break
+            time.sleep(0.1)
+        return self.url
+
+
+class ServerManager:
+    """여러 프로젝트의 웹 서버를 **동시에** 띄우고, 각각 따로 멈춘다.
+
+    - 열쇠(key) 하나에 서버 하나: 같은 프로젝트를 다시 시작하면 그 서버만 새로 뜨고,
+      다른 프로젝트의 서버는 건드리지 않는다.
+    - 포트가 이미 쓰이고 있으면 다음 빈 포트로 띄운다 (5173 → 5174 → 5175 …).
+    - 출력은 줄 단위로 읽어 (1) 로그 파일에 남기고 (2) 화면 콜백으로 보내고
+      (3) 서버가 알려 주는 실제 주소(http://127.0.0.1:5173 등)를 찾아 둔다.
+    """
+
+    def __init__(
+        self,
+        spawn: Optional[Callable[..., "subprocess.Popen[str]"]] = None,
+        clock: Callable[[], float] = time.time,
+        port_free: Optional[Callable[[int], bool]] = None,
+    ):
         self._spawn = spawn or spawn_server
-        self._servers: dict[str, "subprocess.Popen[str]"] = {}
-        self._lock = threading.Lock()
+        self._clock = clock
+        self._port_free = port_free or port_is_free
+        self._servers: dict[str, ServerProcess] = {}
+        self._lock = threading.RLock()
+        self._listeners: list[Callable[[str, Optional[ServerProcess]], None]] = []
+
+    # ── 목록 ──
+    def add_listener(self, listener: Callable[[str, Optional[ServerProcess]], None]) -> None:
+        """서버가 뜨고·죽고·주소를 알릴 때 부를 함수 (화면 패널 새로고침)."""
+        self._listeners.append(listener)
+
+    def _notify(self, key: str, record: Optional[ServerProcess] = None) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener(key, record)
+            except Exception:  # pragma: no cover - 화면이 닫힌 뒤 등
+                pass
+
+    def get(self, key: str) -> Optional[ServerProcess]:
+        with self._lock:
+            return self._servers.get(str(key))
+
+    def snapshot(self) -> list[ServerProcess]:
+        """지금 살아 있는 서버만, 먼저 뜬 순서로."""
+        with self._lock:
+            records = list(self._servers.values())
+        return sorted((record for record in records if record.running), key=lambda r: r.started)
 
     def is_running(self, key: str) -> bool:
+        record = self.get(key)
+        return bool(record is not None and record.running)
+
+    def count(self) -> int:
+        return len(self.snapshot())
+
+    def url_of(self, key: str) -> str:
+        record = self.get(key)
+        return record.display_url if record is not None and record.running else ""
+
+    def running_ports(self) -> set[int]:
+        return {record.port for record in self.snapshot() if record.port}
+
+    def choose_port(self, preferred: Optional[int] = None, attempts: int = 40) -> int:
+        """다른 서버가 쓰고 있지 않은 빈 포트를 고른다."""
+        return choose_port(preferred, taken=self.running_ports(), is_free=self._port_free, attempts=attempts)
+
+    def prune(self) -> list[str]:
+        """이미 끝난 서버를 목록에서 지운다."""
         with self._lock:
-            proc = self._servers.get(key)
-        return proc is not None and proc.poll() is None
+            dead = [key for key, record in self._servers.items() if not record.running]
+            for key in dead:
+                self._servers.pop(key, None)
+        return dead
+
+    # ── 시작 ──
+    def start(
+        self,
+        key: str,
+        args: Sequence[str],
+        cwd: Path | str,
+        *,
+        name: str = "",
+        port: Optional[int] = None,
+        log_path: Optional[Path | str] = None,
+        url: str = "",
+        on_log: Optional[Callable[[str, ServerProcess], None]] = None,
+        on_url: Optional[Callable[[str, ServerProcess], None]] = None,
+        on_exit: Optional[Callable[[ServerProcess], None]] = None,
+        grace: float = 0.0,
+    ) -> tuple[bool, str]:
+        """서버를 새로 띄운다 (같은 열쇠의 이전 서버만 정리하고, 다른 서버는 그대로 둔다)."""
+        key = str(key or "")
+        items = [str(item) for item in args]
+        requested = port if port is not None else port_from_args(items)
+        # 같은 프로젝트의 이전 서버를 먼저 정리한다 (그 서버가 쓰던 포트는 다시 쓸 수 있다).
+        self.stop(key)
+        chosen = self.choose_port(requested) if requested is not None else None
+        if chosen is not None:
+            items = replace_port_arg(items, chosen)
+
+        try:
+            proc = self._spawn(items, str(cwd), log_path)
+        except OSError as exc:
+            return False, f"서버를 시작하지 못했습니다: {exc}"
+
+        record = ServerProcess(
+            key=key,
+            name=name or key,
+            proc=proc,
+            port=chosen,
+            fallback_url=url or "",
+            log_path=Path(log_path) if log_path else None,
+            started=float(self._clock()),
+            args=tuple(items),
+            cwd=str(cwd),
+        )
+        with self._lock:
+            self._servers[key] = record
+
+        record.reader = threading.Thread(
+            target=self._pump,
+            args=(record, on_log, on_url, on_exit),
+            name=f"server-{key}",
+            daemon=True,
+        )
+        record.reader.start()
+
+        if grace > 0:
+            time.sleep(grace)
+            if not record.running:
+                self.stop(key)
+                return False, f"서버가 바로 종료됐습니다 (종료 코드 {proc.poll()}) · 로그: {log_path or '없음'}"
+
+        self._notify(key, record)
+        port_text = f" (포트 {chosen})" if chosen else ""
+        return True, f"서버를 백그라운드로 실행했습니다{port_text}"
 
     def restart(
         self,
@@ -1994,38 +2575,98 @@ class ServerManager:
         cwd: Path | str,
         log_path: Optional[Path | str] = None,
         grace: float = 0.8,
+        name: str = "",
+        port: Optional[int] = None,
     ) -> tuple[bool, str]:
         """기존 서버를 정리하고 새 빌드를 띄운다.
 
         grace 초 동안 기다려 프로세스가 바로 죽지 않았는지 확인한다
         (예: preview 스크립트가 없는 프로젝트).
         """
-        self.stop(key)
-        try:
-            proc = self._spawn(list(args), str(cwd), log_path)
-        except OSError as exc:
-            return False, f"서버를 시작하지 못했습니다: {exc}"
-        with self._lock:
-            self._servers[key] = proc
-        if grace > 0:
-            time.sleep(grace)
-            if proc.poll() is not None:
-                return False, f"서버가 바로 종료됐습니다 (종료 코드 {proc.poll()}) · 로그: {log_path or '없음'}"
-        port = port_from_args(list(args))
-        return True, "미리보기 서버 재시작 완료" + (f" (포트 {port})" if port else "")
+        ok, message = self.start(
+            key, args, cwd, name=name, port=port, log_path=log_path, grace=grace
+        )
+        if not ok:
+            return False, message
+        record = self.get(key)
+        shown = record.port if record is not None else port
+        return True, "미리보기 서버 재시작 완료" + (f" (포트 {shown})" if shown else "")
 
+    # ── 정지 ──
     def stop(self, key: str) -> None:
+        """이 프로젝트의 서버 하나만 멈춘다 (다른 서버는 계속 실행)."""
         with self._lock:
-            proc = self._servers.pop(key, None)
-        if proc is not None:
-            try:
-                kill_tree(proc)
-            except OSError:
-                pass
+            record = self._servers.pop(str(key), None)
+        if record is None:
+            return
+        try:
+            kill_tree(record.proc)
+        except OSError:  # pragma: no cover - 이미 끝난 프로세스
+            pass
+        self._notify(str(key), record)
 
     def stop_all(self) -> None:
-        for key in list(self._servers):
+        for key in [record.key for record in self.snapshot()] + list(self._servers):
             self.stop(key)
+
+    # ── 출력 읽기 ──
+    def _pump(
+        self,
+        record: ServerProcess,
+        on_log: Optional[Callable[[str, ServerProcess], None]],
+        on_url: Optional[Callable[[str, ServerProcess], None]],
+        on_exit: Optional[Callable[[ServerProcess], None]],
+    ) -> None:
+        stream = getattr(record.proc, "stdout", None)
+        if stream is not None:
+            try:
+                for raw in stream:
+                    line = clean_output_line(raw)
+                    if not line:
+                        continue
+                    record.last_line = line
+                    self._write_log(record, line)
+                    if not record.url:
+                        detected = detect_server_url(line)
+                        if detected:
+                            record.url = detected
+                            self._write_log(record, "[실제 실행 주소] " + detected)
+                            self._notify(record.key, record)
+                            if on_url is not None:
+                                try:
+                                    on_url(detected, record)
+                                except Exception:  # pragma: no cover - 화면이 닫힘
+                                    pass
+                    if on_log is not None:
+                        try:
+                            on_log(line, record)
+                        except Exception:  # pragma: no cover - 화면이 닫힘
+                            pass
+            except (OSError, ValueError):  # pragma: no cover - 파이프가 먼저 닫힘
+                pass
+
+        # 프로세스가 끝날 때까지 기다렸다가 화면에 알린다 (다른 서버는 그대로).
+        while record.running:
+            time.sleep(0.4)
+        code = record.proc.poll() if record.proc is not None else None
+        self._write_log(record, f"■ 서버 종료 (종료 코드 {code})")
+        if on_exit is not None:
+            try:
+                on_exit(record)
+            except Exception:  # pragma: no cover
+                pass
+        self._notify(record.key, record)
+
+    @staticmethod
+    def _write_log(record: ServerProcess, line: str) -> None:
+        if record.log_path is None:
+            return
+        try:
+            record.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with record.log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{time.strftime('%H:%M:%S')}] {line}\n")
+        except OSError:  # pragma: no cover - 디스크 문제
+            pass
 
 
 class AutoWatcher:
@@ -2713,7 +3354,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.config = dict(config)
         self.config_path = Path(config_path)
         self.queue: "queue.Queue[Event]" = queue.Queue()
-        self.runner: Optional[TaskRunner] = None
+        self.jobs = JobBoard()  # 프로젝트별로 동시에 도는 작업들
+        self.servers = ServerManager()  # 동시에 여러 개 돌아가는 웹 서버들
+        self.servers.add_listener(lambda key, record: self.queue.put(("servers", record, key)))
         self.devices: list[dict[str, str]] = []
         self._device_map: dict[str, str] = {}
         self._action_buttons: list["ttk.Button"] = []
@@ -2722,8 +3365,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._watch_after_id: Optional[str] = None
         self._updating = False
         self._project_buttons: list["ttk.Button"] = []
-        self._pending_run: Optional[dict[str, object]] = None
-        # 개발 서버 로그에서 확인한 실제 주소 (같은 프로젝트를 다시 열 때 쓴다)
+        self._project_rows: dict[str, dict[str, object]] = {}
+        self._server_rows: dict[str, dict[str, object]] = {}
+        self._pending_runs: dict[str, dict[str, object]] = {}
+        self._last_runner: Optional[TaskRunner] = None
+        # 개발 서버 로그에서 확인한 실제 주소 (프로젝트 열쇠별)
+        self._web_urls: dict[str, str] = {}
         self.last_web_url = ""
         self.last_web_url_key = ""
         self._active_key = ""
@@ -2731,9 +3378,20 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._build_style()
         self._build_ui()
         self._restore_state()
+        self._refresh_busy_state()
+        self._refresh_servers()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(self.POLL_MS, self._drain_queue)
         self.root.after(500, self.refresh_devices)
+
+    @property
+    def runner(self) -> Optional[TaskRunner]:
+        """가장 최근에 시작한 작업의 실행기 (예전 코드·검사 호환용)."""
+        return self._last_runner
+
+    @runner.setter
+    def runner(self, value: Optional[TaskRunner]) -> None:
+        self._last_runner = value
 
     # ── 화면 구성 ──
     def _font_family(self) -> str:
@@ -2979,6 +3637,121 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.bind("<Escape>", lambda _e: self._stop())
 
         self._build_projects_panel(root)
+        self._build_servers_panel(root)
+
+    # ── 실행 중인 서버 (여러 개 동시 실행) ──
+    def _build_servers_panel(self, parent) -> None:
+        panel = ttk.LabelFrame(parent, text=" 실행 중인 서버 · 여러 개 동시 실행 ", padding=(10, 8))
+        panel.grid(row=4, column=1, rowspan=2, sticky="nsew", padx=(0, 18), pady=(0, 6))
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+
+        head = ttk.Frame(panel)
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        head.columnconfigure(0, weight=1)
+        self.servers_hint_var = tk.StringVar(value="")
+        ttk.Label(head, textvariable=self.servers_hint_var, style="Sub.TLabel", wraplength=190).grid(
+            row=0, column=0, sticky="w"
+        )
+        self.servers_stop_all_button = ttk.Button(
+            head, text="■ 전체 서버 중지", style="Small.TButton", command=self._stop_all_servers, state="disabled"
+        )
+        self.servers_stop_all_button.grid(row=0, column=1, sticky="e")
+
+        self.servers_inner = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
+        self.servers_inner.grid(row=1, column=0, sticky="nsew")
+
+    def _refresh_servers(self) -> None:
+        """실행 중인 서버 목록을 다시 그린다 (프로젝트마다 한 줄, 각각 열기/중지)."""
+        if not hasattr(self, "servers_inner"):  # pragma: no cover - 화면을 만들기 전
+            return
+        for child in list(self.servers_inner.winfo_children()):
+            child.destroy()
+        self._server_rows = {}
+        running = self.servers.snapshot()
+        if not running:
+            self.servers_hint_var.set(
+                "실행 중인 서버가 없습니다.\n[PC 웹으로 바로 실행]을 누른 프로젝트가 여기에 하나씩 쌓입니다."
+            )
+            self.servers_stop_all_button.configure(state="disabled")
+            return
+        self.servers_hint_var.set(f"{len(running)}개 실행 중 · 다른 프로젝트를 더 실행해도 됩니다")
+        self.servers_stop_all_button.configure(state="normal")
+        for record in running:
+            self._add_server_row(record)
+
+    def _add_server_row(self, record: ServerProcess) -> None:
+        card = tk.Frame(self.servers_inner, bg=self._panel_bg(), pady=4)
+        card.pack(fill="x", padx=2)
+        card.columnconfigure(0, weight=1)
+
+        tk.Label(
+            card,
+            text=record.label,
+            bg=self._panel_bg(),
+            font=(self.family, 10, "bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            card,
+            text=(f"포트 {record.port}" if record.port else "포트 ?") + f" · {record.uptime_text()}",
+            bg=self._panel_bg(),
+            fg="#2f7d4f",
+            font=(self.family, 8),
+            anchor="e",
+        ).grid(row=0, column=1, sticky="e")
+        tk.Label(
+            card,
+            text=record.display_url,
+            bg=self._panel_bg(),
+            fg="#5b6472",
+            font=(self.family, 8),
+            anchor="w",
+            justify="left",
+            wraplength=270,
+        ).grid(row=1, column=0, columnspan=2, sticky="w")
+
+        buttons = tk.Frame(card, bg=self._panel_bg())
+        buttons.grid(row=2, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        open_button = ttk.Button(
+            buttons, text="🌐 열기", style="Small.TButton", command=lambda r=record: self._open_server(r)
+        )
+        open_button.grid(row=0, column=0)
+        stop_button = ttk.Button(
+            buttons, text="■ 중지", style="Small.TButton", command=lambda r=record: self._stop_server(r)
+        )
+        stop_button.grid(row=0, column=1, padx=(4, 0))
+        self._server_rows[record.key] = {"open": open_button, "stop": stop_button, "record": record}
+        ttk.Separator(self.servers_inner, orient="horizontal").pack(fill="x", pady=(2, 0))
+
+    def _open_server(self, record: ServerProcess) -> None:
+        url = self.servers.url_of(record.key) or record.display_url
+        if not url:
+            messagebox.showinfo(APP_NAME, "이 서버의 주소를 아직 알 수 없습니다. 로그를 확인해 주세요.", parent=self.root)
+            return
+        open_target(url)
+        self._append(f"🌐 브라우저를 열었습니다: {record.label} — {url}", "ok")
+
+    def _stop_server(self, record: ServerProcess) -> None:
+        self.servers.stop(record.key)
+        self._append(f"■ 서버를 멈췄습니다: {record.label}" + (f" (포트 {record.port})" if record.port else ""), "warn")
+        self._refresh_servers()
+        self._refresh_busy_state()
+
+    def _stop_all_servers(self) -> None:
+        running = self.servers.snapshot()
+        if not running:
+            return
+        if len(running) > 1 and not messagebox.askyesno(
+            APP_NAME,
+            f"실행 중인 서버 {len(running)}개를 모두 멈출까요?\n\n" + "\n".join(f"· {r.label} (포트 {r.port})" for r in running),
+            parent=self.root,
+        ):
+            return
+        self.servers.stop_all()
+        self._append(f"■ 서버 {len(running)}개를 모두 멈췄습니다.", "warn")
+        self._refresh_servers()
+        self._refresh_busy_state()
 
     # ── 내 프로젝트 목록 ──
     def _panel_bg(self) -> str:
@@ -2989,7 +3762,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     def _build_projects_panel(self, parent) -> None:
         panel = ttk.LabelFrame(parent, text=" 내 프로젝트 · 누르면 바로 업데이트 ", padding=(10, 8))
-        panel.grid(row=1, column=1, rowspan=5, sticky="nsew", padx=(0, 18), pady=(6, 6))
+        panel.grid(row=1, column=1, rowspan=3, sticky="nsew", padx=(0, 18), pady=(6, 6))
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
 
@@ -3025,15 +3798,18 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         for child in self.projects_inner.winfo_children():
             child.destroy()
         self._project_buttons = []
+        self._project_rows = {}
         projects = load_projects(self.config)
         if not projects:
             self.projects_hint_var.set("아직 기록이 없습니다. 위에서 한 번 실행하면 여기에 남고, 다음부터는 [🔄 업데이트] 한 번으로 갱신됩니다.")
+            self._refresh_busy_state()
             return
         self.projects_hint_var.set(
             f"{len(projects)}개 · 폴더를 다시 고를 필요 없이 [🔄 업데이트]를 누르면 됩니다."
         )
         for entry in projects:
             self._add_project_row(entry)
+        self._refresh_busy_state()
 
     def _add_project_row(self, entry: dict[str, str]) -> None:
         card = tk.Frame(self.projects_inner, bg=self._panel_bg(), pady=6)
@@ -3073,22 +3849,51 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             anchor="w",
         ).grid(row=2, column=0, columnspan=2, sticky="w")
 
+        key = self._entry_key(entry)
+        status = tk.Label(
+            card,
+            text="",
+            bg=self._panel_bg(),
+            fg="#2f6f4f",
+            font=(self.family, 8),
+            anchor="w",
+        )
+        status.grid(row=3, column=0, columnspan=2, sticky="w")
+
         buttons = tk.Frame(card, bg=self._panel_bg())
-        buttons.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        buttons.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        row_buttons: list["ttk.Button"] = []
         update_button = ttk.Button(
             buttons, text="🔄 업데이트", style="Small.TButton", command=lambda e=entry: self._run_saved_project(e)
         )
         update_button.grid(row=0, column=0)
+        row_buttons.append(update_button)
         self._project_buttons.append(update_button)
-        ttk.Button(
+        run_button = ttk.Button(
             buttons, text="▶ 실행", style="Small.TButton", command=lambda e=entry: self._run_saved_project(e, mode="web")
-        ).grid(row=0, column=1, padx=(4, 0))
-        ttk.Button(
+        )
+        run_button.grid(row=0, column=1, padx=(4, 0))
+        row_buttons.append(run_button)
+        open_button = ttk.Button(
             buttons, text="📂 열기", style="Small.TButton", command=lambda e=entry: self._open_saved_folder(e)
-        ).grid(row=0, column=2, padx=(4, 0))
-        ttk.Button(
+        )
+        open_button.grid(row=0, column=2, padx=(4, 0))
+        row_buttons.append(open_button)
+        forget_button = ttk.Button(
             buttons, text="✕", style="Small.TButton", command=lambda e=entry: self._forget_project(e)
-        ).grid(row=0, column=3, padx=(4, 0))
+        )
+        forget_button.grid(row=0, column=3, padx=(4, 0))
+        row_buttons.append(forget_button)
+        stop_button = ttk.Button(
+            buttons, text="■ 중지", style="Small.TButton", command=lambda k=key: self._stop(k), state="disabled"
+        )
+        stop_button.grid(row=0, column=4, padx=(4, 0))
+        self._project_rows[key] = {
+            "buttons": row_buttons,
+            "status": status,
+            "stop": stop_button,
+            "entry": entry,
+        }
         ttk.Separator(self.projects_inner, orient="horizontal").pack(fill="x", pady=(2, 0))
 
     # ── 상태 복원/저장 ──
@@ -3174,10 +3979,77 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if chosen:
             self.workdir_var.set(chosen)
 
+    # ── 프로젝트 열쇠·상태 ──
+    def _current_work_dir(self) -> str:
+        return self.workdir_var.get().strip()
+
+    def _current_key(self) -> str:
+        try:
+            spec = self._current_spec()
+        except LauncherError:
+            return ""
+        return project_key(spec, self._current_work_dir())
+
+    def _entry_key(self, entry: Mapping[str, str]) -> str:
+        slug = str(entry.get("slug") or "")
+        spec = spec_for_slug(slug)
+        return project_key(spec, str(entry.get("target_dir") or ""))
+
+    def _entry_for_key(self, key: str) -> Optional[dict[str, str]]:
+        for entry in load_projects(self.config):
+            if self._entry_key(entry) == key:
+                return entry
+        return None
+
+    def _server_log_dir(self) -> Path:
+        return self.config_path.parent / "logs" / "servers"
+
+    def _project_status_text(self, key: str) -> str:
+        """프로젝트 한 줄에 보여 줄 상태 (작업 중·서버 실행 중)."""
+        job = self.jobs.get(key)
+        if job is not None and job.alive:
+            return f"⏳ 작업 중 · {job.title} ({job.elapsed_text})"
+        server = self.servers.get(key)
+        if server is not None and server.running:
+            return f"🟢 서버 실행 중 · 포트 {server.port}"
+        return ""
+
+    def _refresh_busy_state(self) -> None:
+        """프로젝트별 버튼 상태를 맞춘다.
+
+        다른 프로젝트가 작업 중이어도 이 프로젝트의 버튼은 그대로 누를 수 있다 (v1.4.0).
+        """
+        self.jobs.prune()
+        busy_any = self.jobs.count() > 0
+        current_key = self._current_key()
+        current_busy = bool(current_key) and self.jobs.is_busy(current_key)
+        for button in self._action_buttons:
+            button.configure(state="disabled" if current_busy else "normal")
+        for key, row in list(self._project_rows.items()):
+            busy = self.jobs.is_busy(key)
+            for button in row.get("buttons", []):  # type: ignore[union-attr]
+                button.configure(state="disabled" if busy else "normal")
+            status = row.get("status")
+            if status is not None:
+                status.configure(text=self._project_status_text(key))  # type: ignore[union-attr]
+            stop = row.get("stop")
+            if stop is not None:
+                stop.configure(state="normal" if busy else "disabled")  # type: ignore[union-attr]
+        if hasattr(self, "update_button"):
+            self.update_button.configure(state="disabled" if self._updating else "normal")
+        if hasattr(self, "stop_button"):
+            self.stop_button.configure(state="normal" if busy_any else "disabled")
+        if hasattr(self, "progress"):
+            if busy_any:
+                self.progress.start(12)
+            else:
+                self.progress.stop()
+                self.progress.configure(value=0)
+        if busy_any and hasattr(self, "status_var"):
+            self.status_var.set(self.jobs.summary())
+
     # ── 버튼 동작 ──
     def _start(self, action: str) -> None:
-        if self.runner is not None and self.runner.is_alive():
-            return
         try:
             spec = self._current_spec()
         except LauncherError as exc:
@@ -3203,6 +4075,13 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 messagebox.showwarning(APP_NAME, "작업 폴더를 지정해 주세요.\n예) C:\\dev", parent=self.root)
                 return
             work_dir = expand_path(raw_work)
+
+        # 같은 프로젝트(폴더)만 잠근다 — 다른 프로젝트는 지금도 실행할 수 있다.
+        key = project_key(spec, work_dir)
+        allowed, why = self.jobs.can_start(key)
+        if not allowed:
+            messagebox.showinfo(APP_NAME, why, parent=self.root)
+            return
 
         device = self._device_map.get(self.device_var.get(), "")
         if action == "android" and not device:
@@ -3237,6 +4116,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             spec=spec,
             mode=action,
             record=action != "check",
+            key=key,
         )
 
     def _launch_steps(
@@ -3249,41 +4129,73 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         spec: Optional[RepoSpec] = None,
         mode: str = "",
         record: bool = False,
+        key: str = "",
     ) -> None:
         """작업 목록을 실행기에 넘긴다 (직접 고른 작업·목록의 1클릭 업데이트 공통).
 
         record=True 이면 이 프로젝트를 [내 프로젝트] 목록에 남긴다.
+        작업은 프로젝트별로 따로 돈다 — 다른 프로젝트의 작업을 막지 않는다.
         """
+        label = spec.label if spec is not None else (title or "작업")
+        key = key or project_key(spec, work_dir)
+        allowed, why = self.jobs.can_start(key)
+        if not allowed:
+            messagebox.showinfo(APP_NAME, why, parent=self.root)
+            return
         self._active_key = spec.key if spec is not None else ""
         if record and spec is not None:
             record_project(self.config, name=spec.label, slug=spec.slug, target_dir=str(work_dir), mode=mode)
-            self._pending_run = {
+            self._pending_runs[key] = {
                 "name": spec.label,
                 "slug": spec.slug,
                 "target_dir": str(work_dir),
                 "mode": mode,
             }
         else:
-            self._pending_run = None
+            self._pending_runs.pop(key, None)
         self._save_state()
         self._append("", "plain")
-        self._append(f"══════ {time.strftime('%H:%M:%S')}  {title} ══════", "step")
+        self._append(f"══════ {time.strftime('%H:%M:%S')}  [{label}] {title} ══════", "step")
         for line in extra:
             self._append(line, "info")
         if record:
             self._refresh_projects()
 
-        self._set_running(True)
-        self.status_var.set(f"⏳ {title} 시작…")
-        self.runner = TaskRunner(steps, work_dir, self.queue.put)
-        self.runner.start()
+        runner = TaskRunner(
+            steps,
+            work_dir,
+            self._emitter(key),
+            servers=self.servers,
+            job_key=key,
+            job_label=label,
+            log_dir=self._server_log_dir(),
+        )
+        self.jobs.start(key, label, title, runner, mode=mode)
+        self._last_runner = runner
+        self._refresh_busy_state()
+        self.status_var.set(f"⏳ [{label}] {title} 시작…")
+        runner.start()
 
-    def _stop(self) -> None:
-        if self.runner is not None and self.runner.is_alive():
-            self.status_var.set("중지하는 중…")
+    def _emitter(self, key: str) -> Callable[[Event], None]:
+        """실행기 이벤트에 어느 프로젝트(열쇠)의 것인지 붙여서 큐에 넣는다."""
+
+        def emit(event: Event) -> None:
+            kind, payload = event
+            self.queue.put((kind, payload, key))
+
+        return emit
+
+    def _stop(self, key: Optional[str] = None) -> None:
+        """한 프로젝트(또는 모든)의 진행 중 작업을 멈춘다. 실행 중인 서버는 건드리지 않는다."""
+        stopped = self.jobs.request_stop(key)
+        if not stopped:
+            return
+        if key is None and len(stopped) > 1:
+            self._append(f"■ 중지 요청 — 진행 중인 작업 {len(stopped)}개를 정리합니다.", "warn")
+        else:
             self._append("■ 중지 요청 — 실행 중인 명령을 정리합니다.", "warn")
-            self.runner.request_stop()
-            self.stop_button.configure(state="disabled")
+        self.status_var.set("중지하는 중…")
+        self.stop_button.configure(state="disabled")
 
     def _clear_log(self) -> None:
         self.log.configure(state="normal")
@@ -3303,13 +4215,16 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._append(f"🌐 관리자 페이지를 열었습니다: {spec.admin_url}", "ok")
 
     def _open_web_page(self) -> None:
-        """마지막으로 확인된 실제 서버 주소(없으면 프로젝트 기본 주소)를 브라우저로 연다."""
+        """이 프로젝트의 실행 중 서버 주소(없으면 마지막으로 본 주소·기본 주소)를 브라우저로 연다."""
         try:
             spec = self._current_spec()
         except LauncherError as exc:
             messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
             return
-        url = self.last_web_url if self.last_web_url_key == spec.key else ""
+        key = project_key(spec, self._current_work_dir())
+        url = self.servers.url_of(key) or self._web_urls.get(key, "")
+        if not url and self.last_web_url_key == spec.key:
+            url = self.last_web_url
         url = url or spec.web_url
         if not url:
             messagebox.showinfo(
@@ -3369,6 +4284,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 log=AutoWatchLog(auto_watch_log_path(self.config_path)),
                 emit=lambda text, tag="plain": self.queue.put(("log", (str(text), str(tag)))),
                 interval_minutes=self._watch_minutes(),
+                servers=self.servers,  # 자동 감시가 다시 띄운 서버도 [실행 중인 서버]에 모인다
             )
         self.watcher.interval_minutes = self._watch_minutes()
         return self.watcher
@@ -3508,12 +4424,19 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     # ── 내 프로젝트 목록 동작 (1클릭 업데이트) ──
     def _run_saved_project(self, entry: dict[str, str], mode: Optional[str] = None) -> None:
         """저장된 줄 하나를 그 자리에서 갱신·실행한다 (폴더·저장소를 다시 고를 필요 없음)."""
-        if self.runner is not None and self.runner.is_alive():
-            messagebox.showinfo(APP_NAME, "다른 작업이 진행 중입니다.\n끝난 뒤에 눌러 주세요.", parent=self.root)
-            return
         chosen = dict(entry)
         if mode:
             chosen["mode"] = mode
+        work_dir = Path(str(chosen.get("target_dir") or "")).expanduser()
+        slug = str(chosen.get("slug") or "")
+        spec = spec_for_slug(slug)
+        key = project_key(spec, work_dir)
+        # 이 프로젝트만 잠근다 — 다른 프로젝트가 돌고 있어도 이 줄은 누를 수 있다.
+        allowed, why = self.jobs.can_start(key)
+        if not allowed:
+            messagebox.showinfo(APP_NAME, why, parent=self.root)
+            return
+
         device = self._device_map.get(self.device_var.get(), "")
         try:
             steps = project_steps(chosen, device=device or None)
@@ -3521,8 +4444,6 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
             return
 
-        work_dir = Path(str(chosen.get("target_dir") or "")).expanduser()
-        slug = str(chosen.get("slug") or "")
         extra = [f"저장된 프로젝트 · {slug}", f"작업 폴더: {work_dir}"]
         if chosen.get("mode") == "android" and not device:
             steps = project_without_device_steps(steps)
@@ -3533,9 +4454,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             work_dir,
             title,
             extra=extra,
-            spec=spec_for_slug(slug),
+            spec=spec,
             mode=str(chosen.get("mode") or "sync"),
             record=True,
+            key=key,
         )
 
     def _open_saved_folder(self, entry: dict[str, str]) -> None:
@@ -3675,6 +4597,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
+        self.servers.stop_all()
         self._save_state()
         self.root.destroy()
 
@@ -3682,24 +4605,47 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     def _drain_queue(self) -> None:
         try:
             while True:
-                kind, payload = self.queue.get_nowait()
+                item = self.queue.get_nowait()
+                kind = str(item[0]) if item else ""
+                payload = item[1] if len(item) > 1 else None
+                key = str(item[2]) if len(item) > 2 else ""
                 if kind == "log":
                     text, tag = payload  # type: ignore[misc]
-                    self._append(str(text), str(tag))
+                    # 여러 프로젝트가 동시에 돌 때만 [프로젝트명] 을 붙인다
+                    prefix = self.jobs.prefix_for(key) if key else ""
+                    self._append(prefix + str(text), str(tag))
                 elif kind == "step":
                     index, total, title = payload  # type: ignore[misc]
+                    name = self._job_label(key) or self._active_label()
                     if total:
-                        self.status_var.set(f"⏳ ({index}/{total}) {title}")
+                        self.status_var.set(f"⏳ {name + ' · ' if name else ''}({index}/{total}) {title}")
                         self._append(f"\n▶ ({index}/{total}) {title}", "step")
                     else:
-                        self.status_var.set(f"⏳ {title}")
+                        self.status_var.set(f"⏳ {name + ' · ' if name else ''}{title}")
                         self._append(f"▶ {title}", "step")
                 elif kind == "web_url":
-                    url = str(payload)
-                    self.last_web_url = url
-                    self.last_web_url_key = self._active_key
-                    host = url.split("//", 1)[-1].rstrip("/")
-                    self.web_button.configure(text=f"🌐 브라우저 열기 ({host})")
+                    if isinstance(payload, tuple) and len(payload) == 2:
+                        url_key, url = str(payload[0]), str(payload[1])
+                    else:
+                        url_key, url = key, str(payload)
+                    if url:
+                        if url_key:
+                            self._web_urls[url_key] = url
+                        self.last_web_url = url
+                        entry = self._entry_for_key(url_key)
+                        self.last_web_url_key = (
+                            str((entry or {}).get("slug") or "").split("/")[-1] or self.last_web_url_key
+                        )
+                        host = url.split("//", 1)[-1].rstrip("/")
+                        self.web_button.configure(text=f"🌐 브라우저 열기 ({host})")
+                elif kind == "server":
+                    self._remember_server_url(payload)
+                    self._refresh_servers()
+                    self._refresh_busy_state()
+                elif kind == "servers":
+                    self._remember_server_url(payload)
+                    self._refresh_servers()
+                    self._refresh_busy_state()
                 elif kind == "devices":
                     devices, error, previous = payload  # type: ignore[misc]
                     self._apply_devices(devices, error, previous)
@@ -3710,16 +4656,33 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     self._apply_update_event(str(event), data)
                 elif kind == "done":
                     ok, message = payload  # type: ignore[misc]
-                    self._finish(bool(ok), str(message))
+                    self._finish(bool(ok), str(message), key=key)
         except queue.Empty:
             pass
         self.root.after(self.POLL_MS, self._drain_queue)
 
-    def _finish(self, ok: bool, message: str) -> None:
-        self._set_running(False)
-        if ok and self._pending_run:
+    def _remember_server_url(self, record: object) -> None:
+        if isinstance(record, ServerProcess) and record.running and record.display_url:
+            self._web_urls[record.key] = record.display_url
+
+    def _job_label(self, key: str) -> str:
+        job = self.jobs.get(key) if key else None
+        return job.label if job is not None else ""
+
+    def _active_label(self) -> str:
+        try:
+            spec = self._current_spec()
+        except LauncherError:
+            return ""
+        return spec.label
+
+    def _finish(self, ok: bool, message: str, key: str = "") -> None:
+        job = self.jobs.finish(key) if key else None
+        label = job.label if job is not None else ""
+        prefix = f"[{label}] " if label else ""
+        if ok and key and key in self._pending_runs:
             # 끝까지 성공했으면 '마지막 업데이트' 시각을 다시 한 번 맞춘다
-            pending = self._pending_run
+            pending = self._pending_runs.pop(key, None) or {}
             record_project(
                 self.config,
                 name=str(pending.get("name") or ""),
@@ -3727,34 +4690,31 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 target_dir=str(pending.get("target_dir") or ""),
                 mode=str(pending.get("mode") or "sync"),
             )
-            self._pending_run = None
             self._save_state()
             self._refresh_projects()
-        if ok:
-            self.status_var.set("✅ 완료 — " + message)
-            self._append("\n✅ " + message, "ok")
-        elif "중지" in message:
-            # 사용자가 직접 누른 중지 — 오류 창을 띄우지 않는다.
-            self.status_var.set("■ 중지됨")
-            self._append("\n■ " + message, "warn")
         else:
-            self.status_var.set("⚠ 중단/실패 — 로그를 확인해 주세요")
-            self._append("\n⚠ " + message, "err")
-            messagebox.showerror(APP_NAME, message + "\n\n자세한 내용은 실행 로그를 확인해 주세요.", parent=self.root)
+            self._pending_runs.pop(key, None)
 
-    def _set_running(self, running: bool) -> None:
-        for button in self._action_buttons:
-            button.configure(state="disabled" if running else "normal")
-        for button in getattr(self, "_project_buttons", []):
-            button.configure(state="disabled" if running else "normal")
-        if hasattr(self, "update_button"):
-            self.update_button.configure(state="disabled" if running or self._updating else "normal")
-        self.stop_button.configure(state="normal" if running else "disabled")
-        if running:
-            self.progress.start(12)
+        self._refresh_busy_state()
+        remaining = self.jobs.count()
+        if ok:
+            if not remaining:
+                self.status_var.set("✅ 완료 — " + message)
+            self._append(f"\n✅ {prefix}{message}", "ok")
+        elif "중지" in message:
+            # 사용자가 직접 눌렀거나 서버 단계에서 중지한 경우 — 오류 창을 띄우지 않는다.
+            if not remaining:
+                self.status_var.set("■ 중지됨")
+            self._append(f"\n■ {prefix}{message}", "warn")
         else:
-            self.progress.stop()
-            self.progress.configure(value=0)
+            if not remaining:
+                self.status_var.set("⚠ 중단/실패 — 로그를 확인해 주세요")
+            self._append(f"\n⚠ {prefix}{message}", "err")
+            messagebox.showerror(
+                APP_NAME,
+                prefix + message + "\n\n자세한 내용은 실행 로그를 확인해 주세요.",
+                parent=self.root,
+            )
 
     def _append(self, text: str, tag: str = "plain") -> None:
         self.log.configure(state="normal")
@@ -3765,11 +4725,27 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self.log.see("end")
 
     def _on_close(self) -> None:
-        if self.runner is not None and self.runner.is_alive():
-            if not messagebox.askyesno(APP_NAME, "작업이 진행 중입니다.\n중지하고 창을 닫을까요?", parent=self.root):
+        busy = self.jobs.count() > 0
+        running_servers = self.servers.count()
+        if busy or running_servers:
+            lines = []
+            if busy:
+                lines.append(f"진행 중인 작업 {self.jobs.count()}개")
+            if running_servers:
+                lines.append(f"실행 중인 서버 {running_servers}개")
+            if not messagebox.askyesno(
+                APP_NAME,
+                "\n".join(lines) + "가 있습니다.\n모두 중지하고 창을 닫을까요?",
+                parent=self.root,
+            ):
                 return
-            self.runner.request_stop()
-            self.runner.join(timeout=5)
+        stopped = self.jobs.request_stop(None)
+        for job in self.jobs.jobs():
+            try:
+                job.runner.join(timeout=5)
+            except RuntimeError:  # pragma: no cover - 방어용
+                pass
+        self.servers.stop_all()
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
