@@ -4,7 +4,7 @@ from dateutil import parser
 from fastapi import APIRouter, HTTPException, Query
 
 from app.database import supabase_admin as supabase
-from app.services.news_dedup import dedupe_newest_first, strip_leading_category
+from app.services.news_dedup import clean_display_title, dedupe_newest_first
 
 router = APIRouter(prefix="/news", tags=["뉴스"])
 
@@ -60,9 +60,10 @@ def format_time_ago(iso_string: str) -> str:
 def enhance_news_data(item: dict) -> dict:
     """원본 출처가 확인되는 한국어 금융 뉴스를 화면용 형태로 정리합니다."""
     category = item.get("category", "")
-    # 저장된 제목 앞에 이미 `[카테고리]`가 붙어 있어도 한 번만 제거합니다.
+    # 저장된 제목 앞에 이미 `[카테고리]`가 붙어 있어도 한 번만 제거하고,
+    # 끝에 남은 ` |` 같은 구분자도 정리합니다.
     # (기사 원제목에 들어 있는 `[월가 업&다운]` 같은 꼬리표는 남깁니다.)
-    title = strip_leading_category(str(item.get("title") or ""))
+    title = clean_display_title(str(item.get("title") or ""))
     source_name = str(item.get("source_name") or "Yahoo Finance").strip()
     category_display = CATEGORY_LABELS.get(category, "🎯 금융 시장 인사이트")
     category_short = category_display.split(" ")[-1]

@@ -69,6 +69,8 @@ QUALIFIER_WORDS = {
 LEADING_CATEGORY_PATTERN = re.compile(r"^\s*\[[^\]\n]{1,20}\]\s*")
 NON_WORD_PATTERN = re.compile(r"[^0-9a-z가-힣]+")
 NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# 저장된 제목 끝에 남은 구분자(` |`, ` -`)만 정리합니다.
+TRAILING_SEPARATOR_PATTERN = re.compile(r"[\s\|·—–ㅣ]+$")
 
 
 def canonical_url(url: str) -> str:
@@ -99,6 +101,15 @@ def strip_leading_category(title: str) -> str:
     """
     text = str(title or "").strip()
     return LEADING_CATEGORY_PATTERN.sub("", text).strip()
+
+
+def clean_display_title(title: str) -> str:
+    """화면에 보여 줄 제목에서 앞 카테고리 접두사와 끝의 구분자만 정리합니다.
+
+    기사 원제목의 `[월가 업&다운]` 같은 꼬리표는 그대로 남깁니다.
+    """
+    cleaned = strip_leading_category(title)
+    return TRAILING_SEPARATOR_PATTERN.sub("", cleaned).strip()
 
 
 def _strip_publisher_tail(text: str, publisher: str | None = None) -> str:
