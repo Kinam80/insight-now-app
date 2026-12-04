@@ -159,7 +159,7 @@ def _digits(text: str) -> list[str]:
     return NUMBER_PATTERN.findall(text)
 
 
-def is_same_story(first: str, second: str) -> bool:
+def is_same_story(first: str, second: str, *, threshold: float = 0.92) -> bool:
     """정규화된 제목 지문 두 개가 사실상 같은 기사인지 판단합니다.
 
     - 지문이 같으면 같은 기사입니다.
@@ -180,7 +180,7 @@ def is_same_story(first: str, second: str) -> bool:
         return False
     same_numbers = _digits(short) == _digits(long)
     ratio = SequenceMatcher(None, short, long).ratio()
-    return ratio >= (0.92 if same_numbers else 0.99)
+    return ratio >= (threshold if same_numbers else max(threshold, 0.99))
 
 
 class StoryIndex:
@@ -208,16 +208,20 @@ class StoryIndex:
         """모아 둔 제목 지문 목록(다른 지수를 시드할 때 사용)."""
         return list(self._keys)
 
-    def has_title(self, key: str | None) -> bool:
+    def has_title(self, key: str | None, threshold: float = 0.92) -> bool:
         candidate = (key or "").strip()
         if not candidate:
             return False
         if candidate in self._keys:
             return True
-        return any(is_same_story(candidate, seen) for seen in self._keys)
+        return any(
+            is_same_story(candidate, seen, threshold=threshold) for seen in self._keys
+        )
 
-    def is_duplicate(self, *, url: str | None = None, key: str | None = None) -> bool:
-        return self.has_url(url) or self.has_title(key)
+    def is_duplicate(
+        self, *, url: str | None = None, key: str | None = None, threshold: float = 0.92
+    ) -> bool:
+        return self.has_url(url) or self.has_title(key, threshold=threshold)
 
 
 def dedupe_newest_first(

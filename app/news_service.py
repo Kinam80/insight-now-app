@@ -513,7 +513,8 @@ def prune_duplicate_news(limit: int = 800) -> int:
     for row in rows:  # 최신순이므로 처음 만난 행이 남길 행입니다.
         source_url = str(row.get("source_url") or "")
         key = _title_key(str(row.get("title") or ""))
-        if index.is_duplicate(url=source_url, key=key):
+        # 삭제는 되돌릴 수 없으므로 수집 때(0.92)보다 엄격한 0.97로 판정합니다.
+        if index.is_duplicate(url=source_url, key=key, threshold=0.97):
             if row.get("id") is not None:
                 duplicate_ids.append(row["id"])
             continue
