@@ -52,8 +52,9 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 CONFIG_APP_DIR = "PickleLauncher"
+DEFAULT_SYNC_BRANCH = "main"
 
 IS_WINDOWS = os.name == "nt"
 
@@ -93,6 +94,7 @@ class RepoSpec:
     package_id: str = ""  # 안드로이드 applicationId
     note: str = ""
     web_port: Optional[int] = None
+    branch: str = DEFAULT_SYNC_BRANCH  # 최신으로 맞출 브랜치
     dev_command: tuple[str, ...] = ()  # PC 웹 실행 시 마지막에 띄울 명령
 
     @property
@@ -306,13 +308,77 @@ def clone_url(slug: str) -> str:
     return f"https://github.com/{slug}.git"
 
 
-def repo_dir(work_dir: Path | str, slug: str) -> Path:
-    """작업 폴더 아래 저장소가 놓일 경로 (예: C:\\dev\\insight-now-app)."""
-    return Path(work_dir).expanduser() / slug.split("/")[-1]
-
-
 def is_git_repo(path: Path | str) -> bool:
     return (Path(path) / ".git").exists()
+
+
+def git_dir_of(path: Path | str) -> Optional[Path]:
+    """'.git' 폴더(또는 worktree 의 .git 파일)가 가리키는 실제 Git 폴더."""
+    git_path = Path(path) / ".git"
+    try:
+        if git_path.is_file():  # git worktree·submodule 은 .git 이 파일이다
+            text = git_path.read_text(encoding="utf-8", errors="replace").strip()
+            if text.lower().startswith("gitdir:"):
+                target = text.split(":", 1)[1].strip()
+                return (Path(path) / target).resolve()
+        if git_path.is_dir():
+            return git_path
+    except OSError:
+        return None
+    return None
+
+
+def git_origin_url(path: Path | str) -> str:
+    """폴더의 .git/config 에서 origin 주소를 읽는다 (git 실행 없이)."""
+    folder = git_dir_of(path)
+    if folder is None:
+        return ""
+    try:
+        lines = (folder / "config").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    in_origin = False
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("["):
+            in_origin = line.replace(" ", "").lower() == '[remote"origin"]'
+            continue
+        if in_origin and line.lower().startswith("url"):
+            return line.split("=", 1)[-1].strip()
+    return ""
+
+
+def same_repo_url(remote: str, slug: str) -> bool:
+    """origin 주소가 이 저장소(계정/이름)를 가리키는지 본다."""
+    text = str(remote or "").replace("\\", "/").strip().lower().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    target = slug.strip().lower().strip("/")
+    if not text or not target:
+        return False
+    return text.endswith("/" + target) or text.endswith(":" + target)
+
+
+def repo_dir(work_dir: Path | str, slug: str) -> Path:
+    """저장소가 놓일 폴더 (예: C:\\dev\\insight-now-app).
+
+    사용자가 고른 폴더가 이미 그 저장소 자체(예: C:\\dev\\insight-now-app)라면
+    그 폴더를 그대로 쓴다. 안에 같은 이름의 폴더를 또 만들지 않는다.
+    """
+    base = Path(work_dir).expanduser()
+    name = slug.split("/")[-1]
+    if is_git_repo(base):
+        remote = git_origin_url(base)
+        if same_repo_url(remote, slug) or (not remote and base.name.lower() == name.lower()):
+            return base
+    return base / name
+
+
+
+def sync_branch(slug: str) -> str:
+    """이 저장소를 맞출 브랜치 (지금은 모두 main)."""
+    spec = next((s for s in REPOS if s.slug == slug), None)
+    return (spec.branch if spec else "") or DEFAULT_SYNC_BRANCH
 
 
 def project_path(spec: RepoSpec, work_dir: Path | str) -> Path:
@@ -377,8 +443,9 @@ class Step:
     args: list[str] = field(default_factory=list)
     cwd: Optional[str] = None
     url: str = ""
-    delay: float = 0.0  # open: 열기 전 대기 / cmd: url_after 열기까지 대기
-    url_after: str = ""  # 긴 명령을 띄운 뒤 브라우저를 열 주소
+    delay: float = 0.0  # open: 열기 전 대기 / cmd: url_after(또는 서버 로그 주소)를 기다리는 최대 시간
+    url_after: str = ""  # 긴 명령을 띄운 뒤 브라우저를 열 주소 (기본값·대체 주소)
+    url_from_output: bool = False  # True 면 출력에 찍힌 실제 서버 주소를 먼저 찾아 그 주소를 연다
     allow_failure: bool = False
     require_file: str = ""
     hint: str = ""
@@ -585,30 +652,108 @@ RECOVER_PATTERN = r"HTTP 413|RPC failed|early EOF|expected 'packfile'|index-pack
 
 
 def build_sync_steps(slug: str, work_dir: Path | str) -> list[Step]:
-    """저장소를 처음 받거나(git clone) 이미 있으면 최신으로(git pull) 맞춘다."""
+    """저장소를 처음 받거나(git clone) 이미 있으면 **그 폴더 안에서** 최신으로 맞춘다.
+
+    사용자가 고른 폴더에 이미 프로젝트가 있으면 옆에 '-fresh'·날짜가 붙은 새 폴더를
+    만들지 않는다. Git 저장소면 fetch→checkout→reset --hard, Git 이 아니면 그 자리에서
+    git init→fetch→checkout 으로 덮어쓴다.
+    """
     dest = repo_dir(work_dir, slug)
+    branch = sync_branch(slug)
+    origin_url = clone_url(slug)
+
     if is_git_repo(dest):
+        steps: list[Step] = []
+        remote = git_origin_url(dest)
+        if not same_repo_url(remote, slug):
+            # 다른 저장소를 가리키던 폴더면 이 프로젝트 주소로 바로잡는다.
+            if remote:
+                steps.append(
+                    Step(
+                        kind="cmd",
+                        title="GitHub 주소 바로잡기 (git remote set-url)",
+                        args=["git", "-C", str(dest), "remote", "set-url", "origin", origin_url],
+                    )
+                )
+            else:
+                steps.append(
+                    Step(
+                        kind="cmd",
+                        title="GitHub 주소 연결 (git remote add)",
+                        args=["git", "-C", str(dest), "remote", "add", "origin", origin_url],
+                        allow_failure=True,
+                    )
+                )
+                steps.append(
+                    Step(
+                        kind="cmd",
+                        title="GitHub 주소 확인 (git remote set-url)",
+                        args=["git", "-C", str(dest), "remote", "set-url", "origin", origin_url],
+                    )
+                )
+        steps.extend(
+            [
+                Step(
+                    kind="cmd",
+                    title="최신 정보 받기 (git fetch origin)",
+                    args=["git", "-C", str(dest), "fetch", "origin", "--prune"],
+                    hint="인터넷 연결을 확인해 주세요. 비공개 저장소라면 GitHub 로그인이 필요할 수 있습니다.",
+                ),
+                Step(
+                    kind="cmd",
+                    title=f"'{branch}' 브랜치로 맞추기 (git checkout)",
+                    args=["git", "-C", str(dest), "checkout", "-f", "-B", branch, f"origin/{branch}"],
+                    hint=f"GitHub 에 '{branch}' 브랜치가 있는지 확인해 주세요.",
+                ),
+                Step(
+                    kind="cmd",
+                    title=f"이 폴더를 GitHub 최신 내용으로 덮어쓰기 (git reset --hard origin/{branch})",
+                    args=["git", "-C", str(dest), "reset", "--hard", f"origin/{branch}"],
+                    hint=(
+                        "이 폴더에서 PC로 직접 고친(저장한) 내용은 사라지고 GitHub 내용으로 바뀝니다. "
+                        "계속 쓸 파일이면 복사해 둔 뒤 실행해 주세요."
+                    ),
+                ),
+            ]
+        )
+        return steps
+
+    if dest.exists():
+        # Git 이 아니거나 엉킨 폴더라도 **그 폴더 안에서** 정리한다 (새 폴더를 만들지 않는다).
         return [
             Step(
                 kind="cmd",
-                title="최신 코드 받기 (git pull)",
-                args=["git", "-C", str(dest), "pull", "--ff-only"],
+                title=f"이 폴더를 Git 저장소로 준비 (git init) · {dest}",
+                args=["git", "init", str(dest)],
+                hint="이미 있던 파일은 지우지 않습니다. GitHub 에도 있는 파일만 최신 내용으로 바뀝니다.",
+            ),
+            Step(
+                kind="cmd",
+                title="GitHub 주소 연결 (git remote add)",
+                args=["git", "-C", str(dest), "remote", "add", "origin", origin_url],
+                allow_failure=True,
+            ),
+            Step(
+                kind="cmd",
+                title="GitHub 주소 확인 (git remote set-url)",
+                args=["git", "-C", str(dest), "remote", "set-url", "origin", origin_url],
+            ),
+            Step(
+                kind="cmd",
+                title="최신 코드 받기 (git fetch --depth 1)",
+                args=["git", "-C", str(dest), "fetch", "--depth", "1", "origin", branch],
+                hint="인터넷 연결을 확인해 주세요. 비공개 저장소라면 GitHub 로그인이 필요할 수 있습니다.",
+            ),
+            Step(
+                kind="cmd",
+                title=f"이 폴더를 GitHub 최신 내용으로 덮어쓰기 ({branch} 브랜치)",
+                args=["git", "-C", str(dest), "checkout", "-f", "-B", branch, "FETCH_HEAD"],
                 hint=(
-                    "PC에서 직접 고친 내용과 GitHub 내용이 달라 멈춘 경우입니다. "
-                    "해당 폴더에서 'git status' 로 확인하거나 폴더를 지우고 다시 받아 주세요."
+                    "GitHub 에도 있는 파일은 최신 내용으로 바뀝니다. "
+                    "GitHub 에 없는 내 파일은 그대로 남습니다."
                 ),
-            )
+            ),
         ]
-    if dest.exists():
-        try:
-            has_content = any(dest.iterdir())
-        except OSError:
-            has_content = True
-        if has_content:
-            raise LauncherError(
-                f"'{dest}' 폴더가 이미 있는데 Git 저장소가 아닙니다.\n"
-                "그 폴더를 비우거나, [작업 폴더]를 다른 곳으로 바꿔 주세요."
-            )
 
     fallback: list[Step] = []
     sparse = sparse_path_for(slug)
@@ -751,8 +896,12 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
                     args=list(spec.dev_command or ("npm", "run", "dev")),
                     cwd=str(project),
                     url_after=spec.web_url,
-                    delay=8.0,
-                    hint="5173 포트가 이미 쓰이면 Vite가 다른 포트를 안내합니다. 로그의 주소를 열어 주세요.",
+                    url_from_output=True,
+                    delay=25.0,
+                    hint=(
+                        "개발 서버가 로그에 찍는 실제 주소(예: http://127.0.0.1:5173)를 그대로 엽니다. "
+                        "25초 안에 주소가 안 나오면 기본 주소로 열고, [🌐 브라우저 열기]로 다시 열 수 있습니다."
+                    ),
                 ),
             ]
         )
@@ -900,6 +1049,60 @@ def clean_output_line(line: str, limit: int = 400) -> str:
     if len(text) > limit:
         text = text[:limit] + " …"
     return text
+
+
+# 개발 서버가 알려 주는 '지금 실제로 열려 있는' 로컬 주소
+#   Vite   : ➜  Local:   http://127.0.0.1:5173/
+#   Next.js: - Local:     http://localhost:3000
+#   Flask  : Running on http://127.0.0.1:5000
+#   기타   : http://localhost:5173
+# 같은 줄의 'Network:' 주소(외부 IP)는 이 PC 브라우저에서 열 대상이 아니므로 고르지 않는다.
+_LOCAL_SERVER_URL_RE = re.compile(
+    r"(?P<url>https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::(?P<port>\d{2,5}))?(?P<path>/[^\s\"'`<>]*)?)",
+    re.IGNORECASE,
+)
+
+
+def normalize_web_url(url: str) -> str:
+    """브라우저로 열 주소를 다듬는다 (문장부호 제거, 0.0.0.0 → 127.0.0.1)."""
+    text = str(url or "").strip().strip("'\"")
+    text = text.rstrip(".,;:)]}>")
+    return re.sub(r"^http://0\.0\.0\.0(?=[:/]|$)", "http://127.0.0.1", text, flags=re.IGNORECASE)
+
+
+def same_web_url(left: str, right: str) -> bool:
+    """끝 슬래시만 다른 같은 주소인지 비교한다."""
+    def key(value: str) -> str:
+        text = normalize_web_url(value).lower()
+        return text[:-1] if text.endswith("/") else text
+
+    return bool(left) and bool(right) and key(left) == key(right)
+
+
+def detect_server_url(line: str) -> str:
+    """개발 서버 출력 한 줄에서 실제로 열어야 할 주소를 뽑는다 (색상 코드 무시).
+
+    한 줄에 여러 주소가 있으면 'Local:' 처럼 이 PC에서 열 주소를 우선한다.
+    서버가 주소를 알려 주지 않으면 빈 문자열을 돌려주고, 호출한 쪽이 기본 주소로 대체한다.
+    """
+    text = _ANSI_RE.sub("", str(line or ""))
+    best_score = 0
+    best_url = ""
+    for match in _LOCAL_SERVER_URL_RE.finditer(text):
+        url = normalize_web_url(match.group("url"))
+        if not url:
+            continue
+        prefix = text[max(0, match.start() - 24) : match.start()].lower()
+        score = 1
+        if "local" in prefix:
+            score += 3
+        if "network" in prefix:
+            score -= 3
+        if re.search(r"\b(ready|started|serving|listening|running|available)\b", text, re.IGNORECASE):
+            score += 1
+        if score > best_score:
+            best_score, best_url = score, url
+    return best_url
 
 
 def extract_version(output: str) -> str:
@@ -1071,8 +1274,15 @@ class TaskRunner(threading.Thread):
         with self._lock:
             self._proc = proc
 
-        if step.url_after:
-            threading.Thread(target=self._open_later, args=(step.url_after, step.delay), daemon=True).start()
+        found_url: dict[str, str] = {}
+        url_ready = threading.Event()
+        opener_cancel = threading.Event()
+        if step.url_after or step.url_from_output:
+            threading.Thread(
+                target=self._open_when_ready,
+                args=(step.url_after, step.delay, step.url_from_output, found_url, url_ready, opener_cancel),
+                daemon=True,
+            ).start()
 
         assert proc.stdout is not None
         collected: list[str] = []
@@ -1082,6 +1292,13 @@ class TaskRunner(threading.Thread):
                     break
                 line = clean_output_line(raw)
                 if line:
+                    # 서버가 실제로 뜬 주소를 로그에서 확인하면 기다리지 않고 바로 연다.
+                    # (예: 설정은 5174 인데 Vite 가 5173 에 떴을 때 5173 을 연다)
+                    if step.url_from_output and not url_ready.is_set():
+                        detected = detect_server_url(line)
+                        if detected:
+                            found_url["url"] = detected
+                            url_ready.set()
                     collected.append(line)
                     if len(collected) > 800:  # 로그가 넘치지 않게 앞부분만 버린다
                         del collected[:200]
@@ -1093,6 +1310,11 @@ class TaskRunner(threading.Thread):
         returncode = proc.wait()
         with self._lock:
             self._proc = None
+
+        if returncode != 0 or self.stopped:
+            # 서버가 실패했는데 엉뚱한 포트를 열지 않도록 대기 중인 브라우저 열기를 취소한다.
+            opener_cancel.set()
+            url_ready.set()
 
         if self.stopped:
             raise LauncherError("사용자가 중지했습니다.")
@@ -1144,10 +1366,56 @@ class TaskRunner(threading.Thread):
         if not ok:
             self.emit(("log", ("   ↳ " + probe.hint, "warn")))
 
-    def _open_later(self, url: str, delay: float) -> None:
-        if self._sleep(delay) and not self.stopped:
-            self._open(url)
-            self.emit(("log", ("🌐 브라우저를 열었습니다: " + url, "ok")))
+    def _open_when_ready(
+        self,
+        fallback: str,
+        timeout: float,
+        follow_output: bool,
+        found_url: dict[str, str],
+        url_ready: threading.Event,
+        cancelled: threading.Event,
+    ) -> None:
+        """서버 로그에 실제 주소가 찍히면 그 주소를, 끝까지 안 나오면 기본 주소를 연다.
+
+        고정 시간만 기다렸다가 여는 대신, 주소가 보이는 순간 바로 연다.
+        아직 뜨지 않은 포트를 열어 '새로고침해도 접속이 안 되는' 일을 막는다.
+        """
+        limit = max(0.0, float(timeout or 0.0))
+        deadline = time.monotonic() + limit
+        while not self.stopped:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if url_ready.wait(min(0.2, remaining)):
+                break
+        if self.stopped or cancelled.is_set():
+            return
+
+        detected = found_url.get("url", "") if follow_output else ""
+        url = detected or fallback
+        if not url:
+            return
+
+        self._open(url)
+        self.emit(("web_url", url))
+        if detected:
+            self.emit(("log", ("🌐 브라우저를 열었습니다: " + url + "  (개발 서버 로그에 찍힌 실제 주소)", "ok")))
+            if fallback and not same_web_url(url, fallback):
+                self.emit(("log", (f"   ↳ 기본 주소({fallback}) 대신 서버가 알려 준 주소를 열었습니다.", "info")))
+            return
+
+        self.emit(("log", ("🌐 브라우저를 열었습니다: " + url, "ok")))
+        if follow_output:
+            self.emit(
+                (
+                    "log",
+                    (
+                        f"   ↳ {int(limit)}초 안에 서버 로그에서 주소를 못 찾아 기본 주소로 열었습니다. "
+                        "화면이 안 뜨면 로그의 주소와 다른지 확인해 주세요.",
+                        "warn",
+                    ),
+                )
+            )
 
     def _sleep(self, seconds: float) -> bool:
         deadline = time.monotonic() + max(0.0, seconds)
@@ -2455,6 +2723,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._updating = False
         self._project_buttons: list["ttk.Button"] = []
         self._pending_run: Optional[dict[str, object]] = None
+        # 개발 서버 로그에서 확인한 실제 주소 (같은 프로젝트를 다시 열 때 쓴다)
+        self.last_web_url = ""
+        self.last_web_url_key = ""
+        self._active_key = ""
 
         self._build_style()
         self._build_ui()
@@ -2584,10 +2856,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             text="설치 = git → flutter build apk → adb install  ·  PC 웹 = 개발 서버 실행 후 브라우저 열기",
             style="Sub.TLabel",
         ).grid(row=0, column=0, sticky="w")
+        self.web_button = ttk.Button(sub, text="🌐 브라우저 열기", style="Small.TButton", command=self._open_web_page)
+        self.web_button.grid(row=0, column=1, padx=(6, 0))
         self.admin_button = ttk.Button(sub, text="관리자 페이지", style="Small.TButton", command=self._open_admin)
-        self.admin_button.grid(row=0, column=1, padx=(6, 0))
+        self.admin_button.grid(row=0, column=2, padx=(6, 0))
         self.folder_button = ttk.Button(sub, text="프로젝트 폴더 열기", style="Small.TButton", command=self._open_project_folder)
-        self.folder_button.grid(row=0, column=2, padx=(6, 0))
+        self.folder_button.grid(row=0, column=3, padx=(6, 0))
 
         # 3. 기기
         device = ttk.LabelFrame(root, text=" 3. 안드로이드 기기 (USB 연결 후 새로고침) ", padding=(14, 8))
@@ -2980,6 +3254,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         record=True 이면 이 프로젝트를 [내 프로젝트] 목록에 남긴다.
         """
+        self._active_key = spec.key if spec is not None else ""
         if record and spec is not None:
             record_project(self.config, name=spec.label, slug=spec.slug, target_dir=str(work_dir), mode=mode)
             self._pending_run = {
@@ -3026,6 +3301,25 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         open_target(spec.admin_url)
         self._append(f"🌐 관리자 페이지를 열었습니다: {spec.admin_url}", "ok")
+
+    def _open_web_page(self) -> None:
+        """마지막으로 확인된 실제 서버 주소(없으면 프로젝트 기본 주소)를 브라우저로 연다."""
+        try:
+            spec = self._current_spec()
+        except LauncherError as exc:
+            messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
+            return
+        url = self.last_web_url if self.last_web_url_key == spec.key else ""
+        url = url or spec.web_url
+        if not url:
+            messagebox.showinfo(
+                APP_NAME,
+                "이 프로젝트에는 PC 웹 주소가 없습니다.\n[PC 웹으로 바로 실행]을 먼저 사용해 주세요.",
+                parent=self.root,
+            )
+            return
+        open_target(url)
+        self._append(f"🌐 브라우저를 열었습니다: {url}", "ok")
 
     def _open_project_folder(self) -> None:
         try:
@@ -3400,6 +3694,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     else:
                         self.status_var.set(f"⏳ {title}")
                         self._append(f"▶ {title}", "step")
+                elif kind == "web_url":
+                    url = str(payload)
+                    self.last_web_url = url
+                    self.last_web_url_key = self._active_key
+                    host = url.split("//", 1)[-1].rstrip("/")
+                    self.web_button.configure(text=f"🌐 브라우저 열기 ({host})")
                 elif kind == "devices":
                     devices, error, previous = payload  # type: ignore[misc]
                     self._apply_devices(devices, error, previous)

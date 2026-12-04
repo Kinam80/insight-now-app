@@ -8,7 +8,8 @@ GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.3.0**
+- 현재 버전: **v1.3.1**
+  - v1.3.1: **PC 웹 실행**이 개발 서버 로그에 찍힌 실제 주소(예: `http://127.0.0.1:5173/`)를 그대로 엽니다. 설정된 기본 포트(5174 등)와 달라도 열린 주소를 쓰고, 상단 **[🌐 브라우저 열기]** 버튼으로도 다시 열 수 있습니다.
 
 ---
 
@@ -46,19 +47,26 @@ GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**
 | 버튼 | 하는 일 |
 |---|---|
 | 📱 **안드로이드 폰에 최신 설치** | 최신 코드 받기 → `flutter clean` → `flutter pub get` → `flutter build apk --release` → USB로 연결된 폰에 `adb install -r` → 앱 실행 |
-| 🌐 **PC 웹으로 바로 실행** | 안드로이드 앱이 안 돌아가는 PC에서도 바로 확인. 프로젝트에 맞춰 개발 서버를 띄우고 브라우저를 엽니다 |
+| 🌐 **PC 웹으로 바로 실행** | 안드로이드 앱이 안 돌아가는 PC에서도 바로 확인. 개발 서버를 띄우고, **서버 로그에 찍힌 실제 주소**를 그대로 브라우저로 엽니다 |
 | 🔄 **최신 코드만 받기** | 처음이면 `git clone --depth 1`, 이미 받았으면 `git pull --ff-only` |
 | 🛠️ **환경 점검** | `git`·`python`·`flutter`·`adb`·`node` 설치 여부를 ✅/❌ 로 보여 주고, 없으면 설치 주소를 알려 줍니다 |
 | 🔄 **런처 업데이트** (오른쪽 위) | 이 실행기 자체를 GitHub의 최신 버전으로 바꿉니다 |
 
 그 밖에
 
+- **🌐 브라우저 열기** — 마지막으로 확인한 개발 서버의 실제 주소(없으면 프로젝트 기본 주소)를 다시 엽니다.
 - **관리자 페이지** — 인사이트 나우 앱의 배포본 관리자 화면(`https://insight-now-app.onrender.com/admin`)을 바로 엽니다.
 - **프로젝트 폴더 열기** — 내려받은 소스 폴더를 탐색기로 엽니다.
 - **■ 중지** — 실행 중인 빌드·설치·서버를 자식 프로세스까지 정리하고 멈춥니다.
 - **F5** 기기 새로고침 · **Esc** 중지
 
 작업 폴더(기본 `C:\dev`) 아래에 저장소 이름으로 폴더가 만들어집니다.
+
+**이미 있는 폴더는 그 폴더 안에서만 갱신합니다 (v1.3.1).**
+같은 프로젝트를 다시 받을 때 `insight-now-app-fresh`·`insight-now-app-20261204` 처럼 옆에 새 폴더를 만들지 않습니다.
+- 이미 Git 저장소면: `git fetch origin` → `git checkout -f -B main origin/main` → `git reset --hard origin/main` 으로 그 자리에서 GitHub 최신 내용으로 맞춥니다. (PC에서 직접 고친 내용은 사라집니다)
+- Git 이 아닌 폴더면: 그 자리에서 `git init` → `git remote add` → `git fetch` → `git checkout -f` 로 덮어씁니다. GitHub 에 없는 내 파일은 그대로 남습니다.
+- 작업 폴더로 저장소 폴더 자체(`C:\dev\insight-now-app`)를 골랐다면, 그 안에 같은 이름의 폴더를 또 만들지 않고 그 폴더를 그대로 씁니다.
 
 ```
 C:\dev\insight-now-app\           ← 저장소
@@ -87,7 +95,7 @@ C:\dev\webdrama-studio\
 
 1. GitHub(`Kinam80/insight-now-app` 의 `main` → `tools/pickle-launcher/`)에서 최신 실행기 파일을 받습니다.
    - 먼저 `git` 으로 필요한 폴더만 받고(`sparse clone`), 안 되면 GitHub 원본 파일을 직접 내려받습니다.
-2. 지금 버전(`v1.3.0`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
+2. 지금 버전(`v1.3.1`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
 3. 확인을 누르면 `pickle_launcher.py` · `실행하기.bat` · `run.bat` · `README.md` 를 이 실행기가 놓인 폴더에서 바꿉니다.
    - 새 `pickle_launcher.py` 가 문법에 맞는지 먼저 검사하고, 바꾸던 파일은 `%TEMP%` 에 백업합니다.
    - 중간에 실패하면 **모두 원래대로 되돌립니다.**
@@ -150,8 +158,8 @@ C:\dev\webdrama-studio\
 | 프로젝트 | 안드로이드 설치 | PC 웹 실행 |
 |---|---|---|
 | **인사이트 나우 앱** `Kinam80/insight-now-app` | ✅ APK 빌드 후 설치, 앱 실행까지 | `flutter run -d chrome --web-port 8080` → <http://localhost:8080> |
-| **MBTI 심리 게임** `Kinam80/behavior-mbti-game` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev` → <http://localhost:5173> |
-| **생활 유틸리티 6종** `Kinam80/quick-life-tools` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev` → <http://localhost:5174> |
+| **MBTI 심리 게임** `Kinam80/behavior-mbti-game` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev` → **로그에 찍힌 실제 주소**(예: <http://127.0.0.1:5173/>)를 자동으로 엽니다 (기본값 <http://localhost:5173>) |
+| **생활 유틸리티 6종** `Kinam80/quick-life-tools` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev` → **로그에 찍힌 실제 주소**(예: <http://127.0.0.1:5173/>)를 자동으로 엽니다 (기본값 <http://localhost:5174>) |
 | **웹드라마 스튜디오** `Kinam80/webdrama-studio` | ❌ (파이썬 파이프라인) | `venv` 생성 → `pip install -r requirements.txt` → 프로젝트 폴더 열기 |
 
 직접 입력한 다른 저장소는 **최신 코드만 받기**(자동 감시 시 코드 갱신)만 지원합니다.
@@ -205,9 +213,14 @@ USB 케이블이 데이터 전송용인지 확인하고(충전 전용 케이블�
 **비공개 저장소(웹드라마 스튜디오)에서 인증을 물어봅니다**
 GitHub 로그인 창이 뜨면 로그인하면 됩니다. 창이 뜨지 않고 실패하면 GitHub 토큰이 필요합니다.
 
+**같은 프로젝트가 `insight-now-app-fresh`·`insight-now-app-20261204` 처럼 여러 폴더로 늘어났습니다 (v1.3.1 에서 고침)**
+v1.3.1 부터는 이미 있는 폴더를 그 자리에서 갱신하고 새 폴더를 만들지 않습니다.
+이미 생긴 중복 폴더는 지워도 되고, 원래 쓰던 폴더(예: `C:\dev\insight-now-app`)를 [작업 폴더]로 고르면
+그 폴더를 그대로 최신 내용으로 맞춥니다.
+
 **PC 웹 실행 후 화면이 비어 있습니다**
 - 인사이트 나우 앱: 백엔드가 Render 무료 서버라 **첫 접속에 40초쯤** 걸립니다. 잠시 기다려 주세요.
-- MBTI 심리 게임 · 생활 유틸리티 6종: 포트가 이미 쓰이면 Vite가 다른 주소를 로그에 알려 줍니다. 그 주소를 열어 주세요.
+- MBTI 심리 게임 · 생활 유틸리티 6종: v1.3.1 부터는 Vite가 로그에 알려 준 실제 주소를 자동으로 엽니다. 그래도 화면이 비어 있으면 상단 **[🌐 브라우저 열기]** 를 누르거나, 실행 로그의 `Local:` 주소를 직접 열어 주세요.
 
 **자동 감시가 "GitHub 확인 실패" 만 반복합니다**
 인터넷 연결과 GitHub 로그인(비공개 저장소)을 확인해 주세요. `auto_watch.log` 에 실패 이유가 남습니다.

@@ -218,25 +218,78 @@ def test_sync_has_no_sparse_retry_for_root_level_projects(tmp_path):
     assert steps[0].fallback == []
 
 
-def test_sync_pulls_when_repo_exists(tmp_path):
-    (tmp_path / "insight-now-app" / ".git").mkdir(parents=True)
+def test_sync_fetches_and_resets_existing_repo_in_place(tmp_path):
+    dest = tmp_path / "insight-now-app"
+    (dest / ".git").mkdir(parents=True)
+    (dest / ".git" / "config").write_text(
+        '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/Kinam80/insight-now-app.git\n',
+        encoding="utf-8",
+    )
     steps = pl.build_sync_steps("Kinam80/insight-now-app", tmp_path)
-    assert steps[0].args == ["git", "-C", str(tmp_path / "insight-now-app"), "pull", "--ff-only"]
+    flat = [step.args for step in steps]
+
+    assert flat[0] == ["git", "-C", str(dest), "fetch", "origin", "--prune"]
+    assert flat[1] == ["git", "-C", str(dest), "checkout", "-f", "-B", "main", "origin/main"]
+    assert flat[2] == ["git", "-C", str(dest), "reset", "--hard", "origin/main"]
+    # 새 폴더(clone·-fresh·날짜)를 만드는 명령이 없어야 한다.
+    assert not any("clone" in args for args in flat)
+    assert not any("init" in args for args in flat)
 
 
-def test_sync_refuses_non_git_non_empty_folder(tmp_path):
+def test_sync_fixes_a_mismatched_origin_before_updating(tmp_path):
+    dest = tmp_path / "insight-now-app"
+    (dest / ".git").mkdir(parents=True)
+    (dest / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/Kinam80/some-other-app.git\n', encoding="utf-8"
+    )
+    steps = pl.build_sync_steps("Kinam80/insight-now-app", tmp_path)
+    assert steps[0].args == [
+        "git",
+        "-C",
+        str(dest),
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/Kinam80/insight-now-app.git",
+    ]
+    assert any("reset" in step.args for step in steps)
+
+
+def test_sync_initializes_non_git_folder_in_place(tmp_path):
     folder = tmp_path / "insight-now-app"
     folder.mkdir()
     (folder / "메모.txt").write_text("사용자 파일", encoding="utf-8")
-    with pytest.raises(pl.LauncherError) as excinfo:
-        pl.build_sync_steps("Kinam80/insight-now-app", tmp_path)
-    assert "Git 저장소가 아닙니다" in str(excinfo.value)
 
-
-def test_sync_allows_empty_existing_folder(tmp_path):
-    (tmp_path / "insight-now-app").mkdir()
     steps = pl.build_sync_steps("Kinam80/insight-now-app", tmp_path)
-    assert steps[0].args[0] == "git" and steps[0].args[1] == "clone"
+    flat = [step.args for step in steps]
+
+    assert flat[0] == ["git", "init", str(folder)]
+    assert not any("clone" in args for args in flat)
+    # 고른 폴더만 쓴다: 옆에 -fresh·날짜 붙은 폴더를 만들지 않는다.
+    assert [p.name for p in tmp_path.iterdir()] == ["insight-now-app"]
+    assert (folder / "메모.txt").read_text(encoding="utf-8") == "사용자 파일"
+
+
+def test_sync_allows_empty_existing_folder_without_new_sibling(tmp_path):
+    folder = tmp_path / "insight-now-app"
+    folder.mkdir()
+    steps = pl.build_sync_steps("Kinam80/insight-now-app", tmp_path)
+    assert steps[0].args == ["git", "init", str(folder)]
+    assert not any("clone" in step.args for step in steps)
+
+
+def test_repo_dir_uses_the_chosen_folder_when_it_is_the_same_repo(tmp_path):
+    repo = tmp_path / "insight-now-app"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = git@github.com:Kinam80/insight-now-app.git\n', encoding="utf-8"
+    )
+    assert pl.repo_dir(repo, "Kinam80/insight-now-app") == repo
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+    assert pl.project_path(spec, repo) == repo / "insight_now_app"
+    steps = pl.build_sync_steps("Kinam80/insight-now-app", repo)
+    assert all(str(repo) in step.args for step in steps)
+    assert not any("clone" in step.args for step in steps)
 
 
 def test_android_steps_order_and_install_target(tmp_path):
@@ -296,6 +349,16 @@ def test_web_steps_node_installs_then_opens_browser(tmp_path):
     assert dev.url_after == "http://localhost:5173"
     assert dev.delay > 0
     assert steps.index(install) < steps.index(dev)
+
+
+def test_web_steps_node_follows_the_url_printed_by_dev_server(tmp_path):
+    spec = pl.REPO_BY_KEY["quick-life-tools"]
+    steps = pl.build_web_steps(spec, tmp_path)
+    dev = next(s for s in steps if s.args[:2] == ["npm", "run"])
+    # 기본(대체) 주소는 그대로 두되, 서버 로그에 찍힌 실제 주소를 먼저 연다.
+    assert dev.url_from_output is True
+    assert dev.url_after == "http://localhost:5174"
+    assert dev.delay >= 5
 
 
 def test_web_steps_python_sets_up_venv(tmp_path):
@@ -607,6 +670,35 @@ def test_clean_output_line_strips_ansi_and_carriage_returns():
     assert len(cleaned) < 900 and cleaned.endswith("…")
 
 
+def test_detect_server_url_reads_vite_ansi_local_line():
+    line = "\x1b[32m  ➜  Local:\x1b[0m   \x1b[36mhttp://127.0.0.1:5173/\x1b[0m"
+    assert pl.detect_server_url(line) == "http://127.0.0.1:5173/"
+
+
+def test_detect_server_url_ignores_network_and_non_server_addresses():
+    assert pl.detect_server_url("  ➜  Network: http://192.168.0.12:5173/") == ""
+    assert pl.detect_server_url("Cloning into https://github.com/Kinam80/insight-now-app.git") == ""
+    assert pl.detect_server_url("VITE v7.1.0  ready in 312 ms") == ""
+    assert pl.detect_server_url("added 120 packages in 8s") == ""
+
+
+def test_detect_server_url_prefers_local_over_network_on_same_line():
+    line = "Local: http://127.0.0.1:5174/    Network: http://10.0.0.5:5173/"
+    assert pl.detect_server_url(line) == "http://127.0.0.1:5174/"
+
+
+def test_detect_server_url_normalizes_wildcard_and_trailing_punctuation():
+    assert pl.detect_server_url("Running on http://0.0.0.0:8000 (Press CTRL+C to quit)") == "http://127.0.0.1:8000"
+    assert pl.detect_server_url("listening at http://localhost:3000.") == "http://localhost:3000"
+    assert pl.detect_server_url("- Local:   http://localhost:3000") == "http://localhost:3000"
+
+
+def test_same_web_url_ignores_only_the_trailing_slash():
+    assert pl.same_web_url("http://127.0.0.1:5173/", "http://127.0.0.1:5173")
+    assert not pl.same_web_url("http://127.0.0.1:5173/", "http://localhost:5174")
+    assert not pl.same_web_url("", "")
+
+
 def test_extract_version_variants():
     assert pl.extract_version("git version 2.43.0.windows.1") == "2.43.0"
     assert pl.extract_version("v20.11.1") == "20.11.1"
@@ -658,6 +750,141 @@ def test_task_runner_runs_commands_and_reports_done(tmp_path):
     steps_reported = [payload for kind, payload in events if kind == "step"]
     assert steps_reported[0][0] == 1
     assert steps_reported[0][1] == 2
+
+
+def _wait_until(predicate, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return bool(predicate())
+
+
+def test_task_runner_opens_the_url_the_dev_server_printed(monkeypatch, tmp_path):
+    """설정 기본 주소가 5174여도, 서버가 5173 에 떴다고 찍으면 5173 을 연다."""
+
+    class FakeProc:
+        pid = 4242
+        returncode = 0
+        stdout = iter(
+            (
+                "\x1b[32mVITE v7.1.0\x1b[0m  ready in 312 ms\n",
+                "\n",
+                "  \x1b[32m➜\x1b[0m  \x1b[1mLocal\x1b[0m:   \x1b[36mhttp://127.0.0.1:5173/\x1b[0m\n",
+            )
+        )
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda args, **kwargs: FakeProc())
+    opened: list[str] = []
+    monkeypatch.setattr(pl, "open_target", opened.append)
+
+    step = pl.Step(
+        kind="cmd",
+        title="npm run dev",
+        args=["npm", "run", "dev"],
+        url_after="http://localhost:5174",
+        url_from_output=True,
+        delay=3.0,
+    )
+    runner = pl.TaskRunner([step], tmp_path, lambda event: None)
+    runner.start()
+    runner.join(5)
+    assert not runner.is_alive()
+    assert _wait_until(lambda: len(opened) == 1)
+
+    assert opened == ["http://127.0.0.1:5173/"]
+
+
+def test_task_runner_falls_back_to_default_url_when_no_url_is_printed(monkeypatch, tmp_path):
+    class FakeProc:
+        pid = 4242
+        returncode = 0
+        stdout = iter(("VITE v7.1.0  ready in 312 ms\n", "added 120 packages in 8s\n"))
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda args, **kwargs: FakeProc())
+    opened: list[str] = []
+    monkeypatch.setattr(pl, "open_target", opened.append)
+    events: list[tuple[str, object]] = []
+
+    step = pl.Step(
+        kind="cmd",
+        title="npm run dev",
+        args=["npm", "run", "dev"],
+        url_after="http://localhost:5174",
+        url_from_output=True,
+        delay=0.3,
+    )
+    runner = pl.TaskRunner([step], tmp_path, events.append)
+    runner.start()
+    runner.join(5)
+    assert _wait_until(lambda: len(opened) == 1)
+
+    assert opened == ["http://localhost:5174"]
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("못 찾아" in line for line in logs)
+
+
+def test_task_runner_does_not_open_fallback_when_dev_server_fails(monkeypatch, tmp_path):
+    class FakeProc:
+        pid = 4242
+        returncode = 1
+        stdout = iter(("npm ERR! Missing script: \"dev\"\n",))
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda args, **kwargs: FakeProc())
+    opened: list[str] = []
+    monkeypatch.setattr(pl, "open_target", opened.append)
+
+    step = pl.Step(kind="cmd", args=["npm", "run", "dev"], url_after="http://localhost:5174", url_from_output=True, delay=5.0)
+    runner = pl.TaskRunner([step], tmp_path, lambda event: None)
+    runner.start()
+    runner.join(5)
+    time.sleep(0.2)  # 대기 중이던 브라우저 열기 스레드가 정리될 시간
+    assert runner.ok is False
+    assert opened == []
+
+
+def test_task_runner_opens_plain_url_without_detection(monkeypatch, tmp_path):
+    """url_from_output 이 꺼진 기존 작업(예: 고정 주소 열기)은 그대로 동작한다."""
+    class FakeProc:
+        pid = 4242
+        returncode = 0
+        stdout = iter(())
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda args, **kwargs: FakeProc())
+    opened: list[str] = []
+    monkeypatch.setattr(pl, "open_target", opened.append)
+
+    step = pl.Step(kind="cmd", args=["npm", "run", "dev"], url_after="http://localhost:8080", delay=0.2)
+    runner = pl.TaskRunner([step], tmp_path, lambda event: None)
+    runner.start()
+    runner.join(5)
+    assert _wait_until(lambda: len(opened) == 1)
+    assert opened == ["http://localhost:8080"]
 
 
 def test_task_runner_stops_on_failure(tmp_path):
@@ -1119,6 +1346,88 @@ def test_real_git_detects_upstream_commit_and_fast_forward_pull(tmp_path):
     assert pull.ok, pull.output
     assert (clone / "app.txt").read_text(encoding="utf-8") == "2"
     assert pl.git_state(clone, runner=pl.run_command).has_updates is False
+
+
+def _local_remote(tmp_path) -> Path:
+    """GitHub 대신 쓸 로컬 bare 저장소 (main 브랜치, README.md=v1, keep.txt)."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(remote))
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-b", "main")
+    (seed / "README.md").write_text("v1", encoding="utf-8")
+    (seed / "keep.txt").write_text("tracked", encoding="utf-8")
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-m", "first")
+    _git(seed, "remote", "add", "origin", str(remote))
+    _git(seed, "push", "-u", "origin", "main")
+    return remote
+
+
+def test_sync_updates_existing_git_repo_in_place(tmp_path, monkeypatch):
+    """이미 받은 Git 폴더는 그 폴더 안에서만 최신으로 맞춘다 (새 폴더·-fresh 없음)."""
+    remote = _local_remote(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    dest = work / "insight-now-app"
+    _git(work, "clone", "--quiet", str(remote), str(dest))
+    (dest / "README.md").write_text("local edit", encoding="utf-8")
+
+    monkeypatch.setattr(pl, "clone_url", lambda slug: str(remote))
+    steps = pl.build_sync_steps("Kinam80/insight-now-app", work)
+    runner = pl.TaskRunner(steps, work, lambda event: None)
+    runner.start()
+    runner.join(60)
+
+    assert runner.ok is True
+    assert (dest / "README.md").read_text(encoding="utf-8") == "v1"
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "tracked"
+    assert sorted(p.name for p in work.iterdir()) == ["insight-now-app"]
+    assert not any("fresh" in p.name or p.name[:2].isdigit() for p in work.iterdir())
+
+
+def test_sync_initializes_non_git_folder_in_place_without_duplicate(tmp_path, monkeypatch):
+    """Git 이 아닌 기존 폴더도 그 자리에서 갱신하고, 내 파일은 남긴다."""
+    remote = _local_remote(tmp_path)
+    work = tmp_path / "work"
+    dest = work / "insight-now-app"
+    dest.mkdir(parents=True)
+    (dest / "README.md").write_text("old copy", encoding="utf-8")
+    (dest / "메모.txt").write_text("사용자 파일", encoding="utf-8")
+
+    monkeypatch.setattr(pl, "clone_url", lambda slug: str(remote))
+    steps = pl.build_sync_steps("Kinam80/insight-now-app", work)
+    runner = pl.TaskRunner(steps, work, lambda event: None)
+    runner.start()
+    runner.join(60)
+
+    assert runner.ok is True
+    assert (dest / ".git").is_dir()
+    assert (dest / "README.md").read_text(encoding="utf-8") == "v1"
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "tracked"
+    assert (dest / "메모.txt").read_text(encoding="utf-8") == "사용자 파일"
+    assert sorted(p.name for p in work.iterdir()) == ["insight-now-app"]
+    assert not any("fresh" in p.name or p.name[:2].isdigit() for p in work.iterdir())
+
+
+def test_sync_is_repeatable_without_creating_new_folders(tmp_path, monkeypatch):
+    """같은 폴더에 두 번·세 번 받아도 폴더가 늘어나지 않는다."""
+    remote = _local_remote(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    dest = work / "insight-now-app"
+    dest.mkdir()
+    monkeypatch.setattr(pl, "clone_url", lambda slug: str(remote))
+
+    for _ in range(3):
+        steps = pl.build_sync_steps("Kinam80/insight-now-app", work)
+        runner = pl.TaskRunner(steps, work, lambda event: None)
+        runner.start()
+        runner.join(60)
+        assert runner.ok is True
+
+    assert sorted(p.name for p in work.iterdir()) == ["insight-now-app"]
+    assert (dest / "README.md").read_text(encoding="utf-8") == "v1"
 
 
 def test_watch_targets_current_scope_requires_cloned_repo(tmp_path):
