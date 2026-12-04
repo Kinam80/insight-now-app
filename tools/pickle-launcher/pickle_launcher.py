@@ -19,7 +19,8 @@
 - 실행 중인 명령은 [중지] 버튼으로 프로세스 트리까지 정리합니다.
 
 실행
-    실행하기.bat 더블클릭  (또는  python pickle_launcher.py)
+    실행하기.bat 더블클릭
+        (파이썬을 PATH → py 런처 → 표준 설치 경로 순서로 스스로 찾아 띄웁니다)
     python pickle_launcher.py --self-test   (화면 없이 환경만 점검)
     python pickle_launcher.py --version
 """
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 CONFIG_APP_DIR = "PickleLauncher"
 
 IS_WINDOWS = os.name == "nt"
@@ -318,6 +319,19 @@ def venv_python(venv_dir: Path | str, os_name: Optional[str] = None) -> str:
     return str(base / "bin" / "python")
 
 
+def python_executable() -> str:
+    """이 실행기를 돌리고 있는 파이썬의 실제 실행 파일 경로.
+
+    윈도우에서 `python` 이라는 이름만 부르면 PATH 의 Microsoft Store 껍데기
+    python.exe 가 잡혀 실패할 수 있으므로, 항상 sys.executable 을 쓴다.
+    (실행하기.bat 이 찾아 띄운 파이썬이 그대로 sys.executable 이 된다)
+    """
+    exe = getattr(sys, "executable", "") or ""
+    if exe:
+        return exe
+    return shutil.which("python") or shutil.which("python3") or "python"
+
+
 # ──────────────────────────────────────────────────────────────
 # 4. 명령 생성 (화면 없이 테스트하는 부분)
 # ──────────────────────────────────────────────────────────────
@@ -583,7 +597,7 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
                 Step(
                     kind="cmd",
                     title="파이썬 가상환경 만들기 (python -m venv venv)",
-                    args=[sys.executable or "python", "-m", "venv", str(venv)],
+                    args=[python_executable(), "-m", "venv", str(venv)],
                     cwd=str(project),
                     allow_failure=True,
                 )
@@ -617,7 +631,7 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
 
 
 def env_probes() -> list[Probe]:
-    python_exe = sys.executable or "python"
+    python_exe = python_executable()
     return [
         Probe("git", ["git", "--version"], "Git 설치 → https://git-scm.com/download/win"),
         Probe("python", [python_exe, "--version"], "파이썬 3.10+ 설치 → https://www.python.org/downloads/"),

@@ -23,8 +23,18 @@ GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**
 
 검은 창이 잠깐 지나가고 실행기 화면이 뜹니다. 창이 안 뜨면 `run.bat` 을 더블클릭해 보세요.
 
-> 파이썬이 없으면 "파이썬이 설치되어 있지 않습니다" 안내가 나옵니다.
-> <https://www.python.org/downloads/windows/> 에서 설치할 때 **"Add python.exe to PATH"** 를 꼭 체크하세요.
+`실행하기.bat` 은 파이썬을 **아래 순서로 스스로 찾습니다.** (PATH 등록 여부와 상관없이 대부분 실행됩니다)
+
+1. PATH 에 등록된 `python` — 다만 **Microsoft Store 껍데기 `python.exe` 는 실행해 보고 걸러냅니다**
+2. `py` 런처 — `py -3.12` → `py -3.11` → `py -3.10` → `py -3` → `py`
+3. 윈도우 표준 설치 경로 — `%LOCALAPPDATA%\Programs\Python\Python3xx` · `C:\Python3xx` · `%ProgramFiles%\Python3xx` · `%ProgramFiles(x86)%\Python3xx` (`313`·`312`·`311`·`310`)
+
+> 찾은 파이썬은 화면에 버전과 경로로 표시됩니다. `Python 3.12.4` / `C:\Users\...\Python312\python.exe` 처럼 나오면 정상입니다.
+> 확인한 후보와 결과는 `%TEMP%\pickle_launcher_python_detect.log` 에도 남습니다.
+> **모든 후보가 실패했을 때만** <https://www.python.org/downloads/windows/> 설치 안내가 나옵니다.
+> 그때는 설치 첫 화면의 **"Add python.exe to PATH"** 를 꼭 체크하세요.
+
+> 파이썬 3.10 미만이 설치돼 있거나 Microsoft Store 판만 있으면, 새 버전을 설치해야 실행됩니다(안내에 이유가 표시됩니다).
 
 ---
 
@@ -141,6 +151,14 @@ C:\dev\webdrama-studio\
 ---
 
 ## 6. 자주 막히는 곳
+
+**검은 창에 "python 이 없습니다" / 설치 안내가 나옵니다**
+파이썬 3.10 이상이 하나도 없을 때만 나오는 안내입니다. 화면에 찍힌 **확인한 후보 목록**을 보면 어디까지 찾았는지 알 수 있습니다.
+`%TEMP%\pickle_launcher_python_detect.log` 에 같은 내용이 남으니, 문의할 때 이 파일을 보내 주세요.
+설치 후에는 창을 닫고 `실행하기.bat` 을 다시 실행하세요.
+
+**파이썬을 설치했는데도 실행기가 파이썬을 못 찾습니다**
+`py -3` 이 되는지 확인해 보세요(`py --version`). 안 되면 PATH 에 추가되지 않은 설치입니다 — 실행기는 표준 경로(`%LOCALAPPDATA%\Programs\Python\...`)를 직접 뒤지므로, 그 경로에 설치했다면 그래도 찾습니다.
 
 **"기기를 찾지 못했습니다"**
 USB 케이블이 데이터 전송용인지 확인하고(충전 전용 케이블은 안 됩니다), 폰의 USB 디버깅 허용 팝업을 눌러 주세요.

@@ -1,0 +1,5 @@
+# 윈도우 배치 파일은 CRLF 로 저장합니다.
+# LF 로 바뀌면 `call :레이블` / `goto` 가 "batch label not found" 로 깨집니다.
+# -text: git 이 줄바꿈을 바꾸지 않도록 해서, 클론·다운로드 어디서든 CRLF 그대로 받게 합니다.
+*.bat -text
+*.cmd -text
