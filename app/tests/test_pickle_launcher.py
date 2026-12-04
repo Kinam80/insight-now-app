@@ -1533,3 +1533,187 @@ def test_web_restart_falls_back_to_dev_server(tmp_path):
     assert servers.calls[1][2][:3] == ["npm", "run", "dev"]
     assert servers.calls[1][2][-1] == "5174"
     assert "개발 서버" in (tmp_path / "logs" / "auto_watch.log").read_text(encoding="utf-8")
+
+
+# ──────────────────────────────────────────────────────────────
+# 실행 파일(.bat) — 윈도우 파이썬 자동 탐색
+# ──────────────────────────────────────────────────────────────
+
+LAUNCHER_DIR = MODULE_PATH.parent
+BAT_MAIN = LAUNCHER_DIR / "실행하기.bat"
+BAT_RUN = LAUNCHER_DIR / "run.bat"
+
+# python.org 설치 파일이 기본으로 쓰는 위치들 (312/311/310 + 최신 313)
+STANDARD_PYTHON_PATHS = (
+    r"%LOCALAPPDATA%\Programs\Python\Python313\python.exe",
+    r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe",
+    r"%LOCALAPPDATA%\Programs\Python\Python311\python.exe",
+    r"%LOCALAPPDATA%\Programs\Python\Python310\python.exe",
+    r"C:\Python313\python.exe",
+    r"C:\Python312\python.exe",
+    r"C:\Python311\python.exe",
+    r"C:\Python310\python.exe",
+    r"%ProgramFiles%\Python313\python.exe",
+    r"%ProgramFiles%\Python312\python.exe",
+    r"%ProgramFiles%\Python311\python.exe",
+    r"%ProgramFiles%\Python310\python.exe",
+    r"%ProgramFiles(x86)%\Python313\python.exe",
+    r"%ProgramFiles(x86)%\Python312\python.exe",
+    r"%ProgramFiles(x86)%\Python311\python.exe",
+    r"%ProgramFiles(x86)%\Python310\python.exe",
+)
+
+
+def _bat_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _tried_candidates() -> list[str]:
+    """실행하기.bat 이 실제로 확인하는 파이썬 후보를 순서대로 뽑는다."""
+    tried: list[str] = []
+    for line in _bat_text(BAT_MAIN).splitlines():
+        text = line.strip()
+        if text.startswith("rem"):
+            continue
+        marker = text.find("call :try ")
+        if marker < 0:
+            continue
+        rest = text[marker + len("call :try "):].strip()
+        assert rest.startswith('"'), rest
+        tried.append(rest[1:rest.index('"', 1)])
+    return tried
+
+
+def test_bat_files_are_crlf_without_lone_lf():
+    """PR #20 처럼 LF 로 바뀌면 call :레이블 이 깨진다 — CRLF 를 강제한다."""
+    for path in (BAT_MAIN, BAT_RUN):
+        raw = path.read_bytes()
+        assert raw, path
+        assert raw.count(b"\r\n") == raw.count(b"\n"), f"{path.name}: 홀로 있는 LF 가 있습니다"
+        assert raw.count(b"\r\n") > 3
+        assert b"\r" not in raw.replace(b"\r\n", b"")
+        raw.decode("utf-8")  # 한글 안내문이 깨지지 않는다
+
+
+def test_bat_has_no_goto_labels():
+    """레이블 점프 대신 call 서브루틴만 쓴다 (줄바꿈 사고에 더 안전)."""
+    text = _bat_text(BAT_MAIN).lower()
+    assert "goto" not in text
+    # call 서브루틴의 대상 레이블이 모두 정의돼 있다
+    defined = {line.strip().lstrip(":") for line in _bat_text(BAT_MAIN).splitlines() if line.startswith(":")}
+    called = set()
+    for line in _bat_text(BAT_MAIN).splitlines():
+        if line.strip().startswith("rem"):
+            continue
+        marker = line.find("call :")
+        if marker >= 0:
+            called.add(line[marker + len("call :"):].strip().split()[0].strip('"'))
+    assert called <= defined, called - defined
+
+
+def test_run_bat_calls_korean_launcher():
+    text = _bat_text(BAT_RUN)
+    assert 'call "%~dp0실행하기.bat"' in text
+
+
+def test_python_is_checked_first_then_py_launcher():
+    tried = _tried_candidates()
+    assert tried[0] == "python"
+    assert tried[1:6] == ["py -3.12", "py -3.11", "py -3.10", "py -3", "py"]
+    # py 런처 다음에 표준 설치 경로가 이어진다
+    assert tried[6:] == list(STANDARD_PYTHON_PATHS)
+
+
+def test_standard_install_paths_are_scanned():
+    text = _bat_text(BAT_MAIN)
+    for fragment in STANDARD_PYTHON_PATHS:
+        assert fragment in text, fragment
+
+
+def test_candidate_must_really_run():
+    """Microsoft Store 껍데기 python.exe 를 걸러내는 장치가 있다."""
+    text = _bat_text(BAT_MAIN)
+    assert "WindowsApps" in text  # 껍데기 설치 경로
+    assert "print(sys.executable)" in text  # 실제 실행 파일 경로 확인
+    assert "sys.version_info >= (3, 10)" in text  # 3.10 미만은 건너뜀
+    assert text.index('call :try "python"') < text.index("WindowsApps")
+
+
+def test_install_guidance_only_after_every_candidate():
+    lines = _bat_text(BAT_MAIN).splitlines()
+    last_try = max(i for i, line in enumerate(lines) if "call :try " in line)
+    guidance = min(i for i, line in enumerate(lines) if "python.org/downloads/windows" in line)
+    assert last_try < guidance
+
+    tail = "\n".join(lines[guidance - 12:guidance + 12])
+    assert "확인한 후보" in tail  # 무엇을 확인했는지 먼저 보여 준다
+    assert 'type "%PYLOG%"' in tail  # 후보별 결과를 그대로 출력
+
+
+def test_detection_log_records_every_candidate():
+    text = _bat_text(BAT_MAIN)
+    assert 'set "PYLOG=' in text
+    assert '>> "%PYLOG%" echo %~1' in text  # :log 서브루틴
+    assert 'call :log "    O %~1 : %TRYEXE%"' in text
+    assert 'call :log "    X %~1 : %TRYWHY%"' in text
+    assert "where python" in text  # PATH 상태도 남긴다
+
+
+def test_bat_launches_with_detected_interpreter():
+    """실행기 화면은 항상 찾아낸 파이썬(%PYCMD%/pythonw)으로 띄운다."""
+    for line in _bat_text(BAT_MAIN).splitlines():
+        text = line.strip()
+        if "pickle_launcher.py" not in text or text.startswith("rem"):
+            continue
+        assert "%PYCMD%" in text or "%RUNCMD%" in text, text
+    assert 'start "" %RUNCMD% "%~dp0pickle_launcher.py"' in _bat_text(BAT_MAIN)
+
+
+def test_bat_keeps_environment_checks_and_encoding():
+    text = _bat_text(BAT_MAIN)
+    for fragment in (
+        "chcp 65001",
+        'set "PYTHONUTF8=1"',
+        'set "PYTHONIOENCODING=utf-8"',
+        '"import tkinter"',
+        "pause",
+        "Add python.exe to PATH",
+    ):
+        assert fragment in text, fragment
+
+
+def test_gitattributes_pins_bat_to_crlf():
+    attr = ROOT / ".gitattributes"
+    assert attr.exists()
+    text = attr.read_text(encoding="utf-8")
+    assert "*.bat" in text
+    assert "-text" in text or "eol=crlf" in text
+
+
+# ──────────────────────────────────────────────────────────────
+# 실행기 파이썬 경로 — 'python' 이라는 이름 대신 sys.executable
+# ──────────────────────────────────────────────────────────────
+
+
+def test_python_executable_prefers_running_interpreter(monkeypatch):
+    monkeypatch.setattr(pl.sys, "executable", r"C:\Python312\python.exe")
+    assert pl.python_executable() == r"C:\Python312\python.exe"
+
+
+def test_python_executable_falls_back_to_which(monkeypatch):
+    monkeypatch.setattr(pl.sys, "executable", "")
+    monkeypatch.setattr(pl.shutil, "which", lambda name: r"C:\Py\python.exe" if name == "python" else None)
+    assert pl.python_executable() == r"C:\Py\python.exe"
+
+
+def test_venv_step_uses_current_python(tmp_path):
+    spec = pl.REPO_BY_KEY["webdrama-studio"]
+    steps = pl.build_web_steps(spec, tmp_path)
+    venv_step = next(s for s in steps if "가상환경" in s.title)
+    assert venv_step.args[0] == pl.python_executable()
+    assert venv_step.args[1:3] == ["-m", "venv"]
+
+
+def test_env_probe_uses_current_python():
+    probe = next(p for p in pl.env_probes() if p.name == "python")
+    assert probe.args[0] == pl.python_executable()
