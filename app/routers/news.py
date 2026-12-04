@@ -4,6 +4,7 @@ from dateutil import parser
 from fastapi import APIRouter, HTTPException, Query
 
 from app.database import supabase_admin as supabase
+from app.services.news_dedup import dedupe_newest_first, strip_leading_category
 
 router = APIRouter(prefix="/news", tags=["뉴스"])
 
@@ -59,9 +60,9 @@ def format_time_ago(iso_string: str) -> str:
 def enhance_news_data(item: dict) -> dict:
     """원본 출처가 확인되는 한국어 금융 뉴스를 화면용 형태로 정리합니다."""
     category = item.get("category", "")
-    title = str(item.get("title") or "")
-    if "]" in title:
-        title = title.split("]", 1)[-1].strip()
+    # 저장된 제목 앞에 이미 `[카테고리]`가 붙어 있어도 한 번만 제거합니다.
+    # (기사 원제목에 들어 있는 `[월가 업&다운]` 같은 꼬리표는 남깁니다.)
+    title = strip_leading_category(str(item.get("title") or ""))
     source_name = str(item.get("source_name") or "Yahoo Finance").strip()
     category_display = CATEGORY_LABELS.get(category, "🎯 금융 시장 인사이트")
     category_short = category_display.split(" ")[-1]
@@ -70,8 +71,7 @@ def enhance_news_data(item: dict) -> dict:
         "id": item.get("id"),
         "category_raw": category,
         "category_display": category_display,
-        "title": f"[{category_short}] {title}",
-        "summary": item.get("summary", "한국어 요약을 준비하고 있습니다."),
+        "title": f"[{category_short}] {title}".strip(),        "summary": item.get("summary", "한국어 요약을 준비하고 있습니다."),
         "content": item.get("content", ""),
         "published_at": item.get("created_at"),
         "time_ago": format_time_ago(item.get("created_at", "")),
@@ -99,6 +99,13 @@ def get_news(
         visible_items = [
             item for item in (result.data or []) if _is_displayable_market_news(item)
         ]
+        # 수집 단계에서 걸러지지 못한 과거 중복 기사가 남아 있어도 화면에는 한 번만 보입니다.
+        visible_items = dedupe_newest_first(
+            visible_items,
+            title_of=lambda item: str(item.get("title") or ""),
+            url_of=lambda item: str(item.get("source_url") or ""),
+            timestamp_of=lambda item: str(item.get("created_at") or item.get("published_at") or ""),
+        )
         enhanced_list = [enhance_news_data(item) for item in visible_items[:limit]]
         return {
             "status": "success",
@@ -123,14 +130,20 @@ def get_latest_news():
                 .select("*")
                 .eq("category", category)
                 .order("created_at", desc=True)
-                .limit(12)
+                .limit(18)
                 .execute()
             )
-            result[category] = [
-                enhance_news_data(item)
-                for item in (data.data or [])
-                if _is_displayable_market_news(item)
-            ][:3]
+            visible = [
+                item for item in (data.data or []) if _is_displayable_market_news(item)
+            ]
+            # 동일 제목·동일 기사가 남아 있어도 카드에는 최신 1건만 노출합니다.
+            visible = dedupe_newest_first(
+                visible,
+                title_of=lambda item: str(item.get("title") or ""),
+                url_of=lambda item: str(item.get("source_url") or ""),
+                timestamp_of=lambda item: str(item.get("created_at") or ""),
+            )
+            result[category] = [enhance_news_data(item) for item in visible[:3]]
         return result
     except Exception as exc:
         print(f"최신 뉴스 조회 오류: {type(exc).__name__}")

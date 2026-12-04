@@ -428,3 +428,151 @@ def test_prune_failure_does_not_break_news_ingestion(monkeypatch):
     assert result["saved_count"] == 1
     assert result["pruned_count"] == 0
     assert len(DB.tables["ai_news"]) == 1
+
+
+# --- 2026-12-05 중복 기사 재발 방지 -------------------------------------------
+def _entry(title: str, link: str, publisher: str = "연합뉴스") -> dict:
+    return {
+        "title": title,
+        "link": link,
+        "publisher": publisher,
+        "relatedTickers": [],
+        "published_at": None,
+    }
+
+
+def test_google_news_tracking_parameter_is_ignored_when_comparing_urls():
+    assert (
+        news_service.canonical_url("https://news.google.com/rss/articles/AAA?oc=5&hl=ko")
+        == "https://news.google.com/rss/articles/AAA"
+    )
+    assert (
+        news_service.canonical_url("https://News.Google.com/rss/articles/AAA/")
+        == "https://news.google.com/rss/articles/AAA"
+    )
+
+
+def test_same_story_already_saved_with_other_redirect_url_is_skipped(monkeypatch):
+    """같은 기사가 다른 구글 뉴스 ID·매체명 꼬리표로 다시 들어와도 저장하지 않습니다."""
+    DB.tables["ai_news"].append(
+        {
+            "id": 1,
+            "title": "달러-원, 뉴욕장서 1,320원 초반대 거래",
+            "source_url": "https://news.google.com/rss/articles/AAA?oc=5",
+            "category": "fx_rate",
+            "created_at": NOW.isoformat(),
+        }
+    )
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (
+            [
+                _entry(
+                    "달러-원, 뉴욕장서 1,320원 초반대 거래 |",
+                    "https://news.google.com/rss/articles/BBB",
+                )
+            ]
+            if category == "fx_rate"
+            else [],
+            0,
+        ),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == 0
+    assert len(DB.tables["ai_news"]) == 1
+
+
+def test_two_articles_with_same_generated_headline_are_saved_once(monkeypatch):
+    """원문 제목이 달라도 Gemini 헤드라인이 같아지면 한 건만 저장합니다."""
+    monkeypatch.setattr(
+        news_service,
+        "summarize_news",
+        lambda title, publisher, tickers: {
+            "headline": "코스피 5% 급락 마감",
+            "summary": f"{publisher}가 전한 금융 뉴스입니다.",
+            "importance": 4,
+        },
+    )
+    monkeypatch.setattr(
+        news_service,
+        "_fetch_category_news",
+        lambda category: (
+            [
+                _entry("코스피 급락, 오픈AI 쇼크", "https://news.example.com/one"),
+                _entry("코스피 5%대 하락 마감", "https://news.example.com/two", "뉴스핌"),
+            ]
+            if category == "kr_market"
+            else [],
+            0,
+        ),
+    )
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["saved_count"] == 1
+    assert [row["title"] for row in DB.tables["ai_news"]] == ["코스피 5% 급락 마감"]
+
+
+def test_prune_duplicate_news_keeps_only_the_newest_copy():
+    DB.tables["ai_news"].extend(
+        [
+            {
+                "id": 1,
+                "title": "코스피 급락 마감",
+                "source_url": "https://news.google.com/rss/articles/OLD",
+                "created_at": (NOW - timedelta(hours=3)).isoformat(),
+            },
+            {
+                "id": 2,
+                "title": "코스피 급락 마감 |",
+                "source_url": "https://news.google.com/rss/articles/NEW",
+                "created_at": NOW.isoformat(),
+            },
+            {
+                "id": 3,
+                "title": "환율 1,320원",
+                "source_url": "https://news.google.com/rss/articles/SAME",
+                "created_at": (NOW - timedelta(minutes=5)).isoformat(),
+            },
+            {
+                "id": 4,
+                "title": "환율 1,320원대 마감",
+                "source_url": "https://news.google.com/rss/articles/SAME?oc=5",
+                "created_at": NOW.isoformat(),
+            },
+        ]
+    )
+
+    deleted = news_service.prune_duplicate_news()
+
+    assert deleted == 2
+    assert sorted(row["id"] for row in DB.tables["ai_news"]) == [2, 4]
+
+
+def test_fetch_and_save_news_cleans_up_existing_duplicates(monkeypatch):
+    """동시 수집으로 이미 들어간 중복 행도 다음 수집에서 스스로 정리됩니다."""
+    DB.tables["ai_news"].extend(
+        [
+            {
+                "id": 1,
+                "title": "코스피 급락 마감",
+                "source_url": "https://news.google.com/rss/articles/AAA",
+                "created_at": (NOW - timedelta(hours=2)).isoformat(),
+            },
+            {
+                "id": 2,
+                "title": "코스피 급락 마감",
+                "source_url": "https://news.google.com/rss/articles/AAA",
+                "created_at": (NOW - timedelta(hours=1)).isoformat(),
+            },
+        ]
+    )
+    monkeypatch.setattr(news_service, "_fetch_category_news", lambda category: ([], 0))
+
+    result = news_service.fetch_and_save_news()
+
+    assert result["duplicates_removed"] == 1
+    assert [row["id"] for row in DB.tables["ai_news"]] == [2]

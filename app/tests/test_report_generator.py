@@ -27,7 +27,21 @@ if ROOT not in sys.path:
 from app.services import report_generator  # noqa: E402
 
 NOW = datetime(2026, 12, 4, 8, 5, tzinfo=ZoneInfo("Asia/Seoul"))
-REPORT_BODY = "## 작성 시점 및 시장 컨디션\n" + ("제공된 지표만으로 시장 온도를 관찰합니다. " * 20)
+REPORT_BODY = "\n".join(
+    [
+        "## 30초 요약",
+        "- 코스피 5,241.55(-5.01%)로 마감하며 6거래일 상승이 꺾였습니다.",
+        "- 오픈AI 성장정체 우려가 기술주 전반의 투자심리를 누릅니다.",
+        "",
+        "## 오늘 국내장 체크포인트 3",
+        "**코스피 5,200선** — 5,241.55(-5.01%) 기준 → 5,200선이 무너지면 낙폭 확대를 관찰합니다.",
+        "",
+        "## 다음 확인",
+        "- 개장 후 환율 1,322.7원과 미 10년물 5.04% 흐름을 확인합니다.",
+        "- 코스피 5,200선과 코스닥 711.39선의 지지 여부를 함께 봅니다.",
+        "- 확인되지 않은 수급 수치는 이번 판단에 쓰지 않았습니다.",
+    ]
+)
 
 
 class ServerError(Exception):
@@ -151,7 +165,7 @@ def test_gemini_transient_server_error_retries_then_succeeds(monkeypatch):
 
     assert report is not None
     assert report["provider"] == "gemini:gemini-2.5-flash"
-    assert report["content"].startswith("## 작성 시점")
+    assert report["content"].startswith("## 30초 요약")
     assert [item["ok"] for item in diagnostics["attempts"]] == [False, True]
     assert diagnostics["attempts"][0]["status"] == 503
     assert client.calls == ["gemini-2.5-flash", "gemini-2.5-flash"]
@@ -201,7 +215,7 @@ def test_all_gemini_models_fail_groq_fallback_succeeds(monkeypatch):
     assert payloads[0]["response_format"] == {"type": "json_object"}
     assert payloads[0]["model"] == "llama-3.3-70b-versatile"
     # 같은 프롬프트(연속성 서식)를 Groq에도 그대로 전달합니다.
-    assert "[이전 분석 레포트]" in payloads[0]["messages"][1]["content"]
+    assert "[직전 브리핑 (가장 최근 발행분)]" in payloads[0]["messages"][1]["content"]
 
 
 def test_groq_expired_key_is_skipped_without_masking_gemini_error(monkeypatch, capsys):
@@ -242,6 +256,8 @@ def test_groq_missing_key_is_skipped(monkeypatch):
 
 
 def test_all_providers_fail_returns_clean_deferred(monkeypatch):
+    monkeypatch.setattr(report_generator, "_now_kst", lambda: NOW)
+
     def handler(model, count):
         raise ServerError(503)
 
@@ -269,6 +285,8 @@ def test_all_providers_fail_returns_clean_deferred(monkeypatch):
 
 
 def test_published_report_records_provider_and_time_slot_prefix(monkeypatch):
+    monkeypatch.setattr(report_generator, "_now_kst", lambda: NOW)
+
     def handler(model, count):
         return FakeResponse(_valid_report_json("주식 시장 브리핑"))
 
@@ -292,6 +310,12 @@ def test_published_report_records_provider_and_time_slot_prefix(monkeypatch):
 
 
 def test_published_report_after_groq_fallback(monkeypatch):
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 4, 15, 50, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+
     def handler(model, count):
         raise ServerError(503)
 
@@ -319,3 +343,231 @@ def test_published_report_after_groq_fallback(monkeypatch):
     assert result["quality"] == "groq_continuity"
     assert result["title"].startswith("[장마감]")
     assert client.inserted[0]["content"] == REPORT_BODY.strip()
+
+
+# --- 2026-12-05 브리핑 프롬프트 고도화 ----------------------------------------
+from datetime import timedelta  # noqa: E402
+
+
+def _market_sample() -> list[dict]:
+    return [
+        {
+            "name": "코스피",
+            "group": "국내 지수",
+            "value": 5241.55,
+            "change_pct": -5.01,
+            "prev_value": 5518.2,
+            "as_of": "2026-12-04",
+            "prev_as_of": "2026-12-03",
+            "recent_closes": [
+                {"date": "2026-12-01", "value": 5420.1},
+                {"date": "2026-12-04", "value": 5241.55},
+            ],
+        },
+        {
+            "name": "미 10년물 국채금리",
+            "group": "금리",
+            "value": 5.04,
+            "change_pct": -0.71,
+            "change_bp": -3.6,
+            "as_of": "2026-12-04",
+            "prev_as_of": "2026-12-03",
+            "recent_closes": [{"date": "2026-12-04", "value": 5.04}],
+        },
+        {
+            "name": "코스닥",
+            "group": "국내 지수",
+            "value": 711.39,
+            "change_pct": -5.92,
+            "prev_value": 756.15,
+            "as_of": "2026-12-04",
+            "prev_as_of": "2026-12-03",
+            "recent_closes": [{"date": "2026-12-04", "value": 711.39}],
+        },
+        {
+            "name": "원·달러 환율",
+            "group": "환율",
+            "value": 1322.7,
+            "change_pct": 0.11,
+            "as_of": "2026-12-04",
+            "prev_as_of": "2026-12-03",
+            "recent_closes": [{"date": "2026-12-04", "value": 1322.7}],
+        },
+    ]
+
+
+def _news_sample() -> list[dict]:
+    return [
+        {
+            "title": "코스피 5% 급락 마감",
+            "summary": "오픈AI 성장정체 우려로 매도 사이드카가 발동했습니다.",
+            "category": "kr_market",
+            "category_label": "국내 증시",
+            "source_name": "연합뉴스",
+            "published_at": "12-04 15:40",
+        }
+    ]
+
+
+def _prompt_for(edition: str, when: datetime | None = None) -> str:
+    when = when or NOW
+    info = report_generator.REPORT_EDITIONS[edition]
+    prompt, _ = report_generator._build_report_prompt(
+        None, None, when, _market_sample(), _news_sample(), info
+    )
+    return prompt
+
+
+def test_pre_open_prompt_carries_mission_sections_and_dated_numbers():
+    prompt = _prompt_for("pre_open")
+
+    assert "장 시작 전 브리핑" in prompt
+    assert "오늘 국내장 체크포인트 3" in prompt
+    assert "시나리오 A/B" in prompt
+    assert "기준일 2026-12-04" in prompt
+    assert "코스피: 5,241.55 (-5.01%)" in prompt
+    assert "미 10년물 국채금리: 5.04" in prompt and "bp" in prompt
+    assert "코스피 5% 급락 마감" in prompt
+    # 할루시네이션·투자자문 금지 규칙이 프롬프트에 남아 있어야 합니다.
+    assert "수급 수치는 확인되지 않음" in prompt
+    assert "목표가·손절가를 지시하지 않고" in prompt
+    assert "제목 규칙" in prompt
+
+
+def test_intraday_prompt_forbids_closing_claims():
+    prompt = _prompt_for("intraday", datetime(2026, 12, 4, 12, 5, tzinfo=ZoneInfo("Asia/Seoul")))
+
+    assert "장중 브리핑" in prompt
+    assert "종가·마감 등락률을 단정하지 않는다" in prompt
+    assert "오후 관전 포인트 3" in prompt
+    assert "정규장 진행 중" in prompt
+
+
+def test_closing_prompt_asks_for_next_day_plan():
+    prompt = _prompt_for(
+        "closing_next_day", datetime(2026, 12, 4, 15, 35, tzinfo=ZoneInfo("Asia/Seoul"))
+    )
+
+    assert "장마감·내일장 대비 브리핑" in prompt
+    assert "다음 거래일 시나리오 A/B" in prompt
+    assert "내일 아침 체크리스트" in prompt
+    assert "정규장(15:30)이 끝난 뒤" in prompt
+
+
+def test_pre_open_prompt_does_not_allow_inventing_session_flows():
+    prompt = _prompt_for("pre_open")
+    assert "장중 수급·체결 강도·프로그램 매매를 아는 것처럼 쓰지 않는다" in prompt
+
+
+def test_late_scheduled_run_is_relabelled_to_the_current_window():
+    late_pre_open = datetime(2026, 12, 4, 20, 30, tzinfo=ZoneInfo("Asia/Seoul"))
+    early_closing = datetime(2026, 12, 4, 12, 5, tzinfo=ZoneInfo("Asia/Seoul"))
+    before_close = datetime(2026, 12, 4, 15, 5, tzinfo=ZoneInfo("Asia/Seoul"))
+
+    assert report_generator._resolve_report_edition("pre_open", late_pre_open)["title_prefix"] == "[장마감]"
+    assert report_generator._resolve_report_edition("closing_next_day", early_closing)["title_prefix"] == "[장중]"
+    # 장마감(15:30) 전에 도착한 '장마감' 예약 실행은 장중 브리핑으로 처리합니다.
+    assert report_generator._resolve_report_edition("closing_next_day", before_close)["title_prefix"] == "[장중]"
+
+
+def test_weekend_run_becomes_closed_day_briefing():
+    saturday = datetime(2026, 12, 5, 8, 5, tzinfo=ZoneInfo("Asia/Seoul"))
+
+    info = report_generator._resolve_report_edition("pre_open", saturday)
+
+    assert info["title_prefix"] == "[휴장일]"
+    assert report_generator._is_trading_day(saturday) is False
+    prompt = _prompt_for("closed_day", saturday)
+    assert "휴장일" in prompt
+    assert "휴장일에 존재하지 않는 내용을 쓰지 않는다" in prompt
+
+
+def test_closed_day_report_is_published_with_closed_prefix(monkeypatch):
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 5, 8, 5, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_gemini_client",
+        lambda: FakeGeminiClient(lambda model, count: FakeResponse(_valid_report_json("주말 점검"))),
+    )
+    client = FakeReportClient()
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: client)
+    monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: False)
+    monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)
+    monkeypatch.setattr(report_generator, "_market_snapshot", lambda: [])
+    monkeypatch.setattr(report_generator, "_recent_korean_news", lambda c: [])
+    monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
+
+    result = report_generator.generate_and_upload_report(force=True, edition="pre_open")
+
+    assert result["status"] == "published"
+    assert result["title"].startswith("[휴장일]")
+    assert result["requested_edition"] == "pre_open"
+
+
+def test_unknown_number_in_draft_is_repaired_once(monkeypatch):
+    bad = json.dumps(
+        {
+            "title": "코스피 급락",
+            "preview": "핵심 요약 첫 문장입니다. 두 번째 문장입니다.",
+            "content": REPORT_BODY + " 코스피는 9,999.99까지 밀렸습니다.",
+        },
+        ensure_ascii=False,
+    )
+    calls: list[str] = []
+
+    def handler(model, count):
+        calls.append(model)
+        if len(calls) == 1:
+            return FakeResponse(bad)
+        return FakeResponse(_valid_report_json("코스피 급락"))
+
+    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+
+    report, diagnostics = report_generator._ai_report(
+        None, datetime(2026, 12, 4, 15, 35, tzinfo=ZoneInfo("Asia/Seoul")),
+        _market_sample(), _news_sample(), edition="closing_next_day",
+    )
+
+    assert report is not None
+    assert "9,999.99" not in report["content"]
+    assert diagnostics["unverified_numbers"] == ["9999.99"]
+    assert len(calls) == 2
+
+
+def test_known_numbers_do_not_trigger_a_repair_call(monkeypatch):
+    calls: list[str] = []
+
+    def handler(model, count):
+        calls.append(model)
+        return FakeResponse(_valid_report_json("코스피 5% 급락"))
+
+    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+
+    report, diagnostics = report_generator._ai_report(
+        None, datetime(2026, 12, 4, 15, 35, tzinfo=ZoneInfo("Asia/Seoul")),
+        _market_sample(), _news_sample(), edition="closing_next_day",
+    )
+
+    assert report is not None
+    assert diagnostics["unverified_numbers"] == []
+    assert len(calls) == 1
+
+
+def test_prompt_includes_previous_same_edition_for_continuity():
+    info = report_generator.REPORT_EDITIONS["pre_open"]
+    prompt, _ = report_generator._build_report_prompt(
+        {"title": "[장마감] 전일 마감", "content": "전일에는 코스피가 5,241.55로 마감했습니다."},
+        {"title": "[장시작 전] 어제 장전", "content": "어제는 5,500선 회복을 관찰 포인트로 제시했습니다."},
+        NOW,
+        _market_sample(),
+        _news_sample(),
+        info,
+    )
+
+    assert "[같은 회차의 지난 브리핑 (비교 기준)]" in prompt
+    assert "어제는 5,500선 회복을" in prompt
+    assert "지속" in prompt and "반전" in prompt

@@ -11,6 +11,12 @@ from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 from app.database import supabase_admin as supabase
+from app.services.news_dedup import (
+    StoryIndex,
+    canonical_url,
+    normalize_title,
+    title_key as build_title_key,
+)
 
 try:
     from google import genai
@@ -324,19 +330,13 @@ def _is_recent_article(published_at: datetime | None) -> bool:
 
 
 def _strip_publisher_suffix(title: str, publisher: str) -> str:
-    """구글 뉴스 제목 끝에 붙는 ' - 매체명' 꼬리표를 제거합니다."""
-    clean = title.strip()
-    if publisher:
-        for separator in (" - ", " | ", " — "):
-            suffix = f"{separator}{publisher}"
-            if clean.endswith(suffix):
-                return clean[: -len(suffix)].strip()
-    return clean
+    """구글 뉴스 제목 끝에 붙는 ' - 매체명' 꼬리표와 수식어를 제거합니다."""
+    return normalize_title(title, publisher)
 
 
 def _title_key(title: str) -> str:
     """출처가 달라도 같은 기사를 한 번만 저장하도록 제목 지문을 만듭니다."""
-    return re.sub(r"[^0-9a-z가-힣]+", "", title.lower())[:48]
+    return build_title_key(title)
 
 
 def _normalize_entry(entry: dict[str, Any], default_publisher: str) -> dict[str, Any] | None:
@@ -432,10 +432,114 @@ def _fetch_category_news(category: str) -> tuple[list[dict[str, Any]], int]:
 
 
 def _is_duplicate(source_url: str) -> bool:
-    if not source_url:
+    """같은 URL(추적 파라미터 제외)이 이미 저장돼 있는지 확인합니다."""
+    canonical = canonical_url(source_url)
+    if not canonical:
         return True
-    result = supabase.table("ai_news").select("id").eq("source_url", source_url).limit(1).execute()
-    return bool(result.data)
+    result = (
+        supabase.table("ai_news")
+        .select("id,source_url")
+        .eq("source_url", source_url)
+        .limit(1)
+        .execute()
+    )
+    if result.data:
+        return True
+    result = (
+        supabase.table("ai_news")
+        .select("id,source_url")
+        .order("created_at", desc=True)
+        .limit(500)
+        .execute()
+    )
+    return any(
+        canonical_url(str(item.get("source_url") or "")) == canonical
+        for item in (result.data or [])
+    )
+
+
+def _recent_article_index(limit: int = 600) -> StoryIndex:
+    """최근 저장된 기사의 URL·제목 지문을 한 번에 읽어 중복 판정에 사용합니다.
+
+    기존 구현은 `source_url` 완전 일치만 확인했습니다. 구글 뉴스 리다이렉트 URL은
+    같은 기사라도 ID가 다르고, 저장 제목은 Gemini가 다시 쓴 헤드라인이라
+    URL·제목을 정규화한 지문으로 함께 비교해야 중복을 막을 수 있습니다.
+    """
+    index = StoryIndex()
+    try:
+        response = (
+            supabase.table("ai_news")
+            .select("id,title,source_url,created_at")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+    except Exception as exc:
+        print(f"⚠️ 기존 뉴스 중복 지문 조회 실패: {type(exc).__name__}")
+        return index
+    for item in response.data or []:
+        index.add(
+            url=str(item.get("source_url") or ""),
+            key=_title_key(str(item.get("title") or "")),
+        )
+    return index
+
+
+def prune_duplicate_news(limit: int = 800) -> int:
+    """이미 저장된 중복 기사를 정리하고 삭제 건수를 돌려줍니다.
+
+    같은 기사가 두 번 들어간 경우(동시 수집 경쟁, 리다이렉트 URL 차이, 헤드라인
+    재작성으로 제목이 같아진 경우) **최신 1건만 남기고** 오래된 행을 삭제합니다.
+    정리는 수집을 보조하는 작업이므로 실패해도 예외를 올리지 않습니다.
+    """
+    try:
+        response = (
+            supabase.table("ai_news")
+            .select("id,title,source_url,created_at")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+    except Exception as exc:
+        print(f"⚠️ 중복 뉴스 조회 실패: {type(exc).__name__}")
+        return 0
+
+    rows = response.data or []
+    if len(rows) < 2:
+        return 0
+
+    duplicate_ids: list[Any] = []
+    index = StoryIndex()
+    for row in rows:  # 최신순이므로 처음 만난 행이 남길 행입니다.
+        source_url = str(row.get("source_url") or "")
+        key = _title_key(str(row.get("title") or ""))
+        # 삭제는 되돌릴 수 없으므로 수집 때(0.92)보다 엄격한 0.97로 판정합니다.
+        if index.is_duplicate(url=source_url, key=key, threshold=0.97):
+            if row.get("id") is not None:
+                duplicate_ids.append(row["id"])
+            continue
+        index.add(url=source_url, key=key)
+
+    if not duplicate_ids:
+        return 0
+
+    deleted = 0
+    for start in range(0, len(duplicate_ids), 100):
+        chunk = duplicate_ids[start : start + 100]
+        try:
+            result = (
+                supabase.table("ai_news")
+                .delete(count="exact", returning="minimal")
+                .in_("id", chunk)
+                .execute()
+            )
+        except Exception as exc:
+            print(f"⚠️ 중복 뉴스 삭제 실패: {type(exc).__name__}")
+            continue
+        count = getattr(result, "count", None)
+        deleted += int(count if count is not None else len(chunk))
+    print(f"🧹 중복 뉴스 {deleted}건 정리 완료")
+    return deleted
 
 
 def _needs_korean_refresh(title: str) -> bool:
@@ -516,8 +620,11 @@ def prune_old_news(days: int = NEWS_RETENTION_DAYS) -> int:
 
 
 def fetch_and_save_news() -> dict[str, int]:
-    """최신 금융 뉴스를 수집·저장한 뒤 보관 기간이 지난 기사를 정리합니다."""
+    """최신 금융 뉴스를 수집·저장한 뒤 중복 기사와 보관 기간이 지난 기사를 정리합니다."""
     result = _ingest_news()
+    # 동시 실행(Render 기동·2시간 주기·GitHub Actions)으로 같은 기사가 두 번
+    # 들어간 경우에도 다음 수집 때 스스로 정리되도록 매번 실행합니다.
+    result["duplicates_removed"] = prune_duplicate_news()
     result["pruned_count"] = prune_old_news()
     return result
 
@@ -531,8 +638,10 @@ def _ingest_news() -> dict[str, int]:
     print(f"\n🔍 금융 뉴스 수집 시작: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     translated_count = _refresh_existing_korean_news()
     raw_candidates: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
-    seen_titles: set[str] = set()
+    # 이미 DB에 있는 기사(URL 정규형 + 제목 지문)를 먼저 읽어 둡니다.
+    existing_index = _recent_article_index()
+    # 이번 수집 배치 안에서의 중복 판정용 지수입니다.
+    batch_index = StoryIndex()
     fetch_failure_count = 0
     filtered_count = 0
 
@@ -545,16 +654,18 @@ def _ingest_news() -> dict[str, int]:
             title = str(entry.get("title", "")).strip()
             source_url = str(entry.get("link", "")).strip()
             title_key = _title_key(title)
-            if not title or not source_url or source_url in seen_urls:
+            if not title or not source_url:
                 continue
-            if title_key and title_key in seen_titles:
+            # 추적 파라미터만 다른 URL, 매체명·수식어·문장부호만 다른 제목,
+            # 사실상 같은 문장(유사도 0.92 이상)까지 한 번에 걸러냅니다.
+            if batch_index.is_duplicate(url=source_url, key=title_key):
+                continue
+            if existing_index.is_duplicate(url=source_url, key=title_key):
                 continue
             if not _is_market_relevant_news(entry):
                 filtered_count += 1
                 continue
-            seen_urls.add(source_url)
-            if title_key:
-                seen_titles.add(title_key)
+            batch_index.add(url=source_url, key=title_key)
             raw_candidates.append({"entry": entry, "category": category})
 
     if not raw_candidates:
@@ -567,23 +678,12 @@ def _ingest_news() -> dict[str, int]:
             "filtered_count": filtered_count,
         }
 
-    candidate_urls = [item["entry"]["link"] for item in raw_candidates]
-    try:
-        existing_result = (
-            supabase.table("ai_news")
-            .select("source_url")
-            .in_("source_url", candidate_urls)
-            .execute()
-        )
-        existing_urls = {
-            str(item.get("source_url"))
-            for item in (existing_result.data or [])
-            if item.get("source_url")
-        }
-    except Exception as exc:
-        # 배포 직후 연결이 재설정되는 경우에도 신규 기사를 놓치지 않도록 저장을 시도합니다.
-        existing_urls = set()
-        print(f"⚠️ 뉴스 중복 조회 실패, 신규 저장을 계속 시도합니다: {type(exc).__name__}")
+    # 저장되는 제목은 Gemini가 다시 쓴 헤드라인이라, 서로 다른 원문이 같은
+    # 헤드라인으로 수렴할 수 있습니다. 기존 DB 제목과 같은 헤드라인이 나오면
+    # 저장하지 않도록 별도 지수를 사용합니다.
+    headline_index = StoryIndex()
+    for known in existing_index.titles():
+        headline_index.add(key=known)
 
     records: list[dict[str, Any]] = []
     prepared_counts: dict[str, int] = {category: 0 for category in CATEGORY_SOURCES}
@@ -591,8 +691,6 @@ def _ingest_news() -> dict[str, int]:
         entry = candidate["entry"]
         category = candidate["category"]
         source_url = str(entry["link"])
-        if source_url in existing_urls:
-            continue
         # 이미 저장된 기사를 걸러낸 뒤에 카테고리별 저장 상한을 적용합니다.
         if prepared_counts[category] >= MAX_ITEMS_PER_CATEGORY:
             continue
@@ -600,6 +698,11 @@ def _ingest_news() -> dict[str, int]:
         publisher = str(entry.get("publisher", "Yahoo Finance")).strip() or "Yahoo Finance"
         tickers = [str(ticker) for ticker in entry.get("relatedTickers", []) if ticker]
         summary_data = summarize_news(title, publisher, tickers)
+        headline_key = _title_key(summary_data["headline"])
+        if headline_index.has_title(headline_key):
+            print(f"⏭️ 중복 헤드라인 건너뜀: {summary_data['headline'][:40]}")
+            continue
+        headline_index.add(url=source_url, key=headline_key)
         prepared_counts[category] += 1
         records.append({
             "title": summary_data["headline"],

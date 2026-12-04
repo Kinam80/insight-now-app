@@ -4,6 +4,16 @@ GitHub 예약 실행과 FastAPI 서버 스케줄러가 공통으로 호출합니
 생성·검증된 경우에만 공개 발행하며, 모든 생성 경로가 실패하면 공개 피드에는
 임시 문구를 올리지 않고 운영 상태를 `deferred`로 남깁니다.
 
+2026-12-05 프롬프트·입력 고도화 요약:
+- 회차를 네 가지로 나누고(장전·장중·장마감·휴장일) 회차마다 임무·금지사항·
+  본문 구조를 따로 둡니다. 예약 실행이 몇 시간 늦어도 '장시작 전' 브리핑이
+  밤에 나가지 않도록 시각에 맞는 회차로 자동 교체합니다(`_resolve_report_edition`).
+- 주말·공휴일에는 휴장일 브리핑을 발행합니다(기존에는 일요일에 '장중' 브리핑이
+  나가는 등 사실과 다른 글이 발행됐습니다).
+- 입력을 넓혔습니다: 지수·금리·환율·원자재·변동성을 기준일·최근 5거래일과 함께,
+  뉴스는 카테고리 균형과 중복 제거를 거쳐 제공합니다.
+- 초안에 입력에 없는 수치가 있으면 한 번 수정 요청을 보내고 결과를 진단정보에 남깁니다.
+
 무료 티어에서도 리포트가 비지 않도록 다음 순서의 무료 폴백 체인을 씁니다.
   1) Gemini 일시 오류(ServerError·429·503 등)는 짧은 백오프로 재시도
   2) 같은 프롬프트로 Gemini 모델을 순차 폴백(기본 설정 모델 → gemini-2.5-flash
@@ -28,27 +38,133 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
+from app.services.news_dedup import is_same_story, normalize_title, title_key
+
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT_AUTHOR_ID = "8d8aed4f-97da-4cbb-b552-dd07215dbc62"
 REPORT_CATEGORY = "레포트"
 PLACEHOLDER_TITLE_PREFIX = "[일일 시장 브리핑]"
-REPORT_EDITIONS = {
+
+# 정규장 시간(한국거래소). 프롬프트에 '지금이 장전/장중/마감 후 중 어디인지'를
+# 알려 주어, 장전 브리핑이 장중 수급을 아는 것처럼 쓰는 일을 막습니다.
+KRX_OPEN_HOUR, KRX_OPEN_MINUTE = 9, 0
+KRX_CLOSE_HOUR, KRX_CLOSE_MINUTE = 15, 30
+
+# 증시 휴장일(주말 제외). 공휴일·임시휴장으로 목록이 바뀌면 환경변수
+# `KR_MARKET_HOLIDAYS=2026-12-31,2027-01-01` 형태로 코드 수정 없이 덮어쓸 수 있습니다.
+KR_MARKET_HOLIDAYS_2026 = (
+    "2026-01-01",  # 신정
+    "2026-02-16", "2026-02-17", "2026-02-18",  # 설날 연휴
+    "2026-03-02",  # 삼일절 대체공휴일
+    "2026-05-05",  # 어린이날
+    "2026-05-25",  # 부처님오신날 대체공휴일
+    "2026-06-03",  # 전국동시지방선거
+    "2026-06-06",  # 현충일
+    "2026-08-17",  # 광복절 대체공휴일
+    "2026-09-24", "2026-09-25",  # 추석 연휴
+    "2026-10-05",  # 개천절 대체공휴일
+    "2026-10-09",  # 한글날
+    "2026-12-25",  # 성탄절
+)
+
+REPORT_EDITIONS: dict[str, dict[str, Any]] = {
     "pre_open": {
-        "label": "장시작 전 브리핑",
+        "label": "장 시작 전 브리핑",
         "title_prefix": "[장시작 전]",
-        "instruction": "국내 장 시작 전 확인할 글로벌 야간 흐름, 핵심 일정·리스크, 개장 직후 관찰할 조건을 정리하세요. 장중 수익률이나 마감 결과를 단정하지 마세요.",
+        "mission": (
+            "오늘 09:00 국내 정규장 개장을 앞두고, 간밤 미국·아시아 증시와 금리·환율·유가·금, "
+            "그리고 앱이 수집한 한국어 뉴스를 근거로 '오늘 국내장에서 무엇을 볼지'를 정리한다. "
+            "독자가 09:00 전에 3분 안에 읽고 오늘의 관전 포인트를 정할 수 있어야 한다."
+        ),
+        "forbidden": (
+            "오늘 장중 수급·체결 강도·프로그램 매매를 아는 것처럼 쓰지 않는다(입력에 없다). "
+            "오늘 종가나 등락률을 예측해 단정하지 않는다. 이미 끝난 장의 결과를 오늘 일처럼 쓰지 않는다."
+        ),
+        "sections": (
+            ("30초 요약", "불릿 3개. ①간밤 핵심 ②오늘 국내장에 미칠 영향 ③가장 중요한 체크포인트. 각 한 줄."),
+            ("간밤 글로벌 시장", "입력에 있는 지수·금리·달러·유가·금만 수치와 기준일을 붙여 정리. 미국 3대 지수 중 2개 이상."),
+            ("오늘 국내장 체크포인트 3", "항목마다 `**제목** — 근거 수치 → 관찰 조건(…이면 …)` 형식. 조건은 검증 가능한 가격·수치로 쓴다."),
+            ("주목 업종·테마", "뉴스 근거가 있는 테마만. 시장 전체에 왜 파급되는지 1~2문장. 종목명은 기사 인용 수준으로만."),
+            ("시나리오 A/B", "상승 쪽/하락 쪽 두 갈래로, 각각 '어떤 조건이 확인되면'과 '그때 무엇을 볼지'. 예측 단정 금지."),
+            ("오늘의 일정", "입력에 일정이 있으면 시각과 함께, 없으면 '확인된 주요 일정 없음'이라고만 쓴다."),
+            ("다음 확인", "개장 후 확인할 것 2~3개(수치·공시·발표)."),
+            ("안내", "정보 제공 목적이며 특정 종목 매수·매도·수익 보장이 아니라는 1문장."),
+        ),
     },
     "intraday": {
         "label": "장중 브리핑",
         "title_prefix": "[장중]",
-        "instruction": "국내 장중 시점에서 오전 흐름과 직전 장시작 전 브리핑을 비교하세요. 제공된 지표로 확인되지 않는 실시간 체결·수급·장중 변동은 만들지 말고, 오후 확인 조건을 제시하세요.",
+        "mission": (
+            "국내 정규장이 진행 중인 시점에서, 입력의 지수·금리·환율 수치와 오늘 나온 뉴스로 "
+            "'지금 시장이 어떤 상태이고 오후에 무엇을 볼지'를 정리한다. 장전 브리핑의 관점이 "
+            "유지되는지 반전됐는지 반드시 비교해 밝힌다."
+        ),
+        "forbidden": (
+            "오늘 종가·마감 등락률을 단정하지 않는다(장이 끝나지 않았다). "
+            "입력에 없는 장중 수급·체결·테마주 급등을 만들지 않는다."
+        ),
+        "sections": (
+            ("30초 요약", "불릿 3개. ①지금 시장 상태 ②오전에 바뀐 것 ③오후 핵심 변수. 각 한 줄."),
+            ("지금 시장 온도", "코스피·코스닥·환율·금리 등 입력 수치를 기준일과 함께. 장전 브리핑 수치와 다르면 그 차이를 짚는다."),
+            ("오전 뉴스가 가격에 반영된 방식", "오늘 뉴스 중 지수·업종 움직임과 연결되는 것만. 연결이 불명확하면 '연결 근거 제한적'이라고 쓴다."),
+            ("오후 관전 포인트 3", "항목마다 `**제목** — 근거 → 오후에 확인할 조건`. 조건은 수치·시각으로."),
+            ("리스크 체크", "오후에 커질 수 있는 위험 2개와 그 신호(수치·뉴스)."),
+            ("다음 확인", "마감 전후 확인할 것 2~3개."),
+            ("안내", "정보 제공 목적이며 투자 권유가 아니라는 1문장."),
+        ),
     },
     "closing_next_day": {
         "label": "장마감·내일장 대비 브리핑",
         "title_prefix": "[장마감]",
-        "instruction": "장 마감 시점의 확인 가능한 흐름을 정리하고, 다음 거래일 전에 점검할 해외 시장·금리·환율·주요 일정과 리스크를 제시하세요. 제공되지 않은 종가·수급은 사실처럼 단정하지 마세요.",
+        "mission": (
+            "오늘 정규장 마감 후, 입력의 지수·금리·환율 수치와 뉴스로 '왜 오늘 시장이 그렇게 "
+            "움직였는지'를 원인 중심으로 정리하고, 다음 거래일 개장 전에 점검할 것을 제시한다."
+        ),
+        "forbidden": (
+            "다음 거래일 지수·종가를 예측해 단정하지 않는다. "
+            "입력에 없는 종가·수급·공시를 사실처럼 쓰지 않는다. 오늘 장을 보지 않은 독자에게도 "
+            "납득되도록 원인과 수치를 붙인다."
+        ),
+        "sections": (
+            ("30초 요약", "불릿 3개. ①오늘 시장 결과(수치) ②가장 큰 원인 ③내일 아침 볼 것. 각 한 줄."),
+            ("오늘 장 정리", "코스피·코스닥 등락률, 환율·금리 등 입력 수치를 기준일과 함께. 확인되지 않은 수급은 수치로 쓰지 않는다."),
+            ("왜 움직였나 — 원인 3", "뉴스·수치 근거가 있는 원인만. 각 원인마다 '근거 → 시장에 미친 경로' 2문장."),
+            ("다음 거래일 시나리오 A/B", "조건부 두 갈래. '어떤 수치/뉴스가 확인되면' → '무엇을 볼지'. 예측 단정 금지."),
+            ("내일 아침 체크리스트", "개장 전 확인할 3개(해외 지수·금리·환율·일정). 각 한 줄."),
+            ("다음 확인", "추가로 확인할 공시·지표·발언 2~3개."),
+            ("안내", "정보 제공 목적이며 특정 종목 매매를 권하지 않는다는 1문장."),
+        ),
+    },
+    "closed_day": {
+        "label": "휴장일·다음 거래일 준비 브리핑",
+        "title_prefix": "[휴장일]",
+        "mission": (
+            "오늘은 국내 증시 휴장일이다. 직전 거래일과 이번 주 흐름을 입력 수치로 복기하고, "
+            "다음 거래일 개장 전에 점검할 3가지와 휴장 기간 해외 변수를 정리한다."
+        ),
+        "forbidden": (
+            "'장중', '오늘 수급', '오늘 종가'처럼 휴장일에 존재하지 않는 내용을 쓰지 않는다. "
+            "휴장일 장세를 상상해 쓰지 말고, 직전 거래일 기준임을 분명히 밝힌다."
+        ),
+        "sections": (
+            ("30초 요약", "불릿 3개. ①직전 거래일 결과 ②이번 주 핵심 변화 ③다음 거래일 준비. 각 한 줄."),
+            ("직전 거래일 복기", "코스피·코스닥 등락률과 환율·금리를 기준일과 함께. 시장이 왜 그렇게 움직였는지 1~2문장."),
+            ("이번 주 흐름", "입력 수치의 최근 5거래일 흐름으로 이번 주 방향(상승/하락/횡보)을 판단하고 근거 수치를 붙인다."),
+            ("다음 거래일 개장 전 체크포인트 3", "항목마다 `**제목** — 근거 → 개장 전 확인할 조건`."),
+            ("휴장 기간 해외 변수", "미국 증시·금리·환율·유가·주요 일정 중 입력에 있는 것만. 없으면 '확인된 변수 제한적'."),
+            ("다음 확인", "개장 전까지 확인할 것 2~3개."),
+            ("안내", "정보 제공 목적이며 투자 권유가 아니라는 1문장."),
+        ),
     },
 }
+# 회차별 '이 시각에 나가야 자연스러운' 시간대. 예약 실행이 크게 늦어져 다른 회차의
+# 시간대에 발행되면, 회차를 시각에 맞게 바꿔 엉뚱한 브리핑이 나가지 않게 합니다.
+EDITION_WINDOWS = {
+    "pre_open": ((5, 30), (9, 25)),
+    "intraday": ((9, 25), (15, 29)),
+    "closing_next_day": ((15, 30), (23, 59)),
+}
+
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"))
@@ -388,39 +504,70 @@ def _generate_with_groq(prompt: str, diagnostics: dict[str, Any]) -> dict[str, s
     return None
 
 
+MARKET_INSTRUMENTS: tuple[tuple[str, str, str], ...] = (
+    ("코스피", "^KS11", "국내 지수"),
+    ("코스닥", "^KQ11", "국내 지수"),
+    ("S&P 500", "^GSPC", "미국 지수"),
+    ("나스닥", "^IXIC", "미국 지수"),
+    ("다우존스", "^DJI", "미국 지수"),
+    ("필라델피아 반도체", "^SOX", "미국 지수"),
+    ("VIX", "^VIX", "변동성"),
+    ("미 10년물 국채금리", "^TNX", "금리"),
+    ("달러인덱스", "DX-Y.NYB", "환율"),
+    ("원·달러 환율", "KRW=X", "환율"),
+    ("엔·달러 환율", "JPY=X", "환율"),
+    ("WTI 유가", "CL=F", "원자재"),
+    ("금 선물", "GC=F", "원자재"),
+    ("비트코인", "BTC-USD", "자산"),
+)
+
+
 def _market_snapshot() -> list[dict[str, Any]]:
-    """Yahoo Finance에서 레포트의 검증 가능한 주요 지수 변동을 수집합니다."""
+    """Yahoo Finance에서 레포트가 인용할 수 있는 지수·금리·환율·원자재를 모읍니다.
+
+    각 항목에 **기준일(as_of)** 과 최근 5거래일 종가를 함께 담아, 휴장일이나
+    지연 데이터를 마치 실시간처럼 쓰는 오류를 막습니다.
+    """
     try:
         import yfinance as yf
     except Exception:
         return []
 
-    targets = [
-        ("코스피", "^KS11"),
-        ("코스닥", "^KQ11"),
-        ("S&P 500", "^GSPC"),
-        ("나스닥", "^IXIC"),
-        ("미 10년물 국채", "^TNX"),
-    ]
     snapshot: list[dict[str, Any]] = []
-    for name, ticker in targets:
+    for name, ticker, group in MARKET_INSTRUMENTS:
         try:
-            history = yf.Ticker(ticker).history(period="5d", auto_adjust=False)
-            if history.empty or len(history) < 2:
-                continue
-            current = float(history["Close"].iloc[-1])
-            previous = float(history["Close"].iloc[-2])
-            if previous == 0:
-                continue
-            snapshot.append(
-                {
-                    "name": name,
-                    "value": round(current, 2),
-                    "change_pct": round(((current - previous) / previous) * 100, 2),
-                }
-            )
+            history = yf.Ticker(ticker).history(period="10d", auto_adjust=False)
         except Exception:
             continue
+        if history is None or history.empty or len(history) < 2:
+            continue
+        closes = [float(value) for value in history["Close"].tolist() if value == value]
+        if len(closes) < 2:
+            continue
+        current, previous = closes[-1], closes[-2]
+        if previous == 0:
+            continue
+        dates = [
+            index.strftime("%Y-%m-%d") if hasattr(index, "strftime") else str(index)[:10]
+            for index in history.index
+        ]
+        item: dict[str, Any] = {
+            "name": name,
+            "group": group,
+            "value": round(current, 2),
+            "change_pct": round(((current - previous) / previous) * 100, 2),
+            "prev_value": round(previous, 2),
+            "as_of": dates[-1] if dates else None,
+            "prev_as_of": dates[-2] if len(dates) > 1 else None,
+            "recent_closes": [
+                {"date": date, "value": round(value, 2)}
+                for date, value in list(zip(dates, closes))[-5:]
+            ],
+        }
+        if group == "금리":
+            # ^TNX는 금리를 % 단위로 표시합니다. 변동은 bp(1bp=0.01%p)로 알려 줍니다.
+            item["change_bp"] = round((current - previous) * 100, 1)
+        snapshot.append(item)
     return snapshot
 
 
@@ -493,43 +640,150 @@ def _to_datetime(value: Any) -> datetime | None:
         return None
 
 
-def _recent_korean_news(client: Client, limit: int = 8) -> list[dict[str, str]]:
-    """이미 한국어화된 앱 뉴스만 레포트의 사실 입력으로 사용합니다."""
+NEWS_CATEGORY_LABELS = {
+    "us_market": "미국 증시·매크로",
+    "kr_market": "국내 증시",
+    "fx_rate": "외환",
+    "bond_rate": "채권·금리",
+}
+# 레포트가 '지금 시장을 설명하는 기사'만 인용하도록 최근 시간만 사용합니다.
+NEWS_MAX_AGE_HOURS = 36
+
+
+def _recent_korean_news(client: Client, limit: int = 12) -> list[dict[str, str]]:
+    """이미 한국어화된 앱 뉴스를 카테고리 균형을 맞춰 레포트 입력으로 준비합니다.
+
+    기존에는 최신 8건을 그대로 썼기 때문에 국내 증시 기사만 8건이 들어가고
+    미국·환율·금리 기사가 빠지는 일이 잖았습니다. 카테고리별로 나누어 담고,
+    같은 기사가 여러 번 들어간 경우는 지문으로 걸러냅니다.
+    """
     try:
         response = (
             client.table("ai_news")
-            .select("title,summary,created_at,source_url")
+            .select("title,summary,created_at,source_url,category,source_name")
             .order("created_at", desc=True)
-            .limit(limit)
+            .limit(80)
             .execute()
         )
     except Exception:
         return []
 
-    items: list[dict[str, str]] = []
+    now = datetime.now(timezone.utc)
+    by_category: dict[str, list[dict[str, str]]] = {key: [] for key in NEWS_CATEGORY_LABELS}
+    seen_keys: list[str] = []
     for raw in response.data or []:
         title = str(raw.get("title") or "").strip()
         summary = str(raw.get("summary") or "").strip()
-        if title:
-            items.append(
-                {
-                    "title": title[:240],
-                    "summary": summary[:520],
-                    "created_at": str(raw.get("created_at") or ""),
-                }
-            )
-    return items
+        if not title:
+            continue
+        created = _to_datetime(raw.get("created_at"))
+        if created is not None and now - created > timedelta(hours=NEWS_MAX_AGE_HOURS):
+            continue
+        key = title_key(title)
+        if not key or any(is_same_story(key, seen) for seen in seen_keys):
+            continue
+        seen_keys.append(key)
+        category = str(raw.get("category") or "")
+        bucket = by_category.setdefault(category, [])
+        if len(bucket) >= 4:
+            continue
+        bucket.append(
+            {
+                "title": normalize_title(title)[:200],
+                "summary": summary[:420],
+                "category": category,
+                "category_label": NEWS_CATEGORY_LABELS.get(category, "기타"),
+                "source_name": str(raw.get("source_name") or "").strip(),
+                "published_at": (
+                    created.astimezone(KST).strftime("%m-%d %H:%M") if created else ""
+                ),
+                "sort_key": created.isoformat() if created else "",
+            }
+        )
+
+    # 카테고리를 번갈아 뽑아 한 분야가 입력을 독점하지 않게 합니다.
+    # 가장 최근 기사가 있는 카테고리부터 시작해 신선도를 유지합니다.
+    category_order = sorted(
+        by_category,
+        key=lambda key: (by_category[key][0].get("sort_key") if by_category[key] else ""),
+        reverse=True,
+    )
+    ordered: list[dict[str, str]] = []
+    indexes = {key: 0 for key in by_category}
+    while len(ordered) < limit:
+        progressed = False
+        for category in category_order:
+            bucket = by_category.get(category) or []
+            position = indexes.get(category, 0)
+            if position < len(bucket):
+                ordered.append(bucket[position])
+                indexes[category] = position + 1
+                progressed = True
+                if len(ordered) >= limit:
+                    break
+        if not progressed:
+            break
+    for item in ordered:
+        item.pop("sort_key", None)
+    return ordered
 
 
-def _resolve_report_edition(edition: str | None, now: datetime) -> dict[str, str]:
-    """정시 회차 또는 수동 실행 시각에 맞는 분석 목적을 선택합니다."""
-    if edition in REPORT_EDITIONS:
+def _now_kst() -> datetime:
+    """테스트에서 시각을 고정할 수 있도록 현재 시각을 한 곳에서 읽습니다."""
+    return datetime.now(KST)
+
+
+def _kr_market_holidays() -> set[str]:
+    override = os.getenv("KR_MARKET_HOLIDAYS")
+    if override is not None:
+        return {part.strip() for part in override.split(",") if part.strip()}
+    return set(KR_MARKET_HOLIDAYS_2026)
+
+
+def _is_trading_day(now: datetime) -> bool:
+    """주말·공휴일에는 국내 정규장이 열리지 않습니다."""
+    local = now.astimezone(KST)
+    return local.weekday() < 5 and local.date().isoformat() not in _kr_market_holidays()
+
+
+def _session_note(now: datetime) -> str:
+    """프롬프트에 넣을 '지금이 장전/장중/마감 후/휴장일 중 어디인지' 설명입니다."""
+    local = now.astimezone(KST)
+    open_text = f"{KRX_OPEN_HOUR:02d}:{KRX_OPEN_MINUTE:02d}"
+    close_text = f"{KRX_CLOSE_HOUR:02d}:{KRX_CLOSE_MINUTE:02d}"
+    if not _is_trading_day(local):
+        return "오늘은 국내 증시 휴장일(주말·공휴일)입니다. 오늘 정규장은 열리지 않았습니다."
+    minutes = local.hour * 60 + local.minute
+    if minutes < KRX_OPEN_HOUR * 60 + KRX_OPEN_MINUTE:
+        return f"지금은 정규장 개장 전입니다. 오늘 정규장은 {open_text}에 시작합니다."
+    if minutes <= KRX_CLOSE_HOUR * 60 + KRX_CLOSE_MINUTE:
+        return f"지금은 정규장 진행 중입니다. 정규장은 {close_text}에 끝납니다."
+    return f"지금은 정규장({close_text})이 끝난 뒤입니다. 오늘 국내장 결과는 확정되었습니다."
+
+
+def _edition_for_clock(now: datetime) -> str | None:
+    local = now.astimezone(KST)
+    minutes = local.hour * 60 + local.minute
+    for key, ((start_hour, start_minute), (end_hour, end_minute)) in EDITION_WINDOWS.items():
+        if start_hour * 60 + start_minute <= minutes <= end_hour * 60 + end_minute:
+            return key
+    return None
+
+
+def _resolve_report_edition(edition: str | None, now: datetime) -> dict[str, Any]:
+    """시각과 시장 상태에 맞는 브리핑 회차를 고릅니다.
+
+    예약 실행(GitHub Actions·Render)은 수십 분에서 몇 시간까지 늦을 수 있습니다.
+    '장시작 전' 브리핑을 밤 8시에 발행하던 문제를 막기 위해, 요청된 회차가
+    현재 시각의 시간대와 다르면 시각에 맞는 회차로 바꿉니다.
+    """
+    local = now.astimezone(KST)
+    if not _is_trading_day(local):
+        return REPORT_EDITIONS["closed_day"]
+    clock_edition = _edition_for_clock(local) or "closing_next_day"
+    if edition in EDITION_WINDOWS and edition == clock_edition:
         return REPORT_EDITIONS[edition]
-    if now.hour < 11:
-        return REPORT_EDITIONS["pre_open"]
-    if now.hour < 14:
-        return REPORT_EDITIONS["intraday"]
-    return REPORT_EDITIONS["closing_next_day"]
+    return REPORT_EDITIONS[clock_edition]
 
 
 def _clean_json(raw: str) -> dict[str, str] | None:
@@ -550,7 +804,220 @@ def _clean_json(raw: str) -> dict[str, str] | None:
     content = str(value["content"]).strip()
     if len(content) < 300:
         return None
+    # 회차별 필수 구조(## 소제목)가 거의 없는 초안은 같은 프롬프트로 다시 시도합니다.
+    if len(re.findall(r"^##\s", content, re.MULTILINE)) < 3:
+        return None
     return {"title": title, "preview": preview, "content": content}
+
+
+MARKET_GROUP_ORDER = ("국내 지수", "미국 지수", "금리", "환율", "원자재", "변동성", "자산", "기타")
+
+
+def _format_market_snapshot(market: list[dict[str, Any]]) -> str:
+    """시장 수치를 기준일·최근 흐름과 함께 프롬프트용 텍스트로 만듭니다."""
+    if not market:
+        return "- 주요 지수 수집 지연: 수치가 없는 항목은 단정하지 말 것"
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in market:
+        grouped.setdefault(str(item.get("group") or "기타"), []).append(item)
+
+    lines: list[str] = []
+    for group in MARKET_GROUP_ORDER:
+        items = grouped.get(group)
+        if not items:
+            continue
+        lines.append(f"[{group}]")
+        for item in items:
+            if item.get("change_pct") is None:
+                lines.append(f"- {item['name']}: {item['value']:,.2f}")
+                continue
+            text = f"- {item['name']}: {item['value']:,.2f} ({item['change_pct']:+.2f}%"
+            if item.get("change_bp") is not None:
+                text += f", {item['change_bp']:+.1f}bp"
+            text += f") · 기준일 {item.get('as_of') or '확인 불가'}"
+            if item.get("prev_as_of"):
+                text += f" (직전 거래일 {item['prev_as_of']} 종가 대비)"
+            recent = item.get("recent_closes") or []
+            if recent:
+                text += " · 최근 종가 " + " → ".join(f"{row['value']:,.2f}" for row in recent)
+            lines.append(text)
+    return "\n".join(lines)
+
+
+def _format_news_input(news: list[dict[str, str]]) -> str:
+    if not news:
+        return "- 최신 뉴스 입력이 부족합니다. 확인되지 않은 사건·수치·발언을 만들지 말 것"
+    lines: list[str] = []
+    for item in news:
+        source = item.get("source_name") or "출처 미상"
+        published = item.get("published_at") or ""
+        lines.append(
+            f"- [{item.get('category_label') or '기타'}] {item['title']} ({source}, {published})"
+        )
+        if item.get("summary"):
+            lines.append(f"  요약: {item['summary']}")
+    return "\n".join(lines)
+
+
+def _section_guide(edition_info: dict[str, Any]) -> str:
+    return "\n".join(
+        f"{index}. ## {name} — {guide}"
+        for index, (name, guide) in enumerate(edition_info["sections"], start=1)
+    )
+
+
+def _previous_same_edition(
+    client: Client, edition_info: dict[str, Any], now: datetime
+) -> dict[str, Any] | None:
+    """같은 회차의 지난 브리핑(보통 전 거래일)을 찾아 비교 기준으로 씁니다."""
+    try:
+        response = (
+            client.table("analysis_posts")
+            .select("title,preview,content,created_at,published_at")
+            .eq("is_published", True)
+            .eq("category", REPORT_CATEGORY)
+            .ilike("title", f"{edition_info['title_prefix']}%")
+            .order("created_at", desc=True)
+            .limit(8)
+            .execute()
+        )
+    except Exception:
+        return None
+    for item in response.data or []:
+        published = _to_datetime(item.get("published_at") or item.get("created_at"))
+        if published and published.astimezone(KST).date() < now.date():
+            return item
+    return None
+
+
+def _build_report_prompt(
+    previous: dict[str, Any] | None,
+    previous_same: dict[str, Any] | None,
+    now: datetime,
+    market: list[dict[str, Any]],
+    recent_news: list[dict[str, str]],
+    edition_info: dict[str, Any],
+) -> tuple[str, str]:
+    """회차 역할이 드러나는 브리핑 프롬프트와, 수치 검증에 허용할 입력 텍스트를 만듭니다."""
+    previous_title = str((previous or {}).get("title") or "이전 레포트 없음")
+    previous_context = str((previous or {}).get("content") or "이전 분석 레포트가 없습니다.")[-6000:]
+    same_title = str((previous_same or {}).get("title") or "같은 회차 이전 브리핑 없음")
+    same_context = str((previous_same or {}).get("content") or "")[-4000:]
+    market_text = _format_market_snapshot(market)
+    news_text = _format_news_input(recent_news)
+    local_now = now.astimezone(KST)
+    weekday = ["월", "화", "수", "목", "금", "토", "일"][local_now.weekday()]
+    session_note = _session_note(local_now)
+
+    prompt = f"""
+너는 Insight Now의 20년 경력 글로벌 시장 전략가이자 한국어 금융 편집자다.
+독자는 한국 개인 투자자이고, 모바일에서 3분 안에 읽는다.
+지금 시각은 {local_now.strftime('%Y년 %m월 %d일 %H:%M')} (KST, {weekday}요일)이다.
+{session_note}
+이번 회차는 **{edition_info['label']}**이다. 제목 앞에는 시스템이 `{edition_info['title_prefix']}` 접두사를 붙이므로 제목에는 넣지 않는다.
+
+[이번 회차의 임무]
+{edition_info['mission']}
+
+[이번 회차에서 절대 하지 말 것]
+{edition_info['forbidden']}
+
+[검증된 시장 수치] (이 목록의 숫자만 인용할 수 있다)
+{market_text}
+
+[앱이 수집·한국어화한 최신 금융 뉴스]
+{news_text}
+
+[직전 브리핑 (가장 최근 발행분)]
+제목: {previous_title}
+본문:
+{previous_context}
+
+[같은 회차의 지난 브리핑 (비교 기준)]
+제목: {same_title}
+본문:
+{same_context if same_context else '없음'}
+
+[사실·수치 원칙]
+1. 숫자는 반드시 [검증된 시장 수치]에 있는 값을 그대로 쓴다(예: 5,241.55, -5.01%). 목록에 없는 수치를 새로 만들거나 어림수로 바꾸지 않는다.
+2. 수치에는 기준일을 붙인다. 기준일이 오늘이 아니면 '직전 거래일 종가 기준'처럼 분명히 밝힌다.
+3. 외국인·기관 순매수, 프로그램 매매, 체결 강도, 공매도 잔고는 입력에 없다. 뉴스가 직접 인용한 경우에만 '○○ 보도에 따르면'으로 쓰고, 그 외에는 '수급 수치는 확인되지 않음'이라고 쓴다.
+4. 입력에 없는 사건·발언·정책·실적·공시·일정을 만들지 않는다. 확실하지 않으면 '확인되지 않음', '관찰 필요'로 쓴다.
+5. 특정 종목의 매수·매도·목표가·손절가를 지시하지 않고 수익을 보장하지 않는다. 대신 '어떤 조건이 확인되면 무엇을 볼지'를 조건문으로 쓴다.
+
+[글쓰기 원칙]
+1. 뻔한 시황 나열("혼조세가 지속되고 있다")을 쓰지 않는다. 모든 문장에 근거 수치나 구체적 조건을 붙인다.
+2. 같은 회차의 지난 브리핑과 비교해 관점이 **지속**인지 **반전**인지 밝히고, 반전이면 어떤 수치·뉴스 때문에 바뀌었는지 쓴다.
+3. 시장 전체에 파급되는 이슈를 먼저 쓰고, 개별 기업 이슈는 파급 근거가 있을 때만 짧게 다룬다.
+4. 각 불릿은 2줄을 넘기지 않고, 한 문단은 3문장을 넘기지 않는다. 마크다운 표·코드블록·이모지는 쓰지 않는다.
+5. 본문 전체는 공백 포함 900~1,800자로 쓴다.
+
+[제목 규칙] (푸시 알림 첫 줄에서 눌러 보고 싶게)
+- 45자 이내. `{edition_info['title_prefix']}`는 넣지 않는다.
+- 가장 중요한 사실 하나만 담는다. "및", "그리고", "종합", "동향" 같은 나열·상투어로 끝내지 않는다.
+- 숫자를 최소 하나 넣어 구체성을 만든다(지수·등락률·환율·금리 등 입력 값).
+- 좋은 예: "코스피 5% 급락, 방아쇠는 오픈AI…내일 9시에 볼 3가지"
+- 나쁜 예: "국내외 증시 동향 및 주요 이슈 점검", "글로벌 증시 혼조세 속 불확실성 지속"
+
+[미리보기 규칙]
+- 2~3문장. 첫 문장에 핵심 수치와 원인을 넣고, 마지막 문장은 지금 독자가 확인할 것을 제시한다.
+
+[반환 형식]
+반드시 아래 JSON 객체 하나만 반환한다. 설명·인사말·코드블록을 붙이지 않는다.
+{{
+  "title": "제목",
+  "preview": "미리보기",
+  "content": "마크다운 본문"
+}}
+
+[본문 필수 구조] (순서와 제목을 그대로 사용)
+{_section_guide(edition_info)}
+""".strip()
+
+    allowed_text = "\n".join([market_text, news_text, previous_context, same_context])
+    return prompt, allowed_text
+
+
+def _numeric_values(text: str) -> set[float]:
+    """텍스트의 숫자를 값 기준으로 모읍니다(1,322.7과 1,322.70을 같게 보기 위해)."""
+    values: set[float] = set()
+    for raw in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text or "")):
+        try:
+            values.add(round(float(raw.replace(",", "").rstrip(".")), 2))
+        except (TypeError, ValueError):
+            continue
+    return values
+
+
+def _suspicious_numbers(content: str, allowed_text: str) -> list[str]:
+    """본문에 입력에 없는 숫자가 있는지 찾습니다(할루시네이션 점검).
+
+    연도·시각·작은 정수와 '5,200선' 같은 라운드 기준선은 오탐이 많아 제외하고,
+    지수·환율처럼 자릿수가 큰 값이나 소수점 둘째 자리까지 쓴 값을 확인합니다.
+    """
+    allowed = _numeric_values(allowed_text)
+    suspicious: list[str] = []
+    for raw in re.findall(r"\d[\d,]*(?:\.\d+)?", str(content or "")):
+        token = raw.replace(",", "").rstrip(".")
+        integer, _, decimals = token.partition(".")
+        try:
+            value = round(float(token), 2)
+        except (TypeError, ValueError):
+            continue
+        if value in allowed:
+            continue
+        if integer.startswith("20") and len(integer) == 4 and not decimals:
+            continue  # 연도
+        if not decimals:
+            if len(integer) < 4:
+                continue
+            if int(integer) % 50 == 0:
+                continue  # 5,200선·5,500선 같은 라운드 기준선
+        if decimals and len(integer) < 3 and len(token) < 6:
+            continue
+        if token not in suspicious:
+            suspicious.append(token)
+    return suspicious
 
 
 def _ai_report(
@@ -559,8 +1026,9 @@ def _ai_report(
     market: list[dict[str, Any]],
     recent_news: list[dict[str, str]],
     edition: str | None = None,
+    previous_same: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str] | None, dict[str, Any]]:
-    """Gemini 재시도·모델 폴백 후 Groq까지 시도해 기존 흐름을 이어받는 분석을 만듭니다.
+    """회차별 프롬프트로 브리핑을 만들고, 입력에 없는 수치가 있으면 한 번 고칩니다.
 
     반환값은 (레포트, 진단정보)입니다. 모든 경로가 실패하면 레포트는 None이고,
     진단정보에는 모델별 시도 내역과 마지막 오류가 담겨 발행/보류 결과에 실립니다.
@@ -571,68 +1039,42 @@ def _ai_report(
         "gemini_models": [],
         "groq_status": "not_attempted",
         "errors": {},
+        "unverified_numbers": [],
     }
 
-    previous_content = str((previous or {}).get("content") or "이전 분석 레포트가 없습니다.")
-    previous_title = str((previous or {}).get("title") or "이전 레포트 없음")
-    # 전후 맥락은 유지하되 API 입력을 지나치게 키우지 않습니다.
-    previous_context = previous_content[-9000:]
-    market_text = "\n".join(
-        f"- {item['name']}: {item['value']:,.2f} ({item['change_pct']:+.2f}% · 직전 거래일 대비)"
-        for item in market
-    ) or "- 주요 지수 수집 지연: 수치가 없는 항목은 단정하지 말 것"
-    news_text = "\n".join(
-        f"- [{index + 1}] {item['title']}\n  요약: {item['summary']}\n  수집시각: {item['created_at']}"
-        for index, item in enumerate(recent_news)
-    ) or "- 최신 뉴스 입력이 부족하므로 확인되지 않은 사건·수치·발언을 만들지 말 것"
     edition_info = _resolve_report_edition(edition, now)
-    time_slot_instruction = edition_info["instruction"]
+    diagnostics["edition"] = edition_info["label"]
+    prompt, allowed_text = _build_report_prompt(
+        previous, previous_same, now, market, recent_news, edition_info
+    )
 
-    prompt = f"""
-너는 Insight Now의 20년 경력 글로벌 시장 전략가이자 한국어 금융 편집자다.
-오늘 작성 시간은 {now.strftime('%Y-%m-%d %H:%M')} (KST)이다.
-이번 정시 회차는 **{edition_info['label']}**이다. 제목은 반드시 `{edition_info['title_prefix']}`로 시작한다.
-
-[이전 분석 레포트]
-제목: {previous_title}
-본문:
-{previous_context}
-
-[검증된 주요 시장 수치]
-{market_text}
-
-[앱이 수집·한국어화한 최신 금융 뉴스]
-{news_text}
-
-[필수 편집 원칙]
-1. 반드시 JSON 한 개만 반환한다. 마크다운 표는 금지하고 본문은 제목·문단·불릿만 사용한다.
-2. 이전 분석과 비교하여 추세가 **지속**인지 **반전**인지 명확히 판정하되, 근거가 부족하면 관찰 단계라고 표현한다.
-3. {time_slot_instruction}
-4. 제공된 뉴스와 시장 수치에 없는 사건, 정책 발언, 실적 수치, 장중 움직임은 사실처럼 작성하지 않는다.
-5. **시장 영향도 우선 원칙:** 금리·환율·물가·고용·지수·주요 업종·대형주 실적처럼 시장 방향과 직접 연결되는 입력을 먼저 분석한다. 개별 기업의 자금조달·시설투자·제품 발표가 시장 전반의 파급 근거를 갖지 않으면 ‘오늘의 메가 이벤트’나 핵심 테마로 과장하지 말고, 필요할 때만 ‘개별 이슈’로 짧게 구분한다.
-6. 뉴스 입력이 시장 전체를 설명하기에 부족하면 거창한 원인을 만들지 말고 ‘확인 가능한 시장 전반 이슈가 제한적’이라고 명시하며, 제공된 지수·금리 수치와 이전 레포트의 변화만으로 신중하게 해석한다.
-7. 독자가 확인할 시장 맥락과 리스크 요인을 설명하되 특정 종목의 매수·매도·손절·익절·목표가를 지시하거나 수익을 보장하지 않는다.
-8. 모든 문장은 자연스러운 한국어로 작성하고 불필요한 영어 제목을 사용하지 않는다.
-
-[반환 형식]
-{{
-  "title": "한글 제목",
-  "preview": "핵심 요약 2~3문장",
-  "content": "마크다운 본문"
-}}
-
-[본문 필수 구조]
-1. ## 작성 시점 및 시장 컨디션: 작성 시각과 전반적 온도
-2. ## 오늘의 메가 이벤트: 제공된 뉴스 중 시장 전반에 파급 가능한 이슈만 다루고, 해당 입력이 없으면 ‘확인된 메가 이벤트 제한적’이라고 명시
-3. ## 연결성 분석: 이전 레포트 대비 지속·반전 판단과 근거
-4. ## 핵심 테마 TOP 3: 각 테마의 관찰 포인트와 리스크
-5. ## 주요 섹터·자산군 브리핑: 제공된 입력에서 확인되는 범위로만 정리하고, 시장 전체와 직접 관련 없는 개별 기업 뉴스는 별도 소항목으로 제한
-6. ## 다음 확인 항목: 후속 뉴스·지표·공시에서 확인할 조건
-7. ## 안내: 정보 제공 목적이며 특정 종목의 매수·매도·수익을 보장하지 않는다는 문장
-"""
     report = _generate_with_gemini(prompt, diagnostics)
     if report is None:
         report = _generate_with_groq(prompt, diagnostics)
+
+    if report is not None and (market or recent_news):
+        body = f"{report.get('content', '')} {report.get('preview', '')}"
+        flagged = _suspicious_numbers(body, allowed_text)
+        if flagged:
+            diagnostics["unverified_numbers"] = flagged[:8]
+            _log(f"입력에 없는 수치 발견: {', '.join(flagged[:8])} — 수정 요청을 보냅니다.")
+            repair_prompt = (
+                f"{prompt}\n\n[수정 요청]\n"
+                f"방금 초안에 [검증된 시장 수치]·뉴스에 없는 숫자가 있었다: {', '.join(flagged[:8])}\n"
+                "같은 구조와 회차 역할을 유지하되, 그 숫자는 지우거나 입력에 있는 값으로 바꿔 JSON 전체를 다시 반환하라. "
+                "새 수치를 만들지 말고, 근거가 없으면 '확인되지 않음'으로 쓴다."
+            )
+            repaired = _generate_with_gemini(repair_prompt, diagnostics)
+            if repaired is None:
+                repaired = _generate_with_groq(repair_prompt, diagnostics)
+            if repaired is not None:
+                remaining = _suspicious_numbers(
+                    f"{repaired.get('content', '')} {repaired.get('preview', '')}", allowed_text
+                )
+                if len(remaining) <= len(flagged):
+                    report = repaired
+                    diagnostics["unverified_numbers_after_repair"] = remaining[:8]
+
     if report is not None:
         diagnostics["provider"] = report.get("provider")
     else:
@@ -643,7 +1085,6 @@ def _ai_report(
             f"{('(' + str(diagnostics['errors']['groq']) + ')') if diagnostics['errors'].get('groq') else ''}"
         )
     return report, diagnostics
-
 
 def _hide_legacy_placeholder_reports(client: Client) -> int:
     """정교한 레포트가 생성된 뒤에만 과거 테스트성 공개 항목을 피드에서 숨깁니다."""
@@ -678,15 +1119,28 @@ def generate_and_upload_report(
     현재 회차를 생성할 때 사용합니다. 모델 실패는 공개 임시 콘텐츠가 아닌
     `deferred` 상태로 반환됩니다.
     """
-    now = datetime.now(KST)
+    now = _now_kst()
     try:
         client = _supabase_client()
         edition_info = _resolve_report_edition(edition, now)
+        used_edition = next(
+            (key for key, value in REPORT_EDITIONS.items() if value is edition_info),
+            None,
+        )
+        edition_note: dict[str, Any] = {"edition": edition_info["label"]}
+        if edition and used_edition and edition != used_edition:
+            # 예약 실행이 시간대를 넘겨 늦게 도착한 경우. 엉뚱한 회차 대신 시각에 맞는
+            # 회차로 발행하고, 무엇이 바뀌었는지 결과에 남깁니다.
+            edition_note["requested_edition"] = edition
+            edition_note["edition_adjusted_reason"] = "requested_edition_window_passed"
+            _log(
+                f"요청 회차 {edition} → 발행 회차 {used_edition}로 변경(예약 실행 지연)"
+            )
         if _edition_report_exists(client, edition_info, now):
             return {
                 "status": "skipped",
                 "reason": "edition_already_published",
-                "edition": edition_info["label"],
+                **edition_note,
             }
         previous = _latest_quality_report(client)
         previous_time = _to_datetime(
@@ -701,12 +1155,19 @@ def generate_and_upload_report(
                 "status": "skipped",
                 "reason": "recent_quality_report_exists",
                 "latest_at": previous_time.isoformat(),
+                **edition_note,
             }
 
         market = _market_snapshot()
         recent_news = _recent_korean_news(client)
+        previous_same = _previous_same_edition(client, edition_info, now)
         report, provider_diagnostics = _ai_report(
-            previous, now, market, recent_news, edition=edition
+            previous,
+            now,
+            market,
+            recent_news,
+            edition=edition,
+            previous_same=previous_same,
         )
         if report is None:
             return {
@@ -719,6 +1180,7 @@ def generate_and_upload_report(
                 "groq_status": provider_diagnostics.get("groq_status"),
                 "groq_error": provider_diagnostics.get("errors", {}).get("groq"),
                 "attempts": provider_diagnostics.get("attempts", [])[-12:],
+                **edition_note,
             }
         title_prefix = edition_info["title_prefix"]
         if not report["title"].startswith(title_prefix):
@@ -746,9 +1208,14 @@ def generate_and_upload_report(
             "quality": f"{provider_family}_continuity",
             "provider": provider,
             "model": report.get("model"),
-            "edition": edition_info["label"],
+            **edition_note,
             "market_items": len(market),
             "news_items": len(recent_news),
+            "previous_same_edition": bool(previous_same),
+            "unverified_numbers": provider_diagnostics.get("unverified_numbers", []),
+            "unverified_numbers_after_repair": provider_diagnostics.get(
+                "unverified_numbers_after_repair", []
+            ),
             "hidden_placeholder_reports": hidden_placeholders,
         }
     except Exception as exc:
