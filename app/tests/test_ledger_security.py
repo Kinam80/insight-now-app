@@ -211,10 +211,17 @@ def test_game_payout_over_limit_is_held() -> None:
 
 
 def test_game_payout_limits_match_engine_maximums() -> None:
-    wager = arcade_engine.MAX_WAGER
+    """리워드 포인트 원장의 레거시 게임 지급 상한은 기준 베팅액 × 최대 배율 이상이어야 합니다.
+
+    실제 게임 정산은 게임 칩 원장(`chips.py`)이 처리하고 보유 칩 전액(올인)까지
+    허용되므로, 이 상한은 포인트 원장에 남은 옛 게임 적립 경로의 보호 장치입니다.
+    """
+    wager = points.LEGACY_GAME_REFERENCE_WAGER
     assert points.GAME_MAX_PAYOUTS["slot_spin"] >= wager * max(arcade_engine.SLOT_PAYTABLE.values())
     assert points.GAME_MAX_PAYOUTS["dropball"] >= wager * max(arcade_engine.DROPBALL_BUCKETS)
     assert points.GAME_MAX_PAYOUTS["runner"] >= wager * max(arcade_engine.RUNNER_MULTIPLIERS)
+    # 게임 칩 베팅 상한은 보유 칩 전액을 기준으로 하고, 기술 상한만 둡니다.
+    assert arcade_engine.MAX_WAGER == arcade_engine.TECHNICAL_MAX_WAGER == 1_000_000
 
 
 def test_hard_anomaly_blocks_account_and_returns_403() -> None:

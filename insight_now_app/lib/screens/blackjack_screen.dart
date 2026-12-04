@@ -38,7 +38,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
 
   static const _bets = <int>[1, 5, 10, 20, 50];
   // 서버 상한(app/services/arcade_engine.py BLACKJACK_MAX_WAGER=50)
-  static const BetRules _betRules = BetRules(min: 1, max: 50);
+  static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
 
   late int _chips;
   int _wager = 10;
@@ -825,6 +825,8 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       );
     }
 
+    // 올인으로 시작해 잔액이 부족하면 더블 다운을 미리 막고 이유를 보여 줍니다.
+    final doubleAffordable = game.canDouble && game.bet <= _chips;
     return Column(
       children: [
         Row(
@@ -881,7 +883,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
           width: double.infinity,
           height: 48,
           child: OutlinedButton(
-            onPressed: _busy || !game.canDouble ? null : _double,
+            onPressed: _busy || !doubleAffordable ? null : _double,
             style: OutlinedButton.styleFrom(
               foregroundColor: _gold,
               side: BorderSide(color: _gold.withValues(alpha: 0.55)),
@@ -890,7 +892,11 @@ class _BlackjackScreenState extends State<BlackjackScreen>
               ),
             ),
             child: Text(
-              '더블 다운 · ${game.bet}칩 추가',
+              doubleAffordable
+                  ? '더블 다운 · ${game.bet}칩 추가'
+                  : game.canDouble
+                  ? '더블 다운 · 칩 부족(올인 후에는 불가)'
+                  : '더블 다운',
               style: const TextStyle(fontWeight: FontWeight.w900),
             ),
           ),

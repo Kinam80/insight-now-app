@@ -1666,8 +1666,8 @@ class _ArenaScreenState extends State<ArenaScreen>
 
 /// 대전 탭의 베팅 칩 선택 + 연출 스킵.
 ///
-/// 서버가 허용하는 5~100칩 범위를 [BetRules]로 검증하고, 아레나 화면이
-/// 로딩 중이어도 그대로 보여 줄 수 있게 독립 위젯으로 분리했습니다.
+/// 최소 5칩부터 보유 칩 전액(올인)까지 걸 수 있고, [BetRules]로 검증합니다.
+/// 아레나 화면이 로딩 중이어도 그대로 보여 줄 수 있게 독립 위젯으로 분리했습니다.
 class ArenaBetSelector extends StatelessWidget {
   const ArenaBetSelector({
     super.key,
@@ -1679,8 +1679,8 @@ class ArenaBetSelector extends StatelessWidget {
     this.enabled = true,
   });
 
-  // 서버 상한(app/services/arena.py ARENA_MIN_WAGER=5 · ARENA_MAX_WAGER=100)
-  static const BetRules rules = BetRules(min: 5, max: 100);
+  // 최소 5칩(app/services/arena.py ARENA_MIN_WAGER) ~ 보유 칩 전액(올인).
+  static const BetRules rules = BetRules(min: 5, max: kTechnicalMaxWager);
   static const List<int> presets = <int>[10, 25, 50, 100];
 
   final int wager;

@@ -92,12 +92,18 @@ MAX_SINGLE_AWARD = 1_000
 # 이 금액을 넘는 적립은 이상 계정으로 보고 즉시 차단(blocked).
 HARD_ANOMALY_AWARD = 10_000
 
-# 게임별 정상 1회 지급 상한 = 최대 베팅(20P) × 최대 배율.
-# app/tests/test_ledger_security.py가 arcade_engine의 실제 배율과 일치하는지 검증합니다.
+# 레거시(포인트 게임 시절) 지급 상한의 기준 베팅액.
+#
+# 현재 게임 정산은 게임 칩 원장(`app/services/chips.py`)이 맡고 있어 게임 칩에는
+# 지급 상한이 없습니다(보유 칩 전액·올인 정산 포함). 이 값은 리워드 포인트 원장에
+# 남아 있는 옛 게임 적립 경로의 이상 적립 탐지용 기준일 뿐입니다.
+# 상한 = 기준 베팅액 × 최대 배율이며, `test_ledger_security.py`가 arcade_engine의
+# 실제 배율과 일치하는지 검증합니다.
+LEGACY_GAME_REFERENCE_WAGER = 20
 GAME_MAX_PAYOUTS: dict[str, int] = {
-    "slot_spin": 240,   # 20P × 12배
-    "dropball": 240,    # 20P × 12배
-    "runner": 116,      # 20P × 5.8배
+    "slot_spin": LEGACY_GAME_REFERENCE_WAGER * 12,   # 20P × 12배
+    "dropball": LEGACY_GAME_REFERENCE_WAGER * 12,    # 20P × 12배
+    "runner": int(LEGACY_GAME_REFERENCE_WAGER * 5.8),  # 20P × 5.8배
 }
 
 # 이상 적립으로 판정되어 지급을 보류하는 사유 코드(사람이 읽는 설명은 router/CLI).

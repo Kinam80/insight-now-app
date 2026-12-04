@@ -584,9 +584,20 @@ def get_community_profile(nickname: str, account: Account | None = Depends(get_o
 
 
 def _validate_game_wager(account: Account, wager: int, max_wager: int = GAME_MAX_WAGER) -> tuple[int, int]:
-    """게임 베팅은 리워드 포인트가 아니라 게임 칩으로 검증합니다."""
+    """게임 베팅은 리워드 포인트가 아니라 게임 칩으로 검증합니다.
+
+    실제 상한은 `보유 칩 전액(올인)`입니다. `max_wager`는 정수 오버플로·비정상
+    입력을 막는 기술적 안전 상한일 뿐이고, 잔액 검증(`current < wager`)이
+    언제나 최종 판단입니다.
+    """
     if wager < 1 or wager > max_wager:
-        raise HTTPException(status_code=422, detail=f"한 번에 {max_wager}칩까지 사용할 수 있습니다.")
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"보유 칩 전액까지 베팅할 수 있습니다. "
+                f"(1회 기술 상한 {max_wager:,}칩)"
+            ),
+        )
     try:
         points.require_active(account)
     except points.AccountBlocked as exc:
@@ -909,6 +920,8 @@ def get_game_rules():
         "games": GAME_RULES,
         "currency": "game_chips",
         "reward_points_usable": False,
+        "wager_policy": arcade_engine.WAGER_POLICY,
+        "all_in": True,
         "notice": (
             "게임은 리워드 포인트와 분리된 게임 칩으로만 이용합니다. "
             "칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다."

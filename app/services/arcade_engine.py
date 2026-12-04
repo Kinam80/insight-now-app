@@ -29,8 +29,21 @@ from typing import Any
 
 SLOT_SYMBOLS: tuple[str, ...] = ("🍒", "🔔", "⭐", "💎", "7️⃣")
 
-# 한 번에 배팅할 수 있는 최대 포인트.
-MAX_WAGER = 20
+# 한 번에 배팅할 수 있는 기술적 상한(정수 오버플로·비정상 입력 방지용 안전장치).
+#
+# 실제 상한은 **보유 칩 전액(올인)** 입니다. 라우터가 요청 시점의 잔액을 기준으로
+# `wager <= 현재 칩`을 다시 검증하므로, 이 값은 잔액이 비정상적으로 커진 경우에도
+# 한 번의 요청이 지나치게 큰 수를 만들지 않도록 막는 역할만 합니다.
+TECHNICAL_MAX_WAGER = 1_000_000
+
+# 하위 호환 이름 — 기존 코드·공개 규칙·구버전 앱이 MAX_WAGER를 참조합니다.
+MAX_WAGER = TECHNICAL_MAX_WAGER
+
+# 앱·규칙 화면에 그대로 보여 주는 베팅 정책 한 줄.
+WAGER_POLICY = (
+    "보유 칩 전액까지 베팅할 수 있습니다(올인). "
+    f"1회 기술 상한은 {TECHNICAL_MAX_WAGER:,}칩입니다."
+)
 
 # 심볼별 배당(배). 화면·규칙·정산이 모두 이 표 하나를 사용합니다.
 SLOT_PAYTABLE: dict[str, int] = {"🍒": 2, "🔔": 4, "⭐": 6, "💎": 8, "7️⃣": 12}
@@ -382,7 +395,7 @@ BLACKJACK_RANKS: tuple[str, ...] = (
     "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
 )
 BLACKJACK_MIN_WAGER = 1
-BLACKJACK_MAX_WAGER = 50
+BLACKJACK_MAX_WAGER = TECHNICAL_MAX_WAGER
 BLACKJACK_DEALER_STANDS_ON = 17
 BLACKJACK_SESSION_SECONDS = 30 * 60
 BLACKJACK_MAX_OPEN_SESSIONS = 5
@@ -460,7 +473,7 @@ HIGHLOW_SUITS: tuple[tuple[str, str], ...] = (
     ("♣", "black"),
 )
 HIGHLOW_RANK_LABELS: dict[int, str] = {1: "A", 11: "J", 12: "Q", 13: "K"}
-HIGHLOW_MAX_WAGER = 20
+HIGHLOW_MAX_WAGER = TECHNICAL_MAX_WAGER
 HIGHLOW_MIN_WAGER = 1
 HIGHLOW_SESSION_SECONDS = 30 * 60
 HIGHLOW_MAX_OPEN_SESSIONS = 5
@@ -556,7 +569,7 @@ def highlow_seven_rtp() -> float:
 # ---------------------------------------------------------------------------
 
 ODDEVEN_MIN_WAGER = 1
-ODDEVEN_MAX_WAGER = 20
+ODDEVEN_MAX_WAGER = TECHNICAL_MAX_WAGER
 # 홀·짝은 정확히 50%이므로 1.88배면 환수율 94.0%(하우스 엣지 6.0%)입니다.
 ODDEVEN_PAYOUT = 1.88
 ODDEVEN_MODE_D6 = "d6"
@@ -614,7 +627,7 @@ def roll_oddeven(
 # ---------------------------------------------------------------------------
 
 DICEDUEL_MIN_WAGER = 1
-DICEDUEL_MAX_WAGER = 20
+DICEDUEL_MAX_WAGER = TECHNICAL_MAX_WAGER
 # 승리 1.88배 · 무승부 1.0배(원금 환급).
 DICEDUEL_WIN_PAYOUT = 1.88
 DICEDUEL_DRAW_PAYOUT = 1.0
@@ -689,6 +702,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "slot777": {
         "name": "9칸 일확천금 777",
         "max_wager": MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "daily_wager_cap": None,
         "rtp": slot_rtp(),
         "paytable": dict(SLOT_PAYTABLE),
@@ -698,6 +713,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "dropball": {
         "name": "드랍볼 곱하기 파이낸스",
         "max_wager": MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "daily_wager_cap": None,
         "rtp": dropball_rtp(),
         "buckets": list(DROPBALL_BUCKETS),
@@ -710,6 +727,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "runner": {
         "name": "동물 상자 러닝 배틀",
         "max_wager": MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "daily_wager_cap": None,
         "rtp": runner_rtp(),
         "bust_rate": RUNNER_BUST_RATE,
@@ -720,6 +739,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "blackjack": {
         "name": "클래식 블랙잭 21",
         "max_wager": BLACKJACK_MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "min_wager": BLACKJACK_MIN_WAGER,
         "daily_wager_cap": None,
         "rtp": 0.994,
@@ -733,6 +754,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "oddeven": {
         "name": "홀짝 주사위",
         "max_wager": ODDEVEN_MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "min_wager": ODDEVEN_MIN_WAGER,
         "daily_wager_cap": None,
         "rtp": oddeven_rtp(),
@@ -747,6 +770,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "diceduel": {
         "name": "주사위 대전",
         "max_wager": DICEDUEL_MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "min_wager": DICEDUEL_MIN_WAGER,
         "daily_wager_cap": None,
         "rtp": diceduel_rtp(),
@@ -764,6 +789,8 @@ GAME_RULES: dict[str, dict[str, Any]] = {
     "highlow": {
         "name": "하이로우 세븐",
         "max_wager": HIGHLOW_MAX_WAGER,
+        "max_wager_by_balance": True,
+        "all_in": True,
         "min_wager": HIGHLOW_MIN_WAGER,
         "daily_wager_cap": None,
         "rtp": highlow_rtp(7),

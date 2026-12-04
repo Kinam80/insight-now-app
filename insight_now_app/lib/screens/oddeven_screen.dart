@@ -37,7 +37,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
   static const _rose = Color(0xFFFB7185);
 
   static const _bets = <int>[1, 5, 10, 20];
-  static const BetRules _betRules = BetRules(min: 1, max: 20);
+  static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
 
   late int _chips;
   int _wager = 5;

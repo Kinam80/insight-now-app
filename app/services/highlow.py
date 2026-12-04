@@ -200,7 +200,8 @@ def start(
     current = _now(now)
     if int(wager) < 1 or int(wager) > engine.HIGHLOW_MAX_WAGER:
         raise InvalidAction(
-            f"하이로우는 한 번에 {engine.HIGHLOW_MAX_WAGER}칩까지 베팅할 수 있습니다."
+            "하이로우는 보유 칩 전액까지 베팅할 수 있습니다. "
+            f"(1회 기술 상한 {engine.HIGHLOW_MAX_WAGER:,}칩)"
         )
     with _LOCK:
         _purge(current)

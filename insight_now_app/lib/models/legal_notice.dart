@@ -109,7 +109,7 @@ const String _disclaimer =
     '본 앱의 AI 리포트·뉴스·통계는 투자 권유가 아니며 투자 책임은 본인에게 있습니다.';
 
 const LegalNotices _fallbackNotices = LegalNotices(
-  version: '2026.12.03',
+  version: '2026.12.05',
   effectiveDate: '2026-12-03',
   versionLabel: '약관 2026.12.03 시행 · 2026-12-03',
   investmentDisclaimer: _disclaimer,
@@ -139,7 +139,7 @@ const LegalNotices _fallbackNotices = LegalNotices(
       id: 'terms',
       title: '서비스 이용약관 (요지)',
       summary: '서비스 범위, 계정, 유료 콘텐츠, 커뮤니티 이용 규칙을 정합니다.',
-      version: '2026.12.03',
+      version: '2026.12.05',
       effectiveDate: '2026-12-03',
       body: '''## 제1조 (목적)
 이 약관은 Insight Now가 제공하는 금융 정보·커뮤니티·아케이드 기능의 이용 조건을 정합니다.
@@ -168,7 +168,7 @@ const LegalNotices _fallbackNotices = LegalNotices(
       id: 'privacy',
       title: '개인정보 처리방침 (요지)',
       summary: '수집 항목, 이용 목적, 보유 기간, 처리 위탁과 이용자의 권리를 안내합니다.',
-      version: '2026.12.03',
+      version: '2026.12.05',
       effectiveDate: '2026-12-03',
       body: '''## 1. 수집하는 개인정보
 - 필수: 이메일, 닉네임, 비밀번호(암호화 저장)
@@ -192,7 +192,7 @@ Groq 등 LLM API(뉴스·리포트 요약)에 처리를 위탁합니다.
       id: 'investment_disclaimer',
       title: '금융투자 면책 고지',
       summary: _disclaimer,
-      version: '2026.12.03',
+      version: '2026.12.05',
       effectiveDate: '2026-12-03',
       body: '''## 금융투자 면책 고지
 
@@ -209,7 +209,7 @@ Groq 등 LLM API(뉴스·리포트 요약)에 처리를 위탁합니다.
       id: 'arcade_policy',
       title: '아케이드·재화 운영 정책',
       summary: '게임 칩은 환전 불가 재화이며, 리워드 포인트만 출석·광고로 적립됩니다.',
-      version: '2026.12.03',
+      version: '2026.12.05',
       effectiveDate: '2026-12-03',
       body: '''## 1. 재화의 종류
 - **리워드 포인트**: 출석 체크, 보상형 광고, 커뮤니티 활동으로 적립하며 기프티콘 교환에만 사용합니다.
@@ -246,6 +246,8 @@ class ProbabilityGame {
     required this.rules,
     this.maxWager,
     this.minWager,
+    this.allIn = false,
+    this.maxByBalance = false,
   });
 
   final String id;
@@ -257,6 +259,12 @@ class ProbabilityGame {
   final Map<String, dynamic> rules;
   final num? maxWager;
   final num? minWager;
+
+  /// 보유 칩 전액(올인)까지 걸 수 있는 게임인지.
+  final bool allIn;
+
+  /// 1회 상한이 '보유 칩 전액'인지(기술 상한은 maxWager).
+  final bool maxByBalance;
 
   factory ProbabilityGame.fromJson(Map<String, dynamic> json) {
     final wager = json['wager'];
@@ -279,6 +287,8 @@ class ProbabilityGame {
       rules: rules is Map<String, dynamic> ? rules : const {},
       maxWager: wager is Map ? wager['max'] as num? : null,
       minWager: wager is Map ? wager['min'] as num? : null,
+      allIn: wager is Map && wager['all_in'] == true,
+      maxByBalance: wager is Map && wager['max_by_balance'] == true,
     );
   }
 }
@@ -326,7 +336,7 @@ const String _rtpNote =
     '환수율(RTP)은 100게임당 평균적으로 돌려받는 게임 칩의 비율입니다. 1회 결과는 확률에 따라 크게 달라질 수 있습니다.';
 
 final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
-  version: '2026.12.03',
+  version: '2026.12.05',
   playNotice: _playNotice,
   rtpNote: _rtpNote,
   games: const [
@@ -338,7 +348,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '당첨 보드 15% · 배당 2·4·6·8·12배(심볼별)',
       probabilities: {'당첨 보드': 15, '꽝 보드': 85},
       rules: {},
-      maxWager: 20,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
     ProbabilityGame(
       id: 'dropball',
@@ -348,7 +360,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '핀 7단 좌/우 50% · 8칸 배율 12·4·1·0·0·1·4·12배',
       probabilities: {},
       rules: {},
-      maxWager: 20,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
     ProbabilityGame(
       id: 'runner',
@@ -358,7 +372,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '상자마다 폭탄 30% · 도전/멈춤 선택 · 5개 통과 시 자동 정산',
       probabilities: {'폭탄': 30, '안전': 70},
       rules: {},
-      maxWager: 20,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
     ProbabilityGame(
       id: 'blackjack',
@@ -368,7 +384,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '52장 덱 · 딜러 17에서 멈춤 · 블랙잭 3:2 · 더블 다운',
       probabilities: {'내추럴 블랙잭': 4.83},
       rules: {},
-      maxWager: 100,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
     ProbabilityGame(
       id: 'highlow',
@@ -378,7 +396,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '기준 카드에 따라 배당 자동 변경 · 같은 숫자는 50% 환급 · 7 적중 10배',
       probabilities: {'같은 숫자': 5.88},
       rules: {},
-      maxWager: 50,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
     ProbabilityGame(
       id: 'oddeven',
@@ -388,7 +408,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '1d6 또는 1~100 · 홀/짝 50% · 적중 1.88배',
       probabilities: {'홀': 50, '짝': 50},
       rules: {},
-      maxWager: 20,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
     ProbabilityGame(
       id: 'diceduel',
@@ -398,7 +420,9 @@ final ProbabilityDisclosure _fallbackDisclosure = ProbabilityDisclosure(
       notice: '내 2d6 vs 딜러 2d6 · 승리 1.88배 · 무승부 원금 환급',
       probabilities: {'승리': 44.37, '무승부': 11.27, '패배': 44.37},
       rules: {},
-      maxWager: 20,
+      maxWager: 1000000,
+      allIn: true,
+      maxByBalance: true,
     ),
   ],
 );
