@@ -637,8 +637,10 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
           if (game.maxWager != null) ...[
             const SizedBox(height: 4),
             Text(
-              '1회 최대 베팅 ${game.maxWager} 칩'
-              '${game.minWager != null ? ' · 최소 ${game.minWager} 칩' : ''}',
+              game.allIn || game.maxByBalance
+                  ? '1회 베팅: 최소 ${game.minWager ?? 1}칩 ~ 보유 칩 전액(올인)'
+                  : '1회 최대 베팅 ${game.maxWager} 칩'
+                    '${game.minWager != null ? ' · 최소 ${game.minWager} 칩' : ''}',
               style: const TextStyle(color: Colors.white38, fontSize: 10),
             ),
           ],

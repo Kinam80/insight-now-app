@@ -350,7 +350,8 @@ def test_paytable_keeps_rtp_below_full_return() -> None:
 def test_game_rules_expose_highlow_table() -> None:
     body = client.get("/api/chat/community/game/rules").json()
     rules = body["games"]["highlow"]
-    assert rules["max_wager"] == 20
+    assert rules["max_wager"] == arcade_engine.HIGHLOW_MAX_WAGER
+    assert rules["all_in"] is True
     assert rules["seven_payout"] == 10.0
     assert rules["tie_push"] == 0.5
     assert rules["paytable_by_base"]["7"] == {"high": 1.9, "low": 1.9}
@@ -361,7 +362,7 @@ def test_game_rules_expose_highlow_table() -> None:
 def test_phase3_health_reports_highlow() -> None:
     body = client.get("/api/chat/community/phase3/health").json()
     assert body["phase"] == 3
-    assert body["highlow"]["max_wager"] == 20
+    assert body["highlow"]["max_wager"] == arcade_engine.HIGHLOW_MAX_WAGER
     assert body["highlow"]["base_7_paytable"] == {"high": 1.9, "low": 1.9}
     assert body["gift_cards"]["currency"] == "reward_points"
     assert body["currency_policy"]["highlow"] == "game_chips_only"

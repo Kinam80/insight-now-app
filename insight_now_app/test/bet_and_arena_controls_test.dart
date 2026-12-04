@@ -47,13 +47,31 @@ void main() {
       expect(rules.clamp(15, 9), 9); // 잔액이 상한
     });
 
-    test('아레나 베팅은 5~100칩이다', () {
-      const arena = BetRules(min: 5, max: 100);
+    test('아레나는 최소 5칩부터 보유 칩 전액까지 걸 수 있다', () {
+      const arena = BetRules(min: 5, max: kTechnicalMaxWager);
       expect(arena.validate(5, 500), isNull);
       expect(arena.validate(4, 500), contains('최소'));
-      expect(arena.validate(101, 500), contains('최대'));
+      expect(arena.validate(500, 500), isNull);
+      expect(arena.validate(501, 500), contains('보유'));
+      expect(arena.allIn(500), 500);
       expect(arena.half(10), 5);
       expect(arena.half(7), 5);
+    });
+
+    test('기술 상한은 1,000,000칩이고 그 위는 거절한다', () {
+      const rules = BetRules(min: 1, max: kTechnicalMaxWager);
+      expect(kTechnicalMaxWager, 1000000);
+      expect(rules.validate(500, 10000), isNull);
+      expect(rules.validate(2500, 10000), isNull);
+      expect(rules.validate(kTechnicalMaxWager, kTechnicalMaxWager), isNull);
+      expect(rules.validate(kTechnicalMaxWager + 1, kTechnicalMaxWager * 2), contains('1,000,000'));
+    });
+
+    test('금액 표기는 1,000 단위 쉼표를 쓴다', () {
+      expect(formatChips(0), '0');
+      expect(formatChips(999), '999');
+      expect(formatChips(2500), '2,500');
+      expect(formatChips(1000000), '1,000,000');
     });
   });
 
@@ -106,7 +124,7 @@ void main() {
         ),
       );
 
-      expect(find.text('1~20칩 · 보유 50칩'), findsOneWidget);
+      expect(find.text('최소 1칩 · 보유 50칩까지'), findsOneWidget);
       expect(find.text('1P'), findsOneWidget);
       expect(find.text('20P'), findsOneWidget);
 
@@ -168,6 +186,79 @@ void main() {
       await tester.pump();
       expect(find.textContaining('보유 칩(8칩)'), findsOneWidget);
       expect(applied, 0, reason: '잔액보다 큰 금액은 적용되지 않아야 합니다.');
+    });
+  });
+
+  group('BetAmountPanel 올인', () {
+    testWidgets('🔥 올인을 누르면 보유 칩 전액이 베팅 금액이 된다', (tester) async {
+      var wager = 5;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _host(
+            BetAmountPanel(
+              rules: const BetRules(min: 1, max: kTechnicalMaxWager),
+              balance: 2500,
+              wager: wager,
+              onChanged: (value) => setState(() => wager = value),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('🔥 올인'), findsOneWidget);
+      expect(find.text('최소 1칩 · 보유 2,500칩까지'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('bet-quick-🔥 올인')));
+      await tester.pump();
+      expect(wager, 2500, reason: '올인은 보유 칩 전액이어야 합니다.');
+      expect(find.text('2500'), findsOneWidget);
+
+      // 이미 전액이면 올인 버튼은 비활성입니다.
+      final button = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('bet-quick-🔥 올인')),
+      );
+      expect(button.onPressed, isNull);
+    });
+
+    testWidgets('최대→올인 순서로 눌러도 전액이 된다', (tester) async {
+      var wager = 7;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _host(
+            BetAmountPanel(
+              rules: const BetRules(min: 1, max: kTechnicalMaxWager),
+              balance: 1234,
+              wager: wager,
+              onChanged: (value) => setState(() => wager = value),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('bet-quick-최대')));
+      await tester.pump();
+      expect(wager, 1234);
+    });
+
+    testWidgets('칩이 최소 베팅보다 적으면 올인은 눌리지 않는다', (tester) async {
+      var wager = 1;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _host(
+            BetAmountPanel(
+              rules: const BetRules(min: 5, max: kTechnicalMaxWager),
+              balance: 4,
+              wager: wager,
+              onChanged: (value) => setState(() => wager = value),
+            ),
+          ),
+        ),
+      );
+
+      final button = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('bet-quick-🔥 올인')),
+      );
+      expect(button.onPressed, isNull);
     });
   });
 

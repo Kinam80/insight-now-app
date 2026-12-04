@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.database import supabase_admin as supabase
-from app.services import chips
+from app.services import arcade_engine, chips
 from app.services.points import Account
 
 CHARACTER_TABLE = "arena_characters"
@@ -202,7 +202,8 @@ ENHANCE_DOWNGRADE_ON_FAIL = False
 # ---------------------------------------------------------------------------
 
 ARENA_MIN_WAGER = 5
-ARENA_MAX_WAGER = 100
+# 실제 상한은 참가자의 보유 칩 전액입니다. 값은 아케이드와 같은 기술적 안전 상한입니다.
+ARENA_MAX_WAGER = arcade_engine.TECHNICAL_MAX_WAGER
 BATTLE_MAX_TURNS = 40
 CRIT_DAMAGE_MULTIPLIER = 1.6
 # 공격 1회가 실제로 들어가는지(빗나감 10%)와 피해 편차(±25%)가 승패를 만듭니다.
@@ -1066,10 +1067,12 @@ def _charge_wager(account: Account, wager: int, battle_id: str, kind: str) -> in
     amount = int(wager)
     if amount < ARENA_MIN_WAGER or amount > ARENA_MAX_WAGER:
         raise ArenaError(
-            f"아레나 대전은 한 번에 {ARENA_MIN_WAGER}~{ARENA_MAX_WAGER}칩까지 베팅할 수 있습니다."
+            f"아레나 대전은 최소 {ARENA_MIN_WAGER}칩부터 보유 칩 전액까지 베팅할 수 있습니다."
         )
     if chips.balance(account) < amount:
-        raise chips.InsufficientChips("INSUFFICIENT_CHIPS")
+        raise chips.InsufficientChips(
+            f"게임 칩이 부족합니다. 현재 {chips.balance(account)}칩입니다."
+        )
     chips.append(
         account,
         -amount,
@@ -1470,7 +1473,12 @@ def bots(account: Account) -> dict[str, Any]:
         )
     return {
         "bots": entries,
-        "wager": {"min": ARENA_MIN_WAGER, "max": ARENA_MAX_WAGER},
+        "wager": {
+            "min": ARENA_MIN_WAGER,
+            "max": ARENA_MAX_WAGER,
+            "max_by_balance": True,
+            "all_in": True,
+        },
         "rating": character["rating"],
         "reward_note": (
             "승리 보상은 상대가 강할수록 커집니다(1.00~4.00배). "

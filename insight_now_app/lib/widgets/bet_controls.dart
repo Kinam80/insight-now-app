@@ -3,12 +3,37 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+/// 서버가 허용하는 1회 베팅의 기술적 상한입니다.
+///
+/// 실제 상한은 **보유 칩 전액(올인)** 이고, 이 값은 비정상 입력·정수 오버플로를
+/// 막는 안전장치입니다(`app/services/arcade_engine.py` 의 `TECHNICAL_MAX_WAGER`).
+/// 화면은 `BetRules.max`에 이 값을 넣고, 실제 허용 금액은 보유 칩으로 검증합니다.
+const int kTechnicalMaxWager = 1000000;
+
+/// 올인(전액 베팅) 버튼 색 — 불꽃 느낌의 주황빛입니다.
+const Color _allInColor = Color(0xFFFF5A3C);
+
+/// 1,000 단위 쉼표를 넣은 칩 금액 문구(예: 2500 → '2,500').
+String formatChips(int value) {
+  final negative = value < 0;
+  final digits = value.abs().toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
+    buffer.write(digits[i]);
+  }
+  return negative ? '-$buffer' : buffer.toString();
+}
+
 /// 게임 한 판에 걸 수 있는 베팅 규칙.
 ///
 /// 서버(`app/services/arcade_engine.py`, `app/services/arena.py`)가 정한
 /// 최소·최대와 사용자의 보유 칩을 같은 규칙으로 검증합니다. 화면에서 아무리
 /// 자유롭게 입력해도 이 범위를 벗어난 값은 서버가 422로 거절하므로,
 /// 입력 단계에서 미리 막고 안내합니다.
+///
+/// 상한(`max`)은 기술적 안전 상한이고, 실제로 걸 수 있는 최대 금액은
+/// 보유 칩 전액입니다(올인).
 class BetRules {
   const BetRules({required this.min, required this.max});
 
@@ -30,10 +55,10 @@ class BetRules {
       return '최소 $min칩부터 베팅할 수 있습니다.';
     }
     if (value > max) {
-      return '한 번에 최대 $max칩까지 베팅할 수 있습니다.';
+      return '한 번에 최대 ${formatChips(max)}칩까지 베팅할 수 있습니다.';
     }
     if (value > balance) {
-      return '보유 칩($balance칩)보다 많이 걸 수 없습니다.';
+      return '보유 칩(${formatChips(balance)}칩)보다 많이 걸 수 없습니다.';
     }
     return null;
   }
@@ -49,8 +74,12 @@ class BetRules {
   /// 절반 베팅(최소 베팅 아래로는 내려가지 않습니다).
   int half(int value) => math.max(min, value ~/ 2);
 
-  /// 전액 베팅.
-  int allIn(int balance) => clamp(balance, balance);
+  /// 전액 베팅(올인). 보유 칩 전액, 기술 상한을 넘을 때만 상한까지 겁니다.
+  /// 보유 칩이 최소 베팅보다 적으면 0(걸 수 없음)을 돌려줍니다.
+  int allIn(int balance) {
+    final amount = capFor(balance);
+    return amount >= min ? amount : 0;
+  }
 }
 
 /// 연속 자동 플레이 한 세션의 진행 상태.
@@ -199,8 +228,10 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
   @override
   Widget build(BuildContext context) {
     final rules = widget.rules;
-    final hint = '${rules.min}~${rules.max}칩 · 보유 ${widget.balance}칩';
+    final hint =
+        '최소 ${rules.min}칩 · 보유 ${formatChips(widget.balance)}칩까지';
     final maxBet = rules.maxAffordable(widget.balance);
+    final allInBet = rules.allIn(widget.balance);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -230,7 +261,7 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
             final affordable = rules.allows(amount, widget.balance);
             return ChoiceChip(
               label: Text(
-                '${amount}P',
+                '${formatChips(amount)}P',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w900,
@@ -285,7 +316,8 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
                   ),
                   inputFormatters: [
                     FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(6),
+                    // 기술 상한 1,000,000(7자리)까지 입력할 수 있습니다.
+                    LengthLimitingTextInputFormatter(7),
                   ],
                   onChanged: _handleText,
                   onSubmitted: (raw) {
@@ -335,18 +367,40 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
               enabled: widget.enabled,
               onTap: () => _apply(_current + 1),
             ),
-            const SizedBox(width: 8),
-            _QuickButton(
-              label: '절반',
-              enabled: widget.enabled && widget.wager > rules.min,
-              onTap: () => _apply(rules.half(widget.wager)),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: _QuickButton(
+                label: '절반',
+                enabled: widget.enabled && widget.wager > rules.min,
+                onTap: () => _apply(rules.half(widget.wager)),
+              ),
             ),
-            const SizedBox(width: 5),
-            _QuickButton(
-              label: '최대',
-              enabled: widget.enabled && maxBet > 0 && widget.wager != maxBet,
-              onTap: () => _apply(maxBet),
-              accent: widget.accent,
+            const SizedBox(width: 6),
+            Expanded(
+              child: _QuickButton(
+                label: '최대',
+                enabled: widget.enabled && maxBet > 0 && widget.wager != maxBet,
+                onTap: () => _apply(maxBet),
+                accent: widget.accent,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: _QuickButton(
+                label: '🔥 올인',
+                enabled:
+                    widget.enabled && allInBet > 0 && widget.wager != allInBet,
+                onTap: () {
+                  HapticFeedback.heavyImpact();
+                  _apply(allInBet);
+                },
+                accent: _allInColor,
+                filled: true,
+              ),
             ),
           ],
         ),
@@ -406,19 +460,45 @@ class _QuickButton extends StatelessWidget {
     required this.enabled,
     required this.onTap,
     this.accent = Colors.white70,
+    this.filled = false,
   });
 
   final String label;
   final bool enabled;
   final VoidCallback onTap;
   final Color accent;
+  final bool filled;
 
   @override
   Widget build(BuildContext context) {
+    final key = ValueKey('bet-quick-$label');
+    if (filled) {
+      return SizedBox(
+        height: 44,
+        child: FilledButton(
+          key: key,
+          onPressed: enabled ? onTap : null,
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            backgroundColor: accent,
+            foregroundColor: const Color(0xFF1A0B06),
+            disabledBackgroundColor: Colors.white.withValues(alpha: 0.06),
+            disabledForegroundColor: Colors.white30,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900),
+          ),
+        ),
+      );
+    }
     return SizedBox(
       height: 44,
       child: OutlinedButton(
-        key: ValueKey('bet-quick-$label'),
+        key: key,
         onPressed: enabled ? onTap : null,
         style: OutlinedButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 10),

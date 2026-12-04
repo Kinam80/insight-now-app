@@ -199,7 +199,7 @@ def test_custom_wager_cannot_exceed_balance() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 아레나 — 5~100칩 사이 아무 금액이나 대전에 걸 수 있습니다.
+# 아레나 — 5칩부터 보유 칩 전액(올인)까지 대전에 걸 수 있습니다.
 # ---------------------------------------------------------------------------
 
 
@@ -235,7 +235,7 @@ def test_arena_rejects_wager_outside_limits() -> None:
 
 
 def test_arena_bots_publish_wager_limits() -> None:
-    """앱의 5~100칩 표시는 서버가 공개한 범위와 같아야 합니다."""
+    """앱의 베팅 범위 표시는 서버가 공개한 값(최소 5칩 · 보유 칩 전액)과 같아야 합니다."""
     _reset_db()
     account = make_account("아레나규칙")
     payload = client.get(
@@ -243,4 +243,6 @@ def test_arena_bots_publish_wager_limits() -> None:
         headers=account["headers"],
     ).json()
     assert payload["wager"]["min"] == arena.ARENA_MIN_WAGER == 5
-    assert payload["wager"]["max"] == arena.ARENA_MAX_WAGER == 100
+    assert payload["wager"]["max"] == arena.ARENA_MAX_WAGER == arcade_engine.TECHNICAL_MAX_WAGER
+    assert payload["wager"]["max_by_balance"] is True
+    assert payload["wager"]["all_in"] is True

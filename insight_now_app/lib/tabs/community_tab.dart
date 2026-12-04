@@ -2214,9 +2214,9 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   int _chipBalance = 0;
   bool _claimingChips = false;
   String _game = 'hub';
-  // 서버가 허용하는 1회 베팅 범위(app/services/arcade_engine.py MAX_WAGER=20)와
-  // 같은 규칙으로 입력을 검증합니다.
-  static const BetRules _betRules = BetRules(min: 1, max: 20);
+  // 1회 베팅은 보유 칩 전액(올인)까지 가능하고, 기술 상한
+  // (app/services/arcade_engine.py TECHNICAL_MAX_WAGER)만 둡니다.
+  static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
   static const List<int> _betPresets = <int>[1, 5, 10, 20];
 
   int _wager = 5;

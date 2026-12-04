@@ -105,7 +105,7 @@ def test_odd_even_rtp_is_94_percent() -> None:
     rules = arcade_engine.GAME_RULES["oddeven"]
     assert rules["rtp"] == 0.94
     assert rules["probabilities"] == {"홀": 50, "짝": 50}
-    assert rules["max_wager"] == 20
+    assert rules["max_wager"] == arcade_engine.ODDEVEN_MAX_WAGER
 
 
 def test_odd_even_win_and_lose_payouts() -> None:

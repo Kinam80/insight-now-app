@@ -40,7 +40,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
   static const _violet = Color(0xFFC084FC);
 
   static const _bets = <int>[1, 5, 10, 20];
-  static const BetRules _betRules = BetRules(min: 1, max: 20);
+  static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
 
   late int _chips;
   int _wager = 5;

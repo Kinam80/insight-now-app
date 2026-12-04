@@ -10,18 +10,19 @@ import 'package:insight_now_app/screens/highlow_screen.dart';
 import 'package:insight_now_app/screens/oddeven_screen.dart';
 
 void main() {
-  testWidgets('홀짝 주사위는 자유 베팅 · 연속 자동 · 스킵을 제공한다', (tester) async {
+  testWidgets('홀짝 주사위는 자유 베팅 · 올인 · 연속 자동 · 스킵을 제공한다', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(home: OddEvenScreen(initialChips: 120)),
     );
     await tester.pump();
 
     expect(find.byKey(const ValueKey('bet-amount-field')), findsOneWidget);
-    expect(find.text('1~20칩 · 보유 120칩'), findsOneWidget);
+    expect(find.text('최소 1칩 · 보유 120칩까지'), findsOneWidget);
     expect(find.text('연속 자동'), findsOneWidget);
     expect(find.textContaining('연출 스킵'), findsOneWidget);
     expect(find.text('절반'), findsOneWidget);
     expect(find.text('최대'), findsOneWidget);
+    expect(find.text('🔥 올인'), findsOneWidget);
   });
 
   testWidgets('주사위 대전은 연속 자동과 스킵을 제공한다', (tester) async {
@@ -40,30 +41,30 @@ void main() {
     expect(find.textContaining('연속 자동 10회'), findsOneWidget);
   });
 
-  testWidgets('블랙잭은 1~50칩 자유 베팅과 스킵을 제공한다', (tester) async {
+  testWidgets('블랙잭은 자유 베팅(올인 포함)과 스킵을 제공한다', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(home: BlackjackScreen(initialChips: 120)),
     );
     await tester.pump();
 
     expect(find.byKey(const ValueKey('bet-amount-field')), findsOneWidget);
-    expect(find.text('1~50칩 · 보유 120칩'), findsOneWidget);
+    expect(find.text('최소 1칩 · 보유 120칩까지'), findsOneWidget);
     expect(find.textContaining('연출 스킵'), findsOneWidget);
     expect(find.textContaining('칩'), findsWidgets);
   });
 
-  testWidgets('하이로우는 1~20칩 자유 베팅과 스킵을 제공한다', (tester) async {
+  testWidgets('하이로우는 자유 베팅(올인 포함)과 스킵을 제공한다', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(home: HighLowScreen(initialChips: 120)),
     );
     await tester.pump();
 
     expect(find.byKey(const ValueKey('bet-amount-field')), findsOneWidget);
-    expect(find.text('1~20칩 · 보유 120칩'), findsOneWidget);
+    expect(find.text('최소 1칩 · 보유 120칩까지'), findsOneWidget);
     expect(find.textContaining('연출 스킵'), findsOneWidget);
   });
 
-  testWidgets('아레나 대전 탭은 5~100칩 자유 베팅과 전투 스킵을 제공한다', (tester) async {
+  testWidgets('아레나 대전 탭은 5칩~전액 자유 베팅과 전투 스킵을 제공한다', (tester) async {
     // 대전 탭의 베팅 영역은 서버 상태와 분리된 위젯이라 그대로 검증합니다.
     var wager = 10;
     var skip = false;
@@ -88,7 +89,7 @@ void main() {
     );
 
     expect(find.byKey(const ValueKey('bet-amount-field')), findsOneWidget);
-    expect(find.text('5~100칩 · 보유 400칩'), findsOneWidget);
+    expect(find.text('최소 5칩 · 보유 400칩까지'), findsOneWidget);
     expect(find.textContaining('전투 로그를 한 번에'), findsOneWidget);
     expect(find.text('10칩'), findsOneWidget);
 

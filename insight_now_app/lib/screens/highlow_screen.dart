@@ -40,7 +40,7 @@ class _HighLowScreenState extends State<HighLowScreen>
 
   static const _bets = <int>[1, 5, 10, 20];
   // 서버 상한(app/services/arcade_engine.py HIGHLOW_MAX_WAGER=20)
-  static const BetRules _betRules = BetRules(min: 1, max: 20);
+  static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
 
   late int _chips;
   int _wager = 5;

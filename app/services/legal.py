@@ -18,8 +18,8 @@ from typing import Any
 
 from app.services import arcade_engine
 
-LEGAL_VERSION = "2026.12.03"
-EFFECTIVE_DATE = "2026-12-03"
+LEGAL_VERSION = "2026.12.05"
+EFFECTIVE_DATE = "2026-12-05"
 CONTACT_EMAIL = "hancum2@gmail.com"
 
 NOTICES_ENDPOINT = "/api/chat/community/legal/notices"
@@ -197,7 +197,7 @@ _DOCUMENTS: tuple[dict[str, Any], ...] = (
 "확률·환수율 공시" 화면과 `/api/chat/community/game/rules`에서 상시 확인할 수 있습니다.
 
 ## 6. 이용 한도와 무료 지급
-- 1회 베팅 상한과 게임별 잔액 검증을 적용합니다.
+- 1회 베팅은 보유 칩 전액까지 가능하며(올인), 보유 칩을 넘는 베팅은 거절합니다.
 - 매일(KST 자정 기준) 무료 칩 200개를 1회 받을 수 있습니다.
 - 비정상적인 반복 요청·결과 조작 시도가 확인되면 게임 이용이 제한될 수 있습니다.
 
@@ -293,6 +293,8 @@ def probability_disclosure() -> dict[str, Any]:
                 "max": rule.get("max_wager"),
                 "min": rule.get("min_wager"),
                 "daily_cap": rule.get("daily_wager_cap"),
+                "max_by_balance": rule.get("max_wager_by_balance"),
+                "all_in": rule.get("all_in"),
             },
             "notice": rule.get("notice"),
             "probabilities": rule.get("probabilities", {}),
