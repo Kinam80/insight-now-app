@@ -20,6 +20,14 @@
 - 한 번이라도 받아서 실행한 프로젝트는 목록에 남습니다.
 - 목록의 [🔄 업데이트] 한 번이면 폴더·저장소를 다시 고르지 않고 그 자리에서 갱신합니다.
 
+모바일 웹 리모콘 (v1.5.0)
+- 집 밖에서 폰 브라우저로 이 실행기를 조작합니다. PC 안에 작은 웹 서버(표준 라이브러리)를 띄우고,
+  Tailscale 같은 VPN 주소(100.x)로 폰에서 접속합니다.
+- PIN 하나로 로그인하고(5번 틀리면 1분 잠금), [최신 받기]·[PC 웹 실행]·[폰 설치]·[자동 감시]·
+  [작업 중지]·[런처 업데이트]·[서버 중지] 만 실행할 수 있습니다 (임의 명령 실행 불가).
+- 실행 중인 서버는 폰에서 바로 열 수 있는 주소로 보여 줍니다. 개발 서버는 0.0.0.0 에 바인딩해
+  같은 네트워크의 폰에서도 열립니다.
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -42,10 +50,14 @@
 
 from __future__ import annotations
 
+import hmac
+import http.server
+import ipaddress
 import json
 import os
 import queue
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -56,11 +68,13 @@ import threading
 import time
 import webbrowser
 from dataclasses import dataclass, field
+from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 
@@ -204,6 +218,10 @@ DEFAULT_CONFIG: dict[str, object] = {
     "watch_enabled": False,
     "watch_interval_min": 3,
     "watch_scope": "current",
+    # 모바일 웹 리모콘 (v1.5.0) — 폰에서 조작
+    "mobile_enabled": True,
+    "mobile_port": 8765,  # 아래 MOBILE_DEFAULT_PORT 와 같은 기본값
+    "mobile_pin": "",  # 처음 켜질 때 자동으로 만들어 저장된다 (4~8자리 숫자)
 }
 
 
@@ -266,7 +284,18 @@ def save_config(config: dict[str, object], path: Optional[Path | str] = None) ->
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, target)
+    _restrict_file(target)
     return target
+
+
+def _restrict_file(path: Path) -> None:
+    """설정 파일에는 PIN 이 들어 있다 — 윈도우 외 환경에서는 소유자만 읽게 한다."""
+    if IS_WINDOWS:
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:  # pragma: no cover - 파일 시스템이 지원하지 않음
+        pass
 
 
 # ──────────────────────────────────────────────────────────────
@@ -885,8 +914,12 @@ def build_android_steps(spec: RepoSpec, work_dir: Path | str, device: Optional[s
     return steps
 
 
-def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
-    """PC에서 브라우저로 바로 실행."""
+def build_web_steps(spec: RepoSpec, work_dir: Path | str, expose: bool = False) -> list[Step]:
+    """PC에서 브라우저로 바로 실행.
+
+    expose=True (모바일 리모콘·외부 접속 모드)이면 개발 서버를 0.0.0.0 에 바인딩해
+    같은 Wi-Fi·Tailscale 로 연결한 폰에서도 열리게 한다.
+    """
     if not spec.supports_web:
         raise LauncherError("직접 입력한 저장소는 [최신 코드만 받기]만 지원합니다.")
 
@@ -894,6 +927,9 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
     steps = build_sync_steps(spec.slug, work_dir)
 
     if spec.kind == "flutter":
+        flutter_args = ["flutter", "run", "-d", "chrome", "--web-port", str(spec.web_port or 8080)]
+        if expose:
+            flutter_args += ["--web-hostname", "0.0.0.0"]
         steps.extend(
             [
                 Step(
@@ -907,8 +943,8 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
                 Step(kind="cmd", title="패키지 받기 (flutter pub get)", args=["flutter", "pub", "get"], cwd=str(project)),
                 Step(
                     kind="serve",
-                    title="크롬에서 실행 (flutter run -d chrome)",
-                    args=["flutter", "run", "-d", "chrome", "--web-port", str(spec.web_port or 8080)],
+                    title="크롬에서 실행 (flutter run -d chrome)" + (" · 폰에서도 열림" if expose else ""),
+                    args=flutter_args,
                     cwd=str(project),
                     url_after=spec.web_url,
                     url_from_output=True,
@@ -924,6 +960,15 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
             ]
         )
     elif spec.kind == "node":
+        dev_args = [
+            *list(spec.dev_command or ("npm", "run", "dev")),
+            "--",
+            "--port",
+            str(spec.web_port or 5173),
+        ]
+        if expose:
+            # Vite: --host 0.0.0.0 → Tailscale·LAN 주소로도 응답 (폰에서 열기)
+            dev_args += ["--host", "0.0.0.0"]
         steps.extend(
             [
                 Step(
@@ -935,13 +980,8 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str) -> list[Step]:
                 ),
                 Step(
                     kind="serve",
-                    title="개발 서버 실행 (npm run dev)",
-                    args=[
-                        *list(spec.dev_command or ("npm", "run", "dev")),
-                        "--",
-                        "--port",
-                        str(spec.web_port or 5173),
-                    ],
+                    title="개발 서버 실행 (npm run dev)" + (" · 폰에서도 열림" if expose else ""),
+                    args=dev_args,
                     cwd=str(project),
                     url_after=spec.web_url,
                     url_from_output=True,
@@ -1027,12 +1067,18 @@ def build_check_steps() -> list[Step]:
     ] + [Step(kind="probe", title=p.name, probe=p) for p in env_probes()]
 
 
-def build_steps(action: str, spec: RepoSpec, work_dir: Path | str, device: Optional[str] = None) -> list[Step]:
+def build_steps(
+    action: str,
+    spec: RepoSpec,
+    work_dir: Path | str,
+    device: Optional[str] = None,
+    expose: bool = False,
+) -> list[Step]:
     """버튼 하나에 해당하는 전체 작업 목록."""
     if action == "android":
         return build_android_steps(spec, work_dir, device)
     if action == "web":
-        return build_web_steps(spec, work_dir)
+        return build_web_steps(spec, work_dir, expose=expose)
     if action == "sync":
         return build_sync_steps(spec.slug, work_dir)
     if action == "check":
@@ -2176,10 +2222,13 @@ def watch_port(spec: RepoSpec, fallback: int = 5173) -> int:
     return int(spec.web_port or fallback)
 
 
-def preview_args(spec: RepoSpec, port: Optional[int] = None) -> list[str]:
+def preview_args(spec: RepoSpec, port: Optional[int] = None, expose: bool = False) -> list[str]:
     """빌드 결과를 바로 띄우는 미리보기 서버 명령 (vite preview)."""
     target_port = watch_port(spec) if port is None else int(port)
-    return ["npm", "run", "preview", "--", "--port", str(target_port)]
+    args = ["npm", "run", "preview", "--", "--port", str(target_port)]
+    if expose:
+        args += ["--host", "0.0.0.0"]
+    return args
 
 
 def build_deploy_plan(
@@ -2190,6 +2239,7 @@ def build_deploy_plan(
     kind: Optional[str] = None,
     node_modules_present: Optional[bool] = None,
     dart_tool_present: Optional[bool] = None,
+    expose: bool = False,
 ) -> list[DeployStep]:
     """새 커밋을 반영한 뒤 할 일을 순서대로 만든다 (화면·실행 없이 테스트 가능)."""
     folder = Path(project)
@@ -2209,7 +2259,7 @@ def build_deploy_plan(
             DeployStep(
                 stage="server_restart",
                 title=f"미리보기 서버 재시작 (포트 {port})",
-                args=preview_args(spec, port),
+                args=preview_args(spec, port, expose=expose),
                 cwd=str(folder),
                 port=port,
             )
@@ -2687,6 +2737,7 @@ class AutoWatcher:
         servers: Optional[ServerManager] = None,
         clock: Callable[[], float] = time.time,
         interval_minutes: object = DEFAULT_WATCH_INTERVAL,
+        expose: bool = False,
     ):
         self.targets_provider = targets_provider
         self.log = log
@@ -2696,6 +2747,7 @@ class AutoWatcher:
         self.servers = servers if servers is not None else ServerManager()
         self.clock = clock
         self.interval_minutes = normalize_interval(interval_minutes)
+        self.expose = bool(expose)  # 미리보기 서버를 0.0.0.0 에 바인딩 (폰에서도 열기)
         self._cycle_lock = threading.Lock()
         self._busy = False
         self._stop_event = threading.Event()
@@ -2827,7 +2879,7 @@ class AutoWatcher:
     def _deploy(self, target: WatchTarget, state: GitState) -> TargetResult:
         label = target.label
         kind = project_kind(target.spec, target.project)
-        plan = build_deploy_plan(target.spec, target.project, state.changed_files, kind=kind)
+        plan = build_deploy_plan(target.spec, target.project, state.changed_files, kind=kind, expose=self.expose)
 
         if not plan:
             self._record(f"{label}: 코드만 최신으로 받았습니다 (자동 빌드 단계 없음)", "ok")
@@ -2884,6 +2936,8 @@ class AutoWatcher:
                 if not ok:
                     # preview 스크립트가 없는 프로젝트는 개발 서버로 대신 띄운다.
                     dev_args = ["npm", "run", "dev"] + (["--", "--port", str(step.port)] if step.port else [])
+                    if self.expose:
+                        dev_args += ["--host", "0.0.0.0"]
                     self._record(f"{label}: {message} → 개발 서버(npm run dev)로 다시 시도합니다.", "warn")
                     ok, message = self.servers.restart(target.key, dev_args, step.cwd, self._server_log_path(target))
                 if not ok:
@@ -3311,7 +3365,7 @@ def remove_project(config: dict[str, object], entry: Mapping[str, str]) -> list[
     return items
 
 
-def project_steps(entry: Mapping[str, str], device: Optional[str] = None) -> list[Step]:
+def project_steps(entry: Mapping[str, str], device: Optional[str] = None, expose: bool = False) -> list[Step]:
     """목록 한 줄의 [🔄 업데이트]가 실행할 작업 (폴더·저장소를 다시 고를 필요 없음)."""
     slug = str(entry.get("slug") or "")
     raw_dir = str(entry.get("target_dir") or "")
@@ -3321,7 +3375,7 @@ def project_steps(entry: Mapping[str, str], device: Optional[str] = None) -> lis
     mode = str(entry.get("mode") or "sync")
     if mode == "check":  # 점검은 업데이트 대상이 아니다 → 코드 받기로 대신한다
         mode = "sync"
-    return build_steps(mode, spec, Path(raw_dir).expanduser(), device=device)
+    return build_steps(mode, spec, Path(raw_dir).expanduser(), device=device, expose=expose)
 
 
 def project_without_device_steps(steps: Sequence[Step]) -> list[Step]:
@@ -3338,12 +3392,1282 @@ def project_without_device_steps(steps: Sequence[Step]) -> list[Step]:
 
 
 # ──────────────────────────────────────────────────────────────
+# 8-B. 모바일 웹 리모콘 (v1.5.0)
+#
+#   집 밖(5G/LTE · Tailscale VPN)에서 폰 브라우저로 PC의 실행기를 조작한다.
+#   - 표준 라이브러리(http.server)만 쓰는 경량 HTTP 서버 — pip install 없음
+#   - PIN 하나로 로그인 → 세션 쿠키(HttpOnly · SameSite=Lax) 또는 Bearer 토큰
+#   - 연속 5회 실패면 1분 쿨다운(429), 허용된 동작만 실행 (임의 셸 명령 불가)
+#   - [폰에서 열기] 주소는 '폰이 이 페이지에 접속한 호스트'(예: Tailscale 100.x)로 만든다
+#   - 개발 서버(Vite · Flutter web)는 모바일 리모콘이 켜져 있으면 0.0.0.0 에 바인딩
+# ──────────────────────────────────────────────────────────────
+
+MOBILE_DEFAULT_PORT = 8765
+MOBILE_PORT_ATTEMPTS = 10  # 8765 가 쓰이면 8766, 8767 … 순서로 시도
+MOBILE_PIN_DIGITS = 6
+MOBILE_PIN_MIN_DIGITS = 4
+MOBILE_PIN_MAX_DIGITS = 8
+MOBILE_SESSION_SECONDS = 12 * 3600
+MOBILE_MAX_FAILURES = 5
+MOBILE_LOCK_SECONDS = 60
+MOBILE_COOKIE_NAME = "pickle_remote_session"
+MOBILE_CSRF_HEADER = "X-Pickle-Remote"
+MOBILE_MAX_BODY = 64 * 1024
+
+# 폰에서 실행할 수 있는 동작은 이 목록뿐이다 (화이트리스트 · 임의 명령 실행 불가).
+MOBILE_ACTIONS: tuple[str, ...] = (
+    "sync",  # 최신 받기 (git pull)
+    "web",  # PC 웹 실행
+    "android",  # 안드로이드 폰(공기계) 설치
+    "watch_on",  # 자동 감시 ON
+    "watch_off",  # 자동 감시 OFF
+    "stop",  # 작업 중지
+    "update",  # 런처 자체 업데이트
+    "stop_server",  # 실행 중인 서버 하나 중지
+)
+
+MOBILE_ACTION_LABELS: dict[str, str] = {
+    "sync": "최신 받기",
+    "web": "PC 웹 실행",
+    "android": "폰에 설치",
+    "watch_on": "자동 감시 켜기",
+    "watch_off": "자동 감시 끄기",
+    "stop": "작업 중지",
+    "update": "런처 업데이트",
+    "stop_server": "서버 중지",
+}
+
+_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # Tailscale CGNAT 대역
+_LOOPBACK_NET = ipaddress.ip_network("127.0.0.0/8")
+_LAN_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+_IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+
+
+# ── PIN ──
+def normalize_pin_digits(value: object, fallback: int = MOBILE_PIN_DIGITS) -> int:
+    try:
+        digits = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    if MOBILE_PIN_MIN_DIGITS <= digits <= MOBILE_PIN_MAX_DIGITS:
+        return digits
+    return fallback
+
+
+def generate_pin(digits: object = MOBILE_PIN_DIGITS) -> str:
+    """0으로 시작해도 되는 PIN (secrets 로 만든다)."""
+    count = normalize_pin_digits(digits)
+    return "".join(str(secrets.randbelow(10)) for _ in range(count))
+
+
+def normalize_pin(value: object) -> str:
+    """4~8자리 숫자만 PIN 으로 인정한다 (아니면 빈 문자열)."""
+    text = "".join(ch for ch in str(value or "").strip() if not ch.isspace())
+    text = text.replace("-", "")
+    if not text.isdigit():
+        return ""
+    if MOBILE_PIN_MIN_DIGITS <= len(text) <= MOBILE_PIN_MAX_DIGITS:
+        return text
+    return ""
+
+
+def normalize_mobile_port(value: object, fallback: int = MOBILE_DEFAULT_PORT) -> int:
+    try:
+        port = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    if 1024 <= port <= 65535:
+        return port
+    return fallback
+
+
+def ensure_mobile_pin(config: dict[str, object], path: Optional[Path | str] = None) -> str:
+    """설정에 PIN 이 없으면 새로 만들어 저장한다 (있으면 그대로)."""
+    pin = normalize_pin(config.get("mobile_pin"))
+    if pin:
+        config["mobile_pin"] = pin
+        return pin
+    pin = generate_pin()
+    config["mobile_pin"] = pin
+    if path is not None:
+        try:
+            save_config(config, path)
+        except OSError:  # pragma: no cover - 읽기 전용 폴더
+            pass
+    return pin
+
+
+class MobilePinStore:
+    """config['mobile_pin'] 을 화면 스레드와 HTTP 스레드가 함께 읽고 바꾼다."""
+
+    def __init__(
+        self,
+        config: dict[str, object],
+        path: Optional[Path | str] = None,
+        digits: object = MOBILE_PIN_DIGITS,
+    ):
+        self._lock = threading.RLock()
+        self.config = config
+        self.path = Path(path) if path is not None else None
+        self.digits = normalize_pin_digits(digits)
+        self._pin = ensure_mobile_pin(config, self.path)
+
+    @property
+    def pin(self) -> str:
+        with self._lock:
+            return self._pin
+
+    @property
+    def digits(self) -> int:
+        with self._lock:
+            return self._digits
+
+    @digits.setter
+    def digits(self, value: object) -> None:
+        self._digits = normalize_pin_digits(value)
+
+    def matches(self, value: object) -> bool:
+        """PIN 비교 (hmac.compare_digest — 길이·내용 모두 일정 시간)."""
+        candidate = normalize_pin(value)
+        with self._lock:
+            current = self._pin
+        if not candidate or not current:
+            return False
+        return hmac.compare_digest(candidate, current)
+
+    def set(self, value: object) -> str:
+        candidate = normalize_pin(value)
+        if not candidate:
+            raise LauncherError(f"PIN 은 {MOBILE_PIN_MIN_DIGITS}~{MOBILE_PIN_MAX_DIGITS}자리 숫자로 정해 주세요.")
+        with self._lock:
+            self._pin = candidate
+            self.config["mobile_pin"] = candidate
+            self.digits = len(candidate)
+            self._save()
+        return candidate
+
+    def regenerate(self) -> str:
+        return self.set(generate_pin(self.digits))
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        try:
+            save_config(self.config, self.path)
+        except OSError:  # pragma: no cover - 읽기 전용 폴더
+            pass
+
+
+# ── 주소 찾기 (Tailscale · LAN) ──
+def is_tailscale_ip(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(str(value).strip()) in _TAILSCALE_NET
+    except ValueError:
+        return False
+
+
+def is_lan_ip(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(str(value).strip())
+    except ValueError:
+        return False
+    if address in _LOOPBACK_NET or address in _TAILSCALE_NET:
+        return False
+    return any(address in network for network in _LAN_NETS)
+
+
+def _unique(items: Iterable[str]) -> tuple[str, ...]:
+    seen: list[str] = []
+    for item in items:
+        text = str(item or "").strip()
+        if text and text not in seen:
+            seen.append(text)
+    return tuple(seen)
+
+
+def parse_tailscale_ips(text: str) -> list[str]:
+    """`tailscale ip -4` 출력에서 100.x 주소만 뽑는다."""
+    found: list[str] = []
+    for candidate in _IPV4_RE.findall(text or ""):
+        if is_tailscale_ip(candidate) and candidate not in found:
+            found.append(candidate)
+    return found
+
+
+def parse_ipv4_candidates(text: str) -> list[str]:
+    """ipconfig 등에서 100.x(Tailscale) → 사설 LAN 순서로 주소를 뽑는다."""
+    tailscale: list[str] = []
+    lan: list[str] = []
+    for line in (text or "").splitlines():
+        lowered = line.lower()
+        if "ipv4" not in lowered and "ip 주소" not in lowered and "ipv4 주소" not in lowered:
+            continue
+        for candidate in _IPV4_RE.findall(line):
+            if is_tailscale_ip(candidate):
+                if candidate not in tailscale:
+                    tailscale.append(candidate)
+            elif is_lan_ip(candidate):
+                if candidate not in lan:
+                    lan.append(candidate)
+    return tailscale + lan
+
+
+def interface_ipv4_addresses() -> list[str]:
+    """PC 자신의 IPv4 주소 (외부 패키지 없이 best-effort)."""
+    found: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.append(str(info[4][0]))
+    except OSError:  # pragma: no cover - 이름 해석 실패
+        pass
+    for probe in ("8.8.8.8", "1.1.1.1"):
+        sock = None
+        try:  # UDP connect 는 패킷을 보내지 않고 '나가는 인터페이스' 주소만 알려 준다
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(0.3)
+            sock.connect((probe, 80))
+            found.append(str(sock.getsockname()[0]))
+        except OSError:  # pragma: no cover - 네트워크 없음
+            pass
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:  # pragma: no cover
+                    pass
+    return _unique(found)
+
+
+def tailscale_ip_command() -> list[str]:
+    """`tailscale ip -4` 를 부를 실행 파일 (윈도우 기본 설치 경로 포함)."""
+    if IS_WINDOWS:
+        candidates = (
+            str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"),
+            str(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Tailscale" / "tailscale.exe"),
+        )
+        for candidate in candidates:
+            if Path(candidate).is_file():
+                return [candidate, "ip", "-4"]
+        return ["tailscale", "ip", "-4"]
+    return ["tailscale", "ip", "-4"]
+
+
+def tailscale_ips(timeout: float = 4.0) -> list[str]:
+    """`tailscale ip -4` 로 이 PC 의 Tailscale 주소를 읽는다 (없으면 빈 목록)."""
+    try:
+        proc = subprocess.run(
+            tailscale_ip_command(),
+            timeout=timeout,
+            **popen_kwargs(),  # type: ignore[arg-type]  (stdout=PIPE · text 모드 포함)
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_tailscale_ips(proc.stdout or "")
+
+
+@dataclass(frozen=True)
+class AccessAddress:
+    """폰이 접속할 PC 주소 후보 (Tailscale 우선, 그다음 같은 Wi-Fi)."""
+
+    tailscale: tuple[str, ...] = ()
+    lan: tuple[str, ...] = ()
+
+    @property
+    def hosts(self) -> tuple[str, ...]:
+        return _unique(list(self.tailscale) + list(self.lan))
+
+    @property
+    def best(self) -> str:
+        hosts = self.hosts
+        return hosts[0] if hosts else ""
+
+    def url(self, port: object = MOBILE_DEFAULT_PORT) -> str:
+        host = self.best
+        if not host:
+            return ""
+        return f"http://{host}:{normalize_mobile_port(port)}"
+
+    def urls(self, port: object = MOBILE_DEFAULT_PORT) -> list[str]:
+        return [f"http://{host}:{normalize_mobile_port(port)}" for host in self.hosts]
+
+    @property
+    def summary(self) -> str:
+        if self.tailscale:
+            return "Tailscale " + self.tailscale[0]
+        if self.lan:
+            return "같은 Wi-Fi " + self.lan[0]
+        return "주소를 찾지 못했습니다"
+
+
+def detect_access_addresses(
+    port: object = MOBILE_DEFAULT_PORT,
+    *,
+    tailscale_output: Optional[str] = None,
+    local_ips: Optional[Iterable[str]] = None,
+    ipconfig_text: Optional[str] = None,
+    use_command: bool = True,
+) -> AccessAddress:
+    """PC 의 접속 주소를 모은다 (테스트에서는 tailscale_output·local_ips 를 넣는다)."""
+    tailscale: list[str] = []
+    lan: list[str] = []
+
+    if tailscale_output is not None:
+        tailscale.extend(parse_tailscale_ips(tailscale_output))
+    elif use_command:
+        tailscale.extend(tailscale_ips())
+
+    if ipconfig_text:
+        for candidate in parse_ipv4_candidates(ipconfig_text):
+            if is_tailscale_ip(candidate):
+                tailscale.append(candidate)
+            else:
+                lan.append(candidate)
+
+    ips = list(local_ips) if local_ips is not None else interface_ipv4_addresses()
+    for candidate in ips:
+        if is_tailscale_ip(candidate):
+            tailscale.append(candidate)
+        elif is_lan_ip(candidate):
+            lan.append(candidate)
+
+    return AccessAddress(tailscale=_unique(tailscale), lan=_unique(lan))
+
+
+def phone_url(url: str, host: str, default_port: Optional[int] = None) -> str:
+    """서버 주소의 호스트만 폰이 접속한 호스트로 바꾼다 (포트·경로는 그대로).
+
+    예) http://127.0.0.1:5173/  +  100.101.102.103  →  http://100.101.102.103:5173/
+    """
+    text = str(url or "").strip()
+    if not text or not host:
+        return text
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return text
+    if not parsed.scheme or not parsed.netloc:
+        return text
+    port = parsed.port or (int(default_port) if default_port else None)
+    hostname = str(host).strip()
+    if ":" in hostname and not hostname.startswith("["):  # IPv6
+        hostname = f"[{hostname}]"
+    netloc = hostname + (f":{port}" if port else "")
+    return urlunsplit((parsed.scheme, netloc, parsed.path or "/", parsed.query, parsed.fragment))
+
+
+def server_binds_all(args: Sequence[object]) -> bool:
+    """이 서버 명령이 폰(다른 기기)에서도 열리도록 0.0.0.0 에 바인딩됐는지."""
+    items = [str(item) for item in args or ()]
+    for flag in ("--host", "--web-hostname"):
+        if flag in items:
+            index = items.index(flag)
+            if index + 1 < len(items) and items[index + 1] in ("0.0.0.0", "::"):
+                return True
+    return False
+
+
+def host_from_header(value: str) -> str:
+    """Host: 100.x.x.x:8765 → 100.x.x.x (IPv6 대괄호 유지)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.startswith("["):
+        end = text.find("]")
+        return text[: end + 1] if end > 0 else text
+    return text.split(":", 1)[0]
+
+
+# ── 로그 · 세션 · 잠금 ──
+class LogBuffer:
+    """폰 로그 뷰어가 읽는 최근 로그 (메모리 링버퍼)."""
+
+    def __init__(self, limit: int = 600):
+        self._lock = threading.Lock()
+        self._lines: list[dict[str, object]] = []
+        self._limit = max(50, int(limit))
+        self._seq = 0
+
+    def add(self, text: str, tag: str = "plain") -> int:
+        line = str(text or "")
+        with self._lock:
+            self._seq += 1
+            self._lines.append({"seq": self._seq, "text": line, "tag": str(tag or "plain")})
+            if len(self._lines) > self._limit:
+                del self._lines[: len(self._lines) - self._limit]
+            return self._seq
+
+    @property
+    def last_seq(self) -> int:
+        with self._lock:
+            return self._seq
+
+    def since(self, since: object = 0, limit: int = 300) -> tuple[list[dict[str, object]], int]:
+        try:
+            after = int(since)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            after = 0
+        with self._lock:
+            items = [dict(line) for line in self._lines if int(line["seq"]) > after]
+            seq = self._seq
+        if limit > 0:
+            items = items[-int(limit):]
+        return items, seq
+
+    def tail(self, count: int = 120) -> list[str]:
+        with self._lock:
+            return [str(line["text"]) for line in self._lines[-max(1, int(count)):]]
+
+
+class PinGuard:
+    """같은 주소에서 연속으로 PIN 을 틀리면 잠깐 막는다 (브루트포스 방어)."""
+
+    def __init__(
+        self,
+        max_failures: int = MOBILE_MAX_FAILURES,
+        lock_seconds: int = MOBILE_LOCK_SECONDS,
+        clock: Callable[[], float] = time.time,
+    ):
+        self.max_failures = max(1, int(max_failures))
+        self.lock_seconds = max(1, int(lock_seconds))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._state: dict[str, dict[str, float]] = {}
+
+    def retry_after(self, client: str = "") -> int:
+        key = str(client or "?")
+        with self._lock:
+            state = self._state.get(key)
+            if not state:
+                return 0
+            remaining = float(state.get("until", 0.0)) - float(self._clock())
+        return max(0, int(remaining + 0.999))
+
+    def fail(self, client: str = "") -> int:
+        key = str(client or "?")
+        now = float(self._clock())
+        with self._lock:
+            state = self._state.setdefault(key, {"count": 0.0, "until": 0.0})
+            if float(state.get("until", 0.0)) > now:
+                return max(1, int(float(state["until"]) - now + 0.999))
+            state["count"] = float(state.get("count", 0.0)) + 1
+            if state["count"] >= self.max_failures:
+                state["count"] = 0.0
+                state["until"] = now + self.lock_seconds
+                return self.lock_seconds
+        return 0
+
+    def remaining(self, client: str = "") -> int:
+        """잠기기 전까지 남은 시도 횟수."""
+        key = str(client or "?")
+        with self._lock:
+            state = self._state.get(key) or {}
+            try:
+                used = int(float(state.get("count", 0.0)))
+            except (TypeError, ValueError):  # pragma: no cover
+                used = 0
+        return max(0, self.max_failures - used)
+
+    def succeed(self, client: str = "") -> None:
+        with self._lock:
+            self._state.pop(str(client or "?"), None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._state.clear()
+
+
+class RemoteSessions:
+    """로그인 세션 토큰 (메모리에만 둔다 — 런처를 끄면 모두 사라진다)."""
+
+    def __init__(
+        self,
+        ttl: int = MOBILE_SESSION_SECONDS,
+        clock: Callable[[], float] = time.time,
+        token_factory: Optional[Callable[[], str]] = None,
+    ):
+        self.ttl = max(60, int(ttl))
+        self._clock = clock
+        self._factory = token_factory or (lambda: secrets.token_urlsafe(32))
+        self._lock = threading.Lock()
+        self._tokens: dict[str, float] = {}
+
+    def create(self) -> str:
+        token = str(self._factory())
+        with self._lock:
+            self._prune()
+            self._tokens[token] = float(self._clock()) + self.ttl
+        return token
+
+    def valid(self, token: str) -> bool:
+        text = str(token or "")
+        if not text:
+            return False
+        with self._lock:
+            expiry = self._tokens.get(text)
+            if expiry is None:
+                return False
+            if expiry <= float(self._clock()):
+                self._tokens.pop(text, None)
+                return False
+        return True
+
+    def revoke(self, token: str) -> None:
+        with self._lock:
+            self._tokens.pop(str(token or ""), None)
+
+    def revoke_all(self) -> None:
+        with self._lock:
+            self._tokens.clear()
+
+    def count(self) -> int:
+        with self._lock:
+            self._prune()
+            return len(self._tokens)
+
+    def _prune(self) -> None:
+        now = float(self._clock())
+        for token, expiry in list(self._tokens.items()):
+            if expiry <= now:
+                self._tokens.pop(token, None)
+
+
+def session_cookie(token: str, max_age: int = MOBILE_SESSION_SECONDS) -> str:
+    return (
+        f"{MOBILE_COOKIE_NAME}={token}; Path=/; Max-Age={max(0, int(max_age))}; "
+        "HttpOnly; SameSite=Lax"
+    )
+
+
+# ── 응답 · 라우터 ──
+@dataclass
+class RemoteResponse:
+    status: int = 200
+    body: bytes = b""
+    content_type: str = "application/json; charset=utf-8"
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def json_response(payload: object, status: int = 200, headers: Optional[Mapping[str, str]] = None) -> RemoteResponse:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return RemoteResponse(status=status, body=body, headers=dict(headers or {}))
+
+
+def _header(headers: Mapping[str, str], name: str) -> str:
+    target = name.lower()
+    for key, value in (headers or {}).items():
+        if str(key).lower() == target:
+            return str(value)
+    return ""
+
+
+def token_from_headers(headers: Mapping[str, str]) -> str:
+    """Authorization: Bearer … 또는 세션 쿠키에서 토큰을 꺼낸다."""
+    auth = _header(headers, "Authorization")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    raw = _header(headers, "Cookie")
+    if not raw:
+        return ""
+    try:
+        jar = SimpleCookie()
+        jar.load(raw)
+    except Exception:  # pragma: no cover - 깨진 쿠키
+        return ""
+    morsel = jar.get(MOBILE_COOKIE_NAME)
+    return morsel.value if morsel is not None else ""
+
+
+class RemoteRouter:
+    """모바일 리모콘의 HTTP 요청을 처리한다 (소켓과 분리해 테스트 가능).
+
+    controller 는 아래 세 가지를 제공해야 한다.
+        snapshot(host: str) -> dict
+        logs(since: int) -> dict
+        perform(action: str, project: str, target: str) -> tuple[bool, str]
+    """
+
+    def __init__(
+        self,
+        controller: object,
+        pins: MobilePinStore,
+        sessions: Optional[RemoteSessions] = None,
+        guard: Optional[PinGuard] = None,
+        version: str = APP_VERSION,
+    ):
+        self.controller = controller
+        self.pins = pins
+        self.sessions = sessions or RemoteSessions()
+        self.guard = guard or PinGuard()
+        self.version = version
+
+    # ── 공개 진입점 ──
+    def handle(
+        self,
+        method: str,
+        path: str,
+        query: Optional[Mapping[str, list[str]]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        body: bytes = b"",
+        client: str = "",
+    ) -> RemoteResponse:
+        verb = str(method or "GET").upper()
+        headers = headers or {}
+        query = query or {}
+        route = str(path or "/")
+        try:
+            if verb in ("GET", "HEAD"):
+                return self._get(route, query, headers)
+            if verb == "POST":
+                return self._post(route, headers, body, client)
+            return json_response({"ok": False, "error": "지원하지 않는 방식입니다."}, 405)
+        except LauncherError as exc:
+            return json_response({"ok": False, "error": str(exc)}, 400)
+        except Exception as exc:  # pragma: no cover - 방어용
+            return json_response({"ok": False, "error": f"서버 오류: {exc}"}, 500)
+
+    # ── GET ──
+    def _get(self, route: str, query: Mapping[str, list[str]], headers: Mapping[str, str]) -> RemoteResponse:
+        if route in ("/", "/index.html"):
+            return RemoteResponse(
+                status=200,
+                body=mobile_html(self.version).encode("utf-8"),
+                content_type="text/html; charset=utf-8",
+            )
+        if route == "/healthz":
+            return json_response({"ok": True, "app": "pickle-launcher", "version": self.version})
+        if route == "/manifest.webmanifest":
+            return RemoteResponse(
+                status=200,
+                body=json.dumps(MOBILE_MANIFEST, ensure_ascii=False).encode("utf-8"),
+                content_type="application/manifest+json; charset=utf-8",
+            )
+        if route == "/icon.svg":
+            return RemoteResponse(status=200, body=MOBILE_ICON_SVG.encode("utf-8"), content_type="image/svg+xml")
+
+        token = token_from_headers(headers)
+        if route in ("/api/state", "/api/logs", "/api/session"):
+            if not self.sessions.valid(token):
+                return json_response({"ok": False, "error": "로그인이 필요합니다.", "need_login": True}, 401)
+        if route == "/api/session":
+            return json_response({"ok": True, "version": self.version})
+        if route == "/api/state":
+            payload = dict(self.controller.snapshot(host_from_header(_header(headers, "Host"))))
+            payload.setdefault("ok", True)
+            payload["server"] = {"version": self.version}
+            return json_response(payload)
+        if route == "/api/logs":
+            since = (query.get("since") or ["0"])[0]
+            limit = (query.get("limit") or ["300"])[0]
+            try:
+                count = int(limit)
+            except (TypeError, ValueError):
+                count = 300
+            return json_response(self.controller.logs(since, count))
+        return json_response({"ok": False, "error": "없는 주소입니다."}, 404)
+
+    # ── POST ──
+    def _post(self, route: str, headers: Mapping[str, str], body: bytes, client: str) -> RemoteResponse:
+        if len(body or b"") > MOBILE_MAX_BODY:
+            return json_response({"ok": False, "error": "요청이 너무 큽니다."}, 413)
+        payload = self._payload(body)
+
+        if route == "/api/login":
+            return self._login(payload, client)
+
+        token = token_from_headers(headers)
+        if not route.startswith("/api/"):
+            return json_response({"ok": False, "error": "없는 주소입니다."}, 404)
+        if not self.sessions.valid(token):
+            return json_response({"ok": False, "error": "로그인이 필요합니다.", "need_login": True}, 401)
+        # CSRF: 쿠키만으로는 실행되지 않게 사용자 정의 헤더를 요구한다 (SameSite=Lax 와 함께).
+        if _header(headers, MOBILE_CSRF_HEADER) != "1":
+            return json_response(
+                {"ok": False, "error": "요청 형식이 올바르지 않습니다. (브라우저 새로고침 후 다시 시도)"}, 403
+            )
+
+        if route == "/api/logout":
+            self.sessions.revoke(token)
+            return json_response(
+                {"ok": True, "message": "로그아웃했습니다."},
+                headers={"Set-Cookie": session_cookie("", 0)},
+            )
+        if route == "/api/action":
+            return self._action(payload)
+        if route == "/api/pin":
+            return self._change_pin(payload, token)
+        return json_response({"ok": False, "error": "없는 주소입니다."}, 404)
+
+    def _payload(self, body: bytes) -> dict[str, object]:
+        if not body:
+            return {}
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise LauncherError("요청 본문을 읽지 못했습니다.")
+        if not isinstance(data, dict):
+            raise LauncherError("요청 본문이 올바르지 않습니다.")
+        return data
+
+    def _login(self, payload: Mapping[str, object], client: str) -> RemoteResponse:
+        retry = self.guard.retry_after(client)
+        if retry:
+            return json_response(
+                {"ok": False, "error": f"너무 많이 틀렸습니다. {retry}초 뒤에 다시 시도해 주세요.", "retry_after": retry},
+                429,
+                {"Retry-After": str(retry)},
+            )
+        if not self.pins.matches(payload.get("pin")):
+            locked = self.guard.fail(client)
+            if locked:
+                return json_response(
+                    {
+                        "ok": False,
+                        "error": f"PIN 을 {MOBILE_MAX_FAILURES}번 틀렸습니다. {locked}초 동안 잠깁니다.",
+                        "retry_after": locked,
+                    },
+                    429,
+                    {"Retry-After": str(locked)},
+                )
+            left = self.guard.remaining(client)
+            return json_response(
+                {"ok": False, "error": f"PIN 이 맞지 않습니다. (남은 시도 {left}회)"}, 401
+            )
+        self.guard.succeed(client)
+        token = self.sessions.create()
+        return json_response(
+            {"ok": True, "message": "연결됐습니다.", "version": self.version},
+            headers={"Set-Cookie": session_cookie(token)},
+        )
+
+    def _action(self, payload: Mapping[str, object]) -> RemoteResponse:
+        action = str(payload.get("action") or "").strip()
+        if action not in MOBILE_ACTIONS:
+            return json_response(
+                {"ok": False, "error": f"허용되지 않은 동작입니다: {action or '(없음)'}", "allowed": list(MOBILE_ACTIONS)},
+                400,
+            )
+        project = str(payload.get("project") or "").strip()[:200]
+        target = str(payload.get("target") or "").strip()[:200]
+        ok, message = self.controller.perform(action, project, target)
+        return json_response({"ok": bool(ok), "message": str(message or "")})
+
+    def _change_pin(self, payload: Mapping[str, object], token: str) -> RemoteResponse:
+        try:
+            if payload.get("regenerate"):
+                pin = self.pins.regenerate()
+            else:
+                pin = self.pins.set(payload.get("pin"))
+        except LauncherError as exc:
+            return json_response({"ok": False, "error": str(exc)}, 400)
+        self.sessions.revoke_all()
+        fresh = self.sessions.create()
+        return json_response(
+            {"ok": True, "message": "PIN 을 바꿨습니다.", "pin_digits": len(pin)},
+            headers={"Set-Cookie": session_cookie(fresh)},
+        )
+
+
+class MobileHTTPServer(http.server.ThreadingHTTPServer):
+    """모바일 리모콘용 HTTP 서버.
+
+    윈도우에서는 SO_REUSEADDR 를 쓰지 않는다 — 윈도우의 SO_REUSEADDR 는
+    '이미 쓰는 포트도 잡을 수 있게' 해 주기 때문에, 다른 프로그램이 쓰는 포트를
+    가로챌 수 있다. 그래서 이미 쓰는 포트면 OSError 로 알리고 다음 포트로 넘어간다.
+    """
+
+    allow_reuse_address = not IS_WINDOWS
+    daemon_threads = True
+
+
+class MobileRemoteServer:
+    """폰 브라우저와 통신하는 내장 HTTP 서버 (ThreadingHTTPServer)."""
+
+    def __init__(
+        self,
+        controller: object,
+        pins: MobilePinStore,
+        *,
+        host: str = "0.0.0.0",
+        port: object = MOBILE_DEFAULT_PORT,
+        version: str = APP_VERSION,
+        router: Optional[RemoteRouter] = None,
+        httpd_factory: Optional[Callable[..., object]] = None,
+    ):
+        self.controller = controller
+        self.pins = pins
+        self.host = host
+        self.requested_port = normalize_mobile_port(port)
+        self.port = 0
+        self.version = version
+        self.router = router or RemoteRouter(controller, pins, version=version)
+        self._httpd_factory = httpd_factory or MobileHTTPServer
+        self.httpd: Optional[object] = None
+        self.thread: Optional[threading.Thread] = None
+        self.last_error = ""
+
+    @property
+    def running(self) -> bool:
+        return self.httpd is not None and self.thread is not None and self.thread.is_alive()
+
+    @property
+    def url(self) -> str:
+        host = self.host if self.host not in ("", "0.0.0.0", "::") else "127.0.0.1"
+        return f"http://{host}:{self.port}" if self.port else ""
+
+    def start(self) -> tuple[bool, str]:
+        if self.running:
+            return True, f"모바일 리모콘이 이미 켜져 있습니다 (포트 {self.port})"
+        handler = self._make_handler()
+        last_error = ""
+        for offset in range(MOBILE_PORT_ATTEMPTS):
+            candidate = self.requested_port + offset
+            if candidate > 65535:
+                break
+            try:
+                httpd = self._httpd_factory((self.host, candidate), handler)
+            except OSError as exc:
+                last_error = str(exc)
+                continue
+            try:
+                httpd.daemon_threads = True
+            except Exception:  # pragma: no cover - 스텁
+                pass
+            self.httpd = httpd
+            self.port = int(getattr(httpd, "server_address", ("", candidate))[1] or candidate)
+            self.thread = threading.Thread(target=self._serve, name="pickle-mobile-remote", daemon=True)
+            self.thread.start()
+            self.last_error = ""
+            return True, f"모바일 리모콘을 켰습니다 (포트 {self.port})"
+        self.last_error = last_error or "포트를 열 수 없습니다"
+        return False, (
+            f"모바일 리모콘을 켜지 못했습니다 — {self.last_error}\n"
+            f"(PC 방화벽에서 파이썬의 {self.requested_port} 포트 허용을 확인해 주세요)"
+        )
+
+    def _serve(self) -> None:  # pragma: no cover - 소켓 루프
+        httpd = self.httpd
+        if httpd is None:
+            return
+        try:
+            httpd.serve_forever(poll_interval=0.4)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+    def stop(self) -> None:
+        httpd, self.httpd = self.httpd, None
+        self.thread = None
+        if httpd is None:
+            return
+        for action in ("shutdown", "server_close"):
+            try:
+                getattr(httpd, action)()
+            except Exception:  # pragma: no cover - 이미 닫힘
+                pass
+
+    # ── 실제 HTTP 처리기 ──
+    def _make_handler(self):
+        remote = self
+
+        class _MobileHandler(http.server.BaseHTTPRequestHandler):
+            server_version = f"PickleRemote/{remote.version}"
+            sys_version = ""
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):  # 콘솔을 조용하게 (요청마다 출력하지 않는다)
+                remote.last_request = (self.command, self.path, fmt % args)
+
+            def _write(self, response: RemoteResponse) -> None:
+                try:
+                    self.send_response(int(response.status))
+                    self.send_header("Content-Type", response.content_type)
+                    self.send_header("Content-Length", str(len(response.body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    for key, value in response.headers.items():
+                        self.send_header(str(key), str(value))
+                    self.end_headers()
+                    if self.command != "HEAD" and response.body:
+                        self.wfile.write(response.body)
+                except (BrokenPipeError, ConnectionResetError):  # pragma: no cover - 폰이 먼저 닫음
+                    pass
+
+            def _respond(self, method: str) -> None:
+                parsed = urlsplit(self.path)
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                body = b""
+                if method == "POST":
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        length = 0
+                    if length < 0 or length > MOBILE_MAX_BODY:
+                        self._write(json_response({"ok": False, "error": "요청이 너무 큽니다."}, 413))
+                        return
+                    body = self.rfile.read(length) if length else b""
+                headers = {str(key): str(value) for key, value in self.headers.items()}
+                client = self.client_address[0] if self.client_address else ""
+                response = remote.router.handle(method, parsed.path, query, headers, body, client)
+                self._write(response)
+
+            def do_GET(self):  # noqa: N802 - 표준 라이브러리 규칙
+                self._respond("GET")
+
+            def do_HEAD(self):  # noqa: N802
+                self._respond("HEAD")
+
+            def do_POST(self):  # noqa: N802
+                self._respond("POST")
+
+        return _MobileHandler
+
+
+# ── 화면(HTML/CSS/JS) ──
+MOBILE_MANIFEST: dict[str, object] = {
+    "name": "피클 리모콘",
+    "short_name": "피클 리모콘",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#0f1117",
+    "theme_color": "#0f1117",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}
+
+MOBILE_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">'
+    '<rect width="192" height="192" rx="44" fill="#0f1117"/>'
+    '<circle cx="96" cy="96" r="62" fill="#4f8cff" opacity="0.18"/>'
+    '<text x="96" y="128" font-size="96" text-anchor="middle">🥒</text></svg>'
+)
+
+MOBILE_HTML_TEMPLATE = """<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>피클 리모콘</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{
+  --bg:#0f1117; --card:#171b24; --card2:#1d2230; --line:#272d3b;
+  --text:#e7ebf3; --sub:#94a0b4; --accent:#4f8cff; --ok:#46d19a;
+  --warn:#ffc857; --err:#ff7b7b; --radius:16px;
+}
+*{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+  font-size:16px;line-height:1.45;-webkit-text-size-adjust:100%}
+body{padding:12px 12px calc(24px + env(safe-area-inset-bottom));max-width:520px;margin:0 auto}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 4px 12px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px}
+.ver{color:var(--sub);font-weight:500;font-size:12px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--sub);box-shadow:0 0 0 4px rgba(255,255,255,.04)}
+.dot.on{background:var(--ok)} .dot.off{background:var(--err)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  padding:14px;margin:0 0 12px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+h1{font-size:20px;margin:0 0 6px}
+h2{font-size:14px;margin:0 0 10px;color:#c8d2e3;letter-spacing:.02em;display:flex;align-items:center;justify-content:space-between}
+.sub{color:var(--sub);font-size:13px;margin:0 0 12px}
+.hint{color:var(--sub);font-size:12px;margin:10px 0 0}
+.err{color:var(--err);font-size:13px;min-height:18px;margin:10px 0 0;white-space:pre-wrap}
+.login{margin-top:8vh;text-align:center}
+.login input{width:100%;margin:14px 0 10px;padding:16px 14px;font-size:26px;letter-spacing:10px;text-align:center;
+  border-radius:14px;border:1px solid var(--line);background:#0c0f15;color:var(--text);font-family:ui-monospace,Menlo,Consolas,monospace}
+.login input:focus{outline:2px solid rgba(79,140,255,.55);border-color:var(--accent)}
+button{font-family:inherit;font-size:15px;border-radius:12px;border:1px solid var(--line);
+  background:var(--card2);color:var(--text);padding:11px 14px;min-height:44px;cursor:pointer;font-weight:600}
+button:active{transform:translateY(1px)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;width:100%}
+button.ghost{background:transparent;min-height:36px;padding:7px 12px;font-size:13px;color:var(--sub);font-weight:500}
+button.danger{color:#ffd5d5;border-color:#4a2a2f;background:#2a1a1e}
+button:disabled{opacity:.5}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.row button{flex:1 1 33%;min-width:96px}
+.item{padding:12px 0;border-top:1px solid var(--line)}
+.item:first-child{border-top:none;padding-top:2px}
+.item .name{font-weight:700;font-size:15px;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.chip{font-size:11px;color:#b8c6e0;background:#1b2436;border:1px solid #26314a;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.meta{color:var(--sub);font-size:12px;margin-top:3px;word-break:break-all}
+.status{font-size:12px;margin-top:4px;color:var(--ok)}
+.status.busy{color:var(--warn)}
+.status.err{color:var(--err)}
+.badge{font-size:12px;color:var(--sub)}
+.link{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;
+  background:var(--accent);color:#fff;border-radius:12px;padding:11px 14px;min-height:44px;font-weight:700;font-size:15px;flex:1 1 60%}
+.link.secondary{background:var(--card2);color:var(--text);border:1px solid var(--line);flex:0 0 auto}
+pre#log{margin:0;padding:10px;background:#0b0e14;border:1px solid var(--line);border-radius:12px;
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.5;
+  max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all;color:#c8d2e3}
+pre#log .err{color:var(--err);display:block} pre#log .ok{color:var(--ok);display:block}
+pre#log .warn{color:var(--warn);display:block} pre#log .step{color:#c9b6ff;display:block}
+pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:block}
+.toggle{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px;font-weight:500}
+.toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);
+  background:#222a3a;border:1px solid #33405a;color:var(--text);padding:11px 16px;border-radius:999px;
+  font-size:13px;max-width:92vw;box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:50}
+.toast.err{border-color:#5a2b32;color:#ffd5d5}
+.hidden{display:none!important}
+.empty{color:var(--sub);font-size:13px;padding:6px 0}
+.warnbox{background:#2a2410;border:1px solid #4a3f16;color:#ffe6a8;border-radius:12px;padding:9px 11px;font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand"><span class="dot" id="dot"></span>피클 리모콘 <span class="ver">v__VERSION__</span></div>
+  <button class="ghost hidden" id="logout">로그아웃</button>
+</div>
+
+<section class="card login" id="loginCard">
+  <h1>PIN 으로 연결</h1>
+  <p class="sub">PC 실행기 화면의 <b>현재 PIN</b> 을 넣어 주세요.</p>
+  <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"
+         autocomplete="one-time-code" placeholder="••••••" enterkeyhint="go">
+  <button class="primary" id="loginBtn">연결</button>
+  <p class="err" id="loginErr"></p>
+  <p class="hint">PIN 을 5번 틀리면 1분 동안 잠깁니다.<br>PC 와 폰이 같은 Tailscale 에 로그인돼 있어야 합니다.</p>
+</section>
+
+<main id="main" class="hidden">
+  <section class="card">
+    <h2>자동 감시 <span class="badge" id="watchBadge">-</span></h2>
+    <div class="row">
+      <button id="watchBtn">자동 감시</button>
+      <button id="stopAllBtn" class="danger">작업 모두 중지</button>
+      <button id="updateBtn">런처 업데이트</button>
+    </div>
+    <p class="hint" id="watchHint"></p>
+  </section>
+
+  <section class="card">
+    <h2>내 프로젝트</h2>
+    <div id="projects"><p class="empty">불러오는 중…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>실행 중인 서버</h2>
+    <div id="servers"><p class="empty">불러오는 중…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>실행 로그 <label class="toggle"><input type="checkbox" id="autoLog" checked> 자동</label></h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+(function(){
+  "use strict";
+  var state = null, logSeq = 0, busy = false;
+  var $ = function(id){ return document.getElementById(id); };
+
+  function api(path, options){
+    options = options || {};
+    var headers = Object.assign({"Content-Type":"application/json","X-Pickle-Remote":"1"}, options.headers || {});
+    return fetch(path, {method: options.method || "GET", credentials: "same-origin",
+      headers: headers, body: options.body, cache: "no-store"});
+  }
+  function el(tag, cls, text){ var n=document.createElement(tag); if(cls) n.className=cls; if(text!==undefined) n.textContent=text; return n; }
+  function toast(text, bad){
+    var box=$("toast"); box.textContent=text; box.className="toast"+(bad?" err":"");
+    clearTimeout(toast._t); toast._t=setTimeout(function(){ box.className="toast hidden"; }, 2600);
+  }
+  function loggedIn(){ $("loginCard").classList.add("hidden"); $("main").classList.remove("hidden"); $("logout").classList.remove("hidden"); }
+  function loggedOut(){ $("loginCard").classList.remove("hidden"); $("main").classList.add("hidden"); $("logout").classList.add("hidden"); }
+
+  function login(){
+    var pin = ($("pin").value || "").replace(/\\D/g, "");
+    if(!pin){ $("loginErr").textContent = "PIN 을 넣어 주세요."; return; }
+    $("loginBtn").disabled = true; $("loginErr").textContent = "";
+    api("/api/login", {method:"POST", body: JSON.stringify({pin: pin})}).then(function(res){
+      return res.json().catch(function(){ return {}; }).then(function(data){
+        $("loginBtn").disabled = false;
+        if(res.ok){ $("pin").value=""; loggedIn(); refresh(); pollLogs(); }
+        else { $("loginErr").textContent = data.error || ("로그인하지 못했습니다 (" + res.status + ")"); }
+      });
+    }).catch(function(){ $("loginBtn").disabled=false; $("loginErr").textContent="PC 에 연결하지 못했습니다. 주소를 확인해 주세요."; });
+  }
+
+  function act(action, project, target, label){
+    if(busy) { toast("잠깐만요 — 앞선 요청을 보내는 중입니다.", true); return; }
+    busy = true;
+    api("/api/action", {method:"POST", body: JSON.stringify({action: action, project: project || "", target: target || ""})})
+      .then(function(res){ return res.json().catch(function(){return {};}).then(function(data){
+        busy = false;
+        if(res.status === 401){ loggedOut(); toast("다시 로그인해 주세요.", true); return; }
+        toast((data.ok ? "▶ " : "✕ ") + (data.message || data.error || "요청을 보냈습니다."), !data.ok);
+        setDot(data.ok);
+        refresh();
+      });})
+      .catch(function(){ busy=false; toast("요청을 보내지 못했습니다.", true); });
+  }
+
+  function setDot(ok){ var d=$("dot"); d.className = "dot " + (ok===false ? "off" : "on"); }
+
+  function projectCard(p){
+    var box = el("div","item");
+    var head = el("div","name"); head.appendChild(el("span", "", p.name || p.slug || "프로젝트")); head.appendChild(el("span","chip", p.mode_label || p.mode || ""));
+    box.appendChild(head);
+    box.appendChild(el("div","meta", p.dir || ""));
+    box.appendChild(el("div","meta", "마지막: " + (p.last_updated || "기록 없음")));
+    if(p.status){ box.appendChild(el("div","status" + (p.busy ? " busy" : ""), p.status)); }
+    var row = el("div","row");
+    function btn(text, action, cls){ var b=el("button", cls || "", text); b.onclick=function(){ act(action, p.key, "", text); }; row.appendChild(b); return b; }
+    btn("🔄 최신 받기","sync");
+    if(p.supports_web) btn("🌐 PC 웹","web");
+    if(p.supports_android) btn("📱 폰 설치","android");
+    if(p.busy){ var stop = el("button","danger","■ 중지"); stop.onclick=function(){ act("stop", p.key, "", "작업 중지"); }; row.appendChild(stop); }
+    box.appendChild(row);
+    return box;
+  }
+
+  function serverCard(s){
+    var box = el("div","item");
+    var head = el("div","name"); head.appendChild(el("span","", s.name || s.key)); head.appendChild(el("span","chip","포트 " + (s.port || "?")));
+    box.appendChild(head);
+    box.appendChild(el("div","meta", s.uptime || ""));
+    box.appendChild(el("div","meta", s.url || ""));
+    if(!s.shared){ box.appendChild(el("div","warnbox","PC 에서 이 서버를 다시 실행하면 폰에서도 열립니다. (지금은 PC 안에서만 열려 있음)")); }
+    var row = el("div","row");
+    if(s.phone_url){
+      var a = el("a","link"); a.href=s.phone_url; a.target="_blank"; a.rel="noreferrer"; a.textContent="📱 폰에서 열기";
+      row.appendChild(a);
+    }
+    var stop = el("button","danger","■ 중지"); stop.onclick=function(){ act("stop_server","",s.key,"서버 중지"); }; row.appendChild(stop);
+    box.appendChild(row);
+    return box;
+  }
+
+  function render(data){
+    state = data;
+    setDot(true);
+    var watch = data.watch || {};
+    $("watchBadge").textContent = watch.on ? ("켜짐 · " + (watch.interval || 3) + "분") : "꺼짐";
+    $("watchBtn").textContent = watch.on ? "■ 자동 감시 끄기" : "▶ 자동 감시 켜기";
+    $("watchBtn").onclick = function(){ act(watch.on ? "watch_off" : "watch_on", "", "", "자동 감시"); };
+    $("watchHint").textContent = watch.last_checked ? ("마지막 확인 " + watch.last_checked + (watch.last_result ? " · " + watch.last_result : "")) : "아직 확인 기록이 없습니다.";
+    $("stopAllBtn").onclick = function(){ act("stop","","","작업 중지"); };
+    $("updateBtn").onclick = function(){ act("update","","","런처 업데이트"); };
+
+    var projects = data.projects || [], box = $("projects"); box.innerHTML = "";
+    if(!projects.length){ box.appendChild(el("p","empty","아직 기록이 없습니다. PC 실행기에서 한 번 실행하면 여기에 남습니다.")); }
+    projects.forEach(function(p){ box.appendChild(projectCard(p)); });
+
+    var servers = data.servers || [], sbox = $("servers"); sbox.innerHTML = "";
+    if(!servers.length){ sbox.appendChild(el("p","empty","실행 중인 서버가 없습니다. 프로젝트에서 [PC 웹]을 누르면 여기에 쌓입니다.")); }
+    servers.forEach(function(s){ sbox.appendChild(serverCard(s)); });
+  }
+
+  function refresh(){
+    return api("/api/state").then(function(res){
+      if(res.status === 401){ loggedOut(); return; }
+      return res.json().then(render);
+    }).catch(function(){ setDot(false); });
+  }
+
+  function pollLogs(){
+    if(!$("autoLog").checked) return;
+    api("/api/logs?since=" + logSeq).then(function(res){
+      if(res.status === 401){ loggedOut(); return; }
+      return res.json().then(function(data){
+        var lines = data.lines || [];
+        if(lines.length){
+          var pre = $("log"), near = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
+          lines.forEach(function(line){
+            var span = el("span", line.tag || "", line.text || "");
+            pre.appendChild(span);
+            logSeq = Math.max(logSeq, line.seq || logSeq);
+          });
+          while(pre.childNodes.length > 600){ pre.removeChild(pre.firstChild); }
+          if(near) pre.scrollTop = pre.scrollHeight;
+        }
+        if(typeof data.next === "number") logSeq = Math.max(logSeq, data.next);
+      });
+    }).catch(function(){});
+  }
+
+  $("loginBtn").onclick = login;
+  $("pin").addEventListener("keydown", function(e){ if(e.key === "Enter") login(); });
+  $("logout").onclick = function(){ api("/api/logout",{method:"POST"}).then(function(){ loggedOut(); }); };
+
+  // 처음 열면 세션이 살아 있는지 확인한다 (있으면 바로 앱 화면).
+  api("/api/session").then(function(res){ if(res.ok){ loggedIn(); refresh(); pollLogs(); } })
+    .catch(function(){});
+  setInterval(function(){ if(!$("main").classList.contains("hidden")){ refresh(); pollLogs(); } }, 2500);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def mobile_html(version: str = APP_VERSION) -> str:
+    """폰 화면(360~430px)용 HTML 한 장."""
+    return MOBILE_HTML_TEMPLATE.replace("__VERSION__", str(version))
+
+# ──────────────────────────────────────────────────────────────
 # 9. 화면 (tkinter)
 # ──────────────────────────────────────────────────────────────
 
 
 WATCH_BUTTON_ON = "■ 자동 감시 끄기 (켜짐)"
 WATCH_BUTTON_OFF = "▶ 자동 감시 켜기 (꺼짐)"
+MOBILE_BUTTON_ON = "📱 모바일 리모콘 끄기 (켜짐)"
+MOBILE_BUTTON_OFF = "📱 모바일 리모콘 켜기 (꺼짐)"
+
+MOBILE_HELP_TEXT = (
+    "집 밖(5G/LTE)에서 폰으로 이 PC의 실행기를 조작하는 3단계\n\n"
+    "① PC 에 Tailscale 을 설치하고 같은 계정으로 로그인합니다.\n"
+    "   https://tailscale.com/download/windows\n\n"
+    "② 폰에도 Tailscale 앱을 설치하고 '같은 계정'으로 로그인합니다.\n"
+    "   (앱스토어·플레이스토어에서 Tailscale)\n\n"
+    "③ 이 화면의 접속 주소(100.x.x.x:8765)를 폰 브라우저에 열고 PIN 을 넣습니다.\n\n"
+    "· 같은 Wi-Fi 안에서만 쓴다면 Tailscale 없이 '192.168.x.x' 주소로도 열립니다.\n"
+    "· PIN 은 이 PC 화면에서만 보입니다. 폰을 잃어버렸다면 [🎲 새 PIN]을 누르세요.\n"
+    "· 윈도우 방화벽이 물으면 '개인 네트워크'에서 파이썬 허용을 눌러 주세요."
+)
+
+
+class LauncherRemoteBridge:
+    """모바일 리모콘(HTTP 스레드) ↔ 화면(Tk 스레드) 사이의 다리.
+
+    Tk 위젯은 다른 스레드에서 만지면 안 되므로, 화면이 필요한 일은 큐에 넣고
+    화면 루프(_drain_queue)가 처리한 뒤 결과를 돌려받는다.
+    """
+
+    def __init__(self, app: "LauncherApp"):
+        self.app = app
+
+    def snapshot(self, host: str = "") -> dict:
+        return self.app.mobile_snapshot(host)
+
+    def logs(self, since: object = 0, limit: int = 300) -> dict:
+        lines, next_seq = self.app.log_buffer.since(since, limit)
+        return {"ok": True, "lines": lines, "next": next_seq}
+
+    def perform(self, action: str, project: str = "", target: str = "") -> tuple[bool, str]:
+        app = self.app
+        if threading.get_ident() == getattr(app, "_ui_thread", 0):
+            return app.handle_remote_action(action, project, target)
+        slot: dict[str, object] = {
+            "event": threading.Event(),
+            "result": (False, "시간 초과 — PC 실행기 화면이 응답하지 않습니다."),
+        }
+        app.queue.put(("remote_action", {"action": action, "project": project, "target": target, "slot": slot}))
+        event = slot.get("event")
+        if isinstance(event, threading.Event):
+            event.wait(20.0)
+        result = slot.get("result") or (False, "결과를 받지 못했습니다.")
+        return tuple(result)  # type: ignore[return-value]
 
 
 class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 실행
@@ -3375,6 +4699,17 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.last_web_url_key = ""
         self._active_key = ""
 
+        # 모바일 웹 리모콘 (v1.5.0)
+        self._ui_thread = threading.get_ident()
+        self.log_buffer = LogBuffer()
+        self.mobile_server: Optional[MobileRemoteServer] = None
+        self.mobile_access = AccessAddress()
+        self.mobile_port = normalize_mobile_port(self.config.get("mobile_port"))
+        self.pin_store = MobilePinStore(self.config, self.config_path)
+        self._remote_update = False
+        self._watch_last_text = "아직 없음"
+        self._watch_result_text = "아직 없음"
+
         self._build_style()
         self._build_ui()
         self._restore_state()
@@ -3383,6 +4718,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(self.POLL_MS, self._drain_queue)
         self.root.after(500, self.refresh_devices)
+        self.root.after(400, self._detect_mobile_addresses)
+        self.root.after(1200, self._auto_start_mobile)
 
     @property
     def runner(self) -> Optional[TaskRunner]:
@@ -3637,12 +4974,13 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.bind("<Escape>", lambda _e: self._stop())
 
         self._build_projects_panel(root)
+        self._build_mobile_panel(root)
         self._build_servers_panel(root)
 
     # ── 실행 중인 서버 (여러 개 동시 실행) ──
     def _build_servers_panel(self, parent) -> None:
         panel = ttk.LabelFrame(parent, text=" 실행 중인 서버 · 여러 개 동시 실행 ", padding=(10, 8))
-        panel.grid(row=4, column=1, rowspan=2, sticky="nsew", padx=(0, 18), pady=(0, 6))
+        panel.grid(row=5, column=1, sticky="nsew", padx=(0, 18), pady=(0, 6))
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
 
@@ -3660,6 +4998,336 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         self.servers_inner = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
         self.servers_inner.grid(row=1, column=0, sticky="nsew")
+
+    # ── 모바일 웹 리모콘 (폰에서 조작) ──
+    def _build_mobile_panel(self, parent) -> None:
+        panel = ttk.LabelFrame(parent, text=" 📱 모바일 리모콘 · 밖에서 폰으로 조작 ", padding=(10, 8))
+        panel.grid(row=4, column=1, sticky="nsew", padx=(0, 18), pady=(0, 6))
+        panel.columnconfigure(0, weight=1)
+
+        head = ttk.Frame(panel)
+        head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(0, weight=1)
+        self.mobile_state_var = tk.StringVar(value="확인 중…")
+        ttk.Label(head, textvariable=self.mobile_state_var, style="Sub.TLabel", wraplength=178).grid(
+            row=0, column=0, sticky="w"
+        )
+        self.mobile_button = ttk.Button(
+            head, text=MOBILE_BUTTON_OFF, style="Small.TButton", command=self._toggle_mobile
+        )
+        self.mobile_button.grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        ttk.Label(panel, text="접속 주소 (폰 브라우저에 입력)", style="Sub.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(8, 2)
+        )
+        self.mobile_url_var = tk.StringVar(value="주소를 찾는 중…")
+        tk.Label(
+            panel,
+            textvariable=self.mobile_url_var,
+            bg=self._panel_bg(),
+            fg="#1f3a5f",
+            font=(self._mono_family(), 9, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=270,
+        ).grid(row=2, column=0, sticky="w")
+
+        url_row = ttk.Frame(panel)
+        url_row.grid(row=3, column=0, sticky="w", pady=(3, 0))
+        ttk.Button(url_row, text="📋 주소 복사", style="Small.TButton", command=self._copy_mobile_url).grid(row=0, column=0)
+        ttk.Button(url_row, text="🔄 주소 새로고침", style="Small.TButton", command=self._detect_mobile_addresses).grid(
+            row=0, column=1, padx=(4, 0)
+        )
+        ttk.Button(url_row, text="📖 연결 안내", style="Small.TButton", command=self._mobile_help).grid(
+            row=0, column=2, padx=(4, 0)
+        )
+
+        ttk.Label(panel, text="현재 PIN", style="Sub.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
+        self.mobile_pin_var = tk.StringVar(value="······")
+        tk.Label(
+            panel,
+            textvariable=self.mobile_pin_var,
+            bg=self._panel_bg(),
+            fg="#8a3b12",
+            font=(self._mono_family(), 15, "bold"),
+            anchor="w",
+        ).grid(row=5, column=0, sticky="w")
+
+        pin_row = ttk.Frame(panel)
+        pin_row.grid(row=6, column=0, sticky="w", pady=(3, 0))
+        ttk.Button(pin_row, text="📋 PIN 복사", style="Small.TButton", command=self._copy_mobile_pin).grid(row=0, column=0)
+        ttk.Button(pin_row, text="🎲 새 PIN", style="Small.TButton", command=self._regenerate_pin).grid(
+            row=0, column=1, padx=(4, 0)
+        )
+        ttk.Button(pin_row, text="✏ PIN 변경", style="Small.TButton", command=self._change_pin).grid(
+            row=0, column=2, padx=(4, 0)
+        )
+
+        self.mobile_hint_var = tk.StringVar(value="")
+        ttk.Label(panel, textvariable=self.mobile_hint_var, style="Sub.TLabel", wraplength=270).grid(
+            row=7, column=0, sticky="w", pady=(6, 0)
+        )
+
+    def mobile_enabled(self) -> bool:
+        return bool(self.config.get("mobile_enabled"))
+
+    def _auto_start_mobile(self) -> None:
+        if self.mobile_enabled():
+            self._start_mobile()
+        self._refresh_mobile_panel()
+
+    def _start_mobile(self) -> tuple[bool, str]:
+        """내장 HTTP 서버를 0.0.0.0 에 띄운다 (폰에서 접속 가능)."""
+        if self.mobile_server is not None and self.mobile_server.running:
+            self.mobile_port = self.mobile_server.port
+            return True, f"모바일 리모콘이 이미 켜져 있습니다 (포트 {self.mobile_port})"
+        server = MobileRemoteServer(
+            LauncherRemoteBridge(self),
+            self.pin_store,
+            host="0.0.0.0",
+            port=self.mobile_port,
+        )
+        ok, message = server.start()
+        if ok:
+            self.mobile_server = server
+            url = self.mobile_access.url(server.port) or f"http://127.0.0.1:{server.port}"
+            self._append(f"📱 모바일 리모콘 켜짐 — {url} · PIN {self.pin_store.pin}", "ok")
+            self._append("  · 폰에서 이 주소를 열고 PIN 을 넣으면 실행기를 조작할 수 있습니다. (같은 Tailscale·Wi-Fi)", "info")
+        else:
+            self.mobile_server = None
+            self._append("⚠ " + message, "err")
+        return ok, message
+
+    def _stop_mobile(self) -> None:
+        if self.mobile_server is None:
+            return
+        self.mobile_server.stop()
+        self.mobile_server = None
+        self._append("■ 모바일 리모콘을 껐습니다. (폰에서는 더 이상 접속되지 않습니다)", "warn")
+
+    def _toggle_mobile(self) -> None:
+        enabled = not self.mobile_enabled()
+        self.config["mobile_enabled"] = enabled
+        if enabled:
+            ok, _message = self._start_mobile()
+            if not ok:
+                self.config["mobile_enabled"] = False
+        else:
+            self._stop_mobile()
+        self._save_state()
+        self._refresh_mobile_panel()
+
+    def _refresh_mobile_panel(self) -> None:
+        if not hasattr(self, "mobile_state_var"):
+            return
+        enabled = self.mobile_enabled()
+        running = bool(self.mobile_server is not None and self.mobile_server.running)
+        port = self.mobile_server.port if (self.mobile_server is not None and self.mobile_server.running) else self.mobile_port
+        if running:
+            self.mobile_state_var.set(f"✅ 켜짐 · 포트 {port} · 폰에서 접속 가능")
+        elif enabled:
+            self.mobile_state_var.set("⚠ 켜 두었지만 서버가 열리지 않았습니다 — 주소 새로고침 후 다시 시도해 주세요")
+        else:
+            self.mobile_state_var.set("꺼짐 · 폰에서는 접속되지 않습니다")
+        self.mobile_button.configure(text=MOBILE_BUTTON_ON if enabled else MOBILE_BUTTON_OFF)
+        urls = self.mobile_access.urls(port)
+        self.mobile_url_var.set("\n".join(urls) if urls else "(PC 주소를 찾지 못했습니다 — 🔄 주소 새로고침)")
+        self.mobile_pin_var.set(self.pin_store.pin)
+        self.mobile_hint_var.set(
+            f"폰에서 위 주소 → PIN {len(self.pin_store.pin)}자리 입력. 5번 틀리면 1분 잠깁니다."
+        )
+
+    def _copy_text(self, text: str, label: str) -> None:
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self._append(f"📋 {label}을(를) 클립보드에 복사했습니다: {text}", "ok")
+        except Exception as exc:  # pragma: no cover - 클립보드 없는 환경
+            self._append(f"⚠ 복사하지 못했습니다: {exc} · 값을 직접 옮겨 적어 주세요: {text}", "warn")
+
+    def _mobile_active_port(self) -> int:
+        if self.mobile_server is not None and self.mobile_server.running:
+            return int(self.mobile_server.port)
+        return int(self.mobile_port)
+
+    def _copy_mobile_url(self) -> None:
+        urls = self.mobile_access.urls(self._mobile_active_port())
+        if not urls:
+            self._append("⚠ 접속 주소를 아직 찾지 못했습니다. [🔄 주소 새로고침]을 눌러 주세요.", "warn")
+            return
+        self._copy_text(urls[0], "접속 주소")
+
+    def _copy_mobile_pin(self) -> None:
+        self._copy_text(self.pin_store.pin, "PIN")
+
+    def _regenerate_pin(self) -> None:
+        pin = self.pin_store.regenerate()
+        if self.mobile_server is not None:
+            self.mobile_server.router.sessions.revoke_all()
+        self._append(f"🎲 새 PIN 을 만들었습니다: {pin} (이미 로그인한 폰은 다시 로그인해야 합니다)", "ok")
+        self._save_state()
+        self._refresh_mobile_panel()
+
+    def _ask_pin(self) -> str:
+        """새 PIN 입력 창 (4~8자리 숫자)."""
+        try:
+            from tkinter import simpledialog
+
+            answer = simpledialog.askstring(
+                APP_NAME, f"새 PIN ({MOBILE_PIN_MIN_DIGITS}~{MOBILE_PIN_MAX_DIGITS}자리 숫자)", parent=self.root, show="•"
+            )
+        except Exception:  # pragma: no cover - 대화상자를 못 여는 환경
+            return ""
+        return normalize_pin(answer)
+
+    def _change_pin(self) -> None:
+        candidate = self._ask_pin()
+        if not candidate:
+            return
+        try:
+            pin = self.pin_store.set(candidate)
+        except LauncherError as exc:
+            messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
+            return
+        if self.mobile_server is not None:
+            self.mobile_server.router.sessions.revoke_all()
+        self._append(f"✏ PIN 을 바꿨습니다: {pin} (이미 로그인한 폰은 다시 로그인해야 합니다)", "ok")
+        self._save_state()
+        self._refresh_mobile_panel()
+
+    def _mobile_help(self) -> None:
+        messagebox.showinfo(APP_NAME, MOBILE_HELP_TEXT, parent=self.root)
+
+    def _detect_mobile_addresses(self) -> None:
+        """Tailscale·LAN 주소를 찾는다 (tailscale 명령이 느릴 수 있어 백그라운드에서)."""
+
+        def worker() -> None:
+            try:
+                info = detect_access_addresses(self.mobile_port)
+            except Exception:  # pragma: no cover - 방어용
+                info = AccessAddress()
+            self.queue.put(("mobile_info", info))
+
+        threading.Thread(target=worker, name="pickle-mobile-detect", daemon=True).start()
+
+    def _apply_mobile_info(self, info: object) -> None:
+        if isinstance(info, AccessAddress):
+            self.mobile_access = info
+            self._append(
+                "📱 접속 주소: "
+                + (", ".join(self.mobile_access.urls(self.mobile_port)) or "찾지 못함(같은 Wi-Fi·Tailscale 확인)"),
+                "info",
+            )
+        self._refresh_mobile_panel()
+
+    # ── 폰(모바일 리모콘)이 요청한 일 ──
+    def mobile_snapshot(self, host: str = "") -> dict:
+        """폰 화면에 보여 줄 현재 상태 (HTTP 스레드에서 읽는다 — Tk 위젯은 만지지 않는다)."""
+        port = self.mobile_server.port if (self.mobile_server is not None and self.mobile_server.running) else self.mobile_port
+        host = str(host or "").strip() or self.mobile_access.best
+        projects: list[dict[str, object]] = []
+        for entry in load_projects(self.config):
+            key = self._entry_key(entry)
+            slug = str(entry.get("slug") or "")
+            try:
+                spec = spec_for_slug(slug)
+            except LauncherError:  # pragma: no cover - 방어용
+                spec = custom_spec(slug)
+            job = self.jobs.get(key)
+            status = f"⏳ {job.title} ({job.elapsed_text})" if job is not None else ""
+            projects.append(
+                {
+                    "key": key,
+                    "name": str(entry.get("name") or slug),
+                    "slug": slug,
+                    "mode": str(entry.get("mode") or "sync"),
+                    "mode_label": PROJECT_MODE_LABELS.get(str(entry.get("mode") or ""), str(entry.get("mode") or "")),
+                    "dir": str(entry.get("target_dir") or ""),
+                    "last_updated": str(entry.get("last_updated_at") or ""),
+                    "status": status,
+                    "busy": bool(job is not None),
+                    "supports_web": bool(spec.supports_web),
+                    "supports_android": bool(spec.supports_android),
+                }
+            )
+        servers: list[dict[str, object]] = []
+        for record in self.servers.snapshot():
+            local = record.display_url
+            servers.append(
+                {
+                    "key": record.key,
+                    "name": record.label,
+                    "port": record.port,
+                    "uptime": record.uptime_text(),
+                    "url": local,
+                    "local_url": local,
+                    "phone_url": phone_url(local, host) if host else local,
+                    "shared": server_binds_all(record.args),
+                    "running": True,
+                }
+            )
+        jobs = [
+            {"key": job.key, "label": job.label, "title": job.title, "elapsed": job.elapsed_text}
+            for job in self.jobs.jobs()
+        ]
+        return {
+            "ok": True,
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "time": format_timestamp(),
+            "mobile": {
+                "on": bool(self.mobile_server is not None and self.mobile_server.running),
+                "port": port,
+                "url": self.mobile_access.url(port),
+                "pin_digits": len(self.pin_store.pin),
+                "host": host,
+            },
+            "watch": {
+                "on": bool(self.watch_on),
+                "interval": self._watch_minutes(),
+                "last_checked": self._watch_last_text,
+                "last_result": self._watch_result_text,
+            },
+            "projects": projects,
+            "servers": servers,
+            "jobs": jobs,
+            "actions": list(MOBILE_ACTIONS),
+        }
+
+    def handle_remote_action(self, action: str, project: str = "", target: str = "") -> tuple[bool, str]:
+        """폰에서 누른 버튼 하나를 실행한다 (허용 목록 밖은 절대 실행하지 않는다)."""
+        action = str(action or "").strip()
+        if action not in MOBILE_ACTIONS:
+            return False, f"허용되지 않은 동작입니다: {action or '(없음)'}"
+        if action in ("sync", "web", "android"):
+            entry = self._entry_for_key(str(project or ""))
+            if entry is None:
+                return False, "그 프로젝트를 찾을 수 없습니다. PC 화면에서 한 번 실행해 [내 프로젝트]에 남겨 주세요."
+            return self._run_saved_project(entry, mode=action, quiet=True)
+        if action == "stop":
+            stopped = self._stop(str(project or "") or None)
+            if not stopped:
+                return False, "지금 멈출 작업이 없습니다. (서버는 [서버 중지]로 끕니다)"
+            return True, f"작업 {len(stopped)}개에 중지를 요청했습니다."
+        if action in ("watch_on", "watch_off"):
+            want = action == "watch_on"
+            if bool(self.watch_on) == want:
+                return True, "자동 감시는 이미 " + ("켜져" if want else "꺼져") + " 있습니다."
+            self._toggle_watch()
+            return True, "자동 감시를 켰습니다." if want else "자동 감시를 껐습니다."
+        if action == "update":
+            if self._updating:
+                return False, "이미 런처 업데이트를 확인하는 중입니다."
+            self._remote_update = True
+            self._self_update()
+            return True, "런처 업데이트를 확인합니다. 새 버전이면 자동으로 설치하며, 다시 시작은 PC 화면에서 눌러 주세요."
+        if action == "stop_server":
+            record = self.servers.get(str(target or project or ""))
+            if record is None or not record.running:
+                return False, "그 서버는 이미 꺼져 있습니다."
+            self._stop_server(record)
+            return True, f"서버를 멈췄습니다: {record.label}"
+        return False, "알 수 없는 동작입니다."
 
     def _refresh_servers(self) -> None:
         """실행 중인 서버 목록을 다시 그린다 (프로젝트마다 한 줄, 각각 열기/중지)."""
@@ -3932,6 +5600,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.config["watch_enabled"] = bool(self.watch_on)
         self.config["watch_interval_min"] = self._watch_minutes()
         self.config["watch_scope"] = self._watch_scope()
+        self.config["mobile_enabled"] = self.mobile_enabled()
+        self.config["mobile_port"] = self.mobile_port
+        self.config["mobile_pin"] = self.pin_store.pin
         selected = self.device_var.get()
         self.config["last_device"] = self._device_map.get(selected, "")
         try:
@@ -4099,7 +5770,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
 
         try:
-            steps = build_steps(action, spec, work_dir, device=device)
+            steps = build_steps(action, spec, work_dir, device=device, expose=self.mobile_enabled())
         except LauncherError as exc:
             messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
             return
@@ -4185,17 +5856,18 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         return emit
 
-    def _stop(self, key: Optional[str] = None) -> None:
+    def _stop(self, key: Optional[str] = None) -> list[str]:
         """한 프로젝트(또는 모든)의 진행 중 작업을 멈춘다. 실행 중인 서버는 건드리지 않는다."""
         stopped = self.jobs.request_stop(key)
         if not stopped:
-            return
+            return []
         if key is None and len(stopped) > 1:
             self._append(f"■ 중지 요청 — 진행 중인 작업 {len(stopped)}개를 정리합니다.", "warn")
         else:
             self._append("■ 중지 요청 — 실행 중인 명령을 정리합니다.", "warn")
         self.status_var.set("중지하는 중…")
         self.stop_button.configure(state="disabled")
+        return stopped
 
     def _clear_log(self) -> None:
         self.log.configure(state="normal")
@@ -4285,8 +5957,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 emit=lambda text, tag="plain": self.queue.put(("log", (str(text), str(tag)))),
                 interval_minutes=self._watch_minutes(),
                 servers=self.servers,  # 자동 감시가 다시 띄운 서버도 [실행 중인 서버]에 모인다
+                expose=self.mobile_enabled(),  # 폰에서도 열리도록 0.0.0.0 에 바인딩
             )
         self.watcher.interval_minutes = self._watch_minutes()
+        self.watcher.expose = self.mobile_enabled()
         return self.watcher
 
     def _resume_watch(self) -> None:
@@ -4363,6 +6037,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             + format_timestamp(result.started)
             + (f" · {len(result.results)}개 프로젝트" if result.results else "")
         )
+        self._watch_last_text = format_timestamp(result.started) + (f" · {len(result.results)}개 프로젝트" if result.results else "")
         if result.skipped:
             text = "최근 자동 업데이트: " + result.summary
         elif result.updated:
@@ -4377,6 +6052,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         else:
             text = "최근 자동 업데이트: 변경 없음"
         self.watch_result_var.set(text)
+        self._watch_result_text = text.replace("최근 자동 업데이트: ", "")
         if self.watch_on and not result.skipped:
             self.status_var.set("자동 감시 켜짐 · " + result.summary)
 
@@ -4422,8 +6098,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self.device_state.configure(text=f"{len(devices)}대 연결됨 — 설치 준비 완료")
 
     # ── 내 프로젝트 목록 동작 (1클릭 업데이트) ──
-    def _run_saved_project(self, entry: dict[str, str], mode: Optional[str] = None) -> None:
-        """저장된 줄 하나를 그 자리에서 갱신·실행한다 (폴더·저장소를 다시 고를 필요 없음)."""
+    def _run_saved_project(self, entry: dict[str, str], mode: Optional[str] = None, quiet: bool = False) -> tuple[bool, str]:
+        """저장된 줄 하나를 그 자리에서 갱신·실행한다 (폴더·저장소를 다시 고를 필요 없음).
+
+        quiet=True 는 폰(모바일 리모콘)에서 온 요청 — PC 화면에 팝업을 띄우지 않고
+        결과만 돌려준다 (대화상자가 열려 있으면 폰 조작이 멈추기 때문).
+        """
         chosen = dict(entry)
         if mode:
             chosen["mode"] = mode
@@ -4434,15 +6114,21 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         # 이 프로젝트만 잠근다 — 다른 프로젝트가 돌고 있어도 이 줄은 누를 수 있다.
         allowed, why = self.jobs.can_start(key)
         if not allowed:
-            messagebox.showinfo(APP_NAME, why, parent=self.root)
-            return
+            if quiet:
+                self._append(f"⚠ {why}", "warn")
+            else:
+                messagebox.showinfo(APP_NAME, why, parent=self.root)
+            return False, why
 
         device = self._device_map.get(self.device_var.get(), "")
         try:
-            steps = project_steps(chosen, device=device or None)
+            steps = project_steps(chosen, device=device or None, expose=self.mobile_enabled())
         except LauncherError as exc:
-            messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
-            return
+            if quiet:
+                self._append(f"⚠ {exc}", "warn")
+            else:
+                messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
+            return False, str(exc)
 
         extra = [f"저장된 프로젝트 · {slug}", f"작업 폴더: {work_dir}"]
         if chosen.get("mode") == "android" and not device:
@@ -4459,6 +6145,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             record=True,
             key=key,
         )
+        return True, f"{title} — 시작했습니다."
 
     def _open_saved_folder(self, entry: dict[str, str]) -> None:
         try:
@@ -4508,10 +6195,14 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     def _apply_update_event(self, kind: str, payload: object) -> None:
         self._updating = False
+        remote = bool(self._remote_update)
+        self._remote_update = False
         self.update_button.configure(state="normal")
         if kind == "error":
             self.status_var.set("⚠ 런처 업데이트 확인 실패")
             self._append("⚠ 런처 업데이트를 확인하지 못했습니다: " + str(payload), "err")
+            if remote:
+                return
             messagebox.showwarning(
                 APP_NAME,
                 "런처 업데이트를 확인하지 못했습니다.\n\n" + str(payload) + "\n\n인터넷 연결과 git 설치를 확인해 주세요.",
@@ -4522,6 +6213,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             result = payload  # type: LauncherUpdate
             self.status_var.set("✅ " + result.status_text)
             self._append("✅ " + result.status_text, "ok")
+            if remote:
+                return
             messagebox.showinfo(APP_NAME, result.status_text, parent=self.root)
             return
 
@@ -4530,6 +6223,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             f"• 새 버전 v{result.remote} 발견 (지금 v{result.current}) · {result.method} 방식으로 받음",
             "info",
         )
+        if remote:
+            # 폰에서 누른 업데이트 — 물어보지 않고 그대로 설치한다 (다시 시작은 PC에서).
+            self._append("• 폰에서 요청한 업데이트라 확인 창 없이 설치합니다.", "info")
+            self._install_update(result, ask_restart=False)
+            return
         if not messagebox.askyesno(
             APP_NAME,
             f"새 버전 v{result.remote} 이 있습니다.\n지금 업데이트할까요?\n\n"
@@ -4543,7 +6241,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         self._install_update(result)
 
-    def _install_update(self, result: "LauncherUpdate") -> None:
+    def _install_update(self, result: "LauncherUpdate", ask_restart: bool = True) -> None:
         base = Path(__file__).resolve().parent
         try:
             installed = install_launcher_update(result.files, target_dir=base)
@@ -4564,6 +6262,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.version_var.set(f"v{version}")
         self.status_var.set("✅ 런처 업데이트 완료")
         self._append(f"✅ 런처를 v{version} 로 업데이트했습니다.", "ok")
+        if not ask_restart:
+            self._append("  · 폰에서 요청한 업데이트 — PC 화면의 [🔄 런처 업데이트]나 실행하기.bat 로 다시 시작하면 새 버전으로 뜨던 리모콘도 새로 열립니다.", "info")
+            return
         if messagebox.askyesno(
             APP_NAME,
             f"업데이트 완료 (v{version}).\n지금 실행기를 다시 시작할까요?\n\n(다시 시작하면 새 버전으로 열립니다)",
@@ -4597,6 +6298,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
+        self._stop_mobile()
         self.servers.stop_all()
         self._save_state()
         self.root.destroy()
@@ -4651,6 +6353,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     self._apply_devices(devices, error, previous)
                 elif kind == "watch":
                     self._apply_watch_result(payload)  # type: ignore[arg-type]
+                elif kind == "mobile_info":
+                    self._apply_mobile_info(payload)
+                elif kind == "remote_action":
+                    self._handle_remote_request(payload)
+                elif kind == "remote_servers":
+                    self._refresh_servers()
                 elif kind == "update":
                     event, data = payload  # type: ignore[misc]
                     self._apply_update_event(str(event), data)
@@ -4660,6 +6368,22 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         except queue.Empty:
             pass
         self.root.after(self.POLL_MS, self._drain_queue)
+
+    def _handle_remote_request(self, payload: object) -> None:
+        """HTTP 스레드가 큐에 넣은 폰 요청을 화면 스레드에서 실행하고 결과를 돌려준다."""
+        data = payload if isinstance(payload, dict) else {}
+        slot = data.get("slot")
+        try:
+            ok, message = self.handle_remote_action(
+                str(data.get("action") or ""),
+                str(data.get("project") or ""),
+                str(data.get("target") or ""),
+            )
+        except Exception as exc:  # pragma: no cover - 방어용
+            ok, message = False, f"실행기 오류: {exc}"
+        if isinstance(slot, dict) and isinstance(slot.get("event"), threading.Event):
+            slot["result"] = (ok, message)
+            slot["event"].set()  # type: ignore[union-attr]
 
     def _remember_server_url(self, record: object) -> None:
         if isinstance(record, ServerProcess) and record.running and record.display_url:
@@ -4717,6 +6441,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             )
 
     def _append(self, text: str, tag: str = "plain") -> None:
+        self.log_buffer.add(text, tag)
         self.log.configure(state="normal")
         at_bottom = self.log.yview()[1] >= 0.995
         self.log.insert("end", text.rstrip("\n") + "\n", tag)
@@ -4749,6 +6474,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
+        self._stop_mobile()
         self._save_state()
         self.root.destroy()
 
@@ -4765,6 +6491,7 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     print(f"tkinter    : {'사용 가능' if TK_AVAILABLE else '없음 (GUI 실행 불가)'}")
     print(f"설정 파일  : {resolve_config_path()}")
     print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
+    mobile_info_lines()
     print("프로젝트   :")
     for spec in REPOS:
         print(f"   - {spec.key:18s} {spec.slug:32s} ({spec.kind})")
@@ -4783,11 +6510,31 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     return 0
 
 
+def mobile_info_lines(path: Optional[Path | str] = None) -> None:  # pragma: no cover - 콘솔 진단용
+    """--mobile-info · --self-test 가 보여 주는 폰 접속 정보."""
+    config_path = Path(path) if path is not None else resolve_config_path(Path(__file__).resolve().parent)
+    config = load_config(config_path)
+    pin = ensure_mobile_pin(config, config_path)
+    port = normalize_mobile_port(config.get("mobile_port"))
+    print(f"모바일 리모콘: {'켜짐' if bool(config.get('mobile_enabled')) else '꺼짐'} · 포트 {port}")
+    print(f"PIN          : {pin} ({len(pin)}자리)")
+    access = detect_access_addresses(port)
+    if access.tailscale:
+        print(f"Tailscale    : {', '.join(access.urls(port))}")
+    if access.lan:
+        print(f"같은 Wi-Fi   : {', '.join('http://' + host + ':' + str(port) for host in access.lan)}")
+    if not access.hosts:
+        print("접속 주소    : 찾지 못함 — 네트워크 연결을 확인해 주세요")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
     if "--version" in argv:
         print(f"{APP_NAME} {APP_VERSION}")
+        return 0
+    if "--mobile-info" in argv:
+        mobile_info_lines()
         return 0
     if "--self-test" in argv or "--check" in argv:
         return cli_self_test()
