@@ -82,7 +82,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 
@@ -5444,6 +5444,111 @@ WATCH_BUTTON_OFF = "▶ 자동 감시 켜기 (꺼짐)"
 MOBILE_BUTTON_ON = "📱 모바일 리모콘 끄기 (켜짐)"
 MOBILE_BUTTON_OFF = "📱 모바일 리모콘 켜기 (꺼짐)"
 
+# ── 창 크기·레이아웃 (v1.6.1) ────────────────────────────────
+# 사용자 화면(1080p·125% 배율)에서 창이 모니터를 넘지 않고,
+# 아래 검은 로그창이 항상 보이도록 잡아 둔 값이다.
+WINDOW_DEFAULT_WIDTH = 1160
+WINDOW_DEFAULT_HEIGHT = 760
+WINDOW_MIN_WIDTH = 1000
+WINDOW_MIN_HEIGHT = 700
+WINDOW_SCREEN_MARGIN_X = 80  # 창 좌우로 남겨 둘 여백 (화면 폭 기준)
+WINDOW_SCREEN_MARGIN_Y = 96  # 제목 줄·작업 표시줄 자리
+WINDOW_LOWEST_HEIGHT = 560  # 아주 작은 화면에서도 이 아래론 줄이지 않는다
+WINDOW_LOWEST_WIDTH = 860
+RIGHT_PANEL_MIN_WIDTH = 352  # 오른쪽 탭 패널 폭
+LOG_MIN_LINES = 10  # 로그 글자 줄 수 (요청 최소)
+LOG_MIN_HEIGHT = 168  # 로그 영역 최소 높이(px)
+LOG_MIN_PIXELS = 150  # 실제로 그려진 로그가 이보다 낮으면 창을 늘린다
+LEFT_PANEL_MIN_WIDTH = 620
+RIGHT_TAB_TITLES = ("📁 내 프로젝트", "🏢 사무실 서버", "📱 모바일 리모콘")
+SERVER_LIST_HEIGHT = 96  # 오른쪽 탭 안의 '실행 중인 서버' 목록 높이
+
+
+def fit_window_size(
+    width: object,
+    height: object,
+    screen_width: object = 0,
+    screen_height: object = 0,
+) -> tuple[int, int]:
+    """창 크기를 화면 안에 들어오는 값으로 맞춘다.
+
+    화면(작업 표시줄·제목 줄 포함)보다 큰 값이 설정 파일에 남아 있어도
+    그대로 복원하지 않고 줄여서 연다 — 예전 버전에서 저장한 1240x820 같은
+    크기 때문에 창 아래가 잘리던 문제를 막는다.
+    """
+
+    def _int(value: object) -> int:
+        try:
+            return int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            return 0
+
+    wanted_w = _int(width) or WINDOW_DEFAULT_WIDTH
+    wanted_h = _int(height) or WINDOW_DEFAULT_HEIGHT
+    screen_w = _int(screen_width)
+    screen_h = _int(screen_height)
+    if screen_w > 0:
+        available_w = max(WINDOW_LOWEST_WIDTH, screen_w - WINDOW_SCREEN_MARGIN_X)
+        wanted_w = min(max(wanted_w, WINDOW_MIN_WIDTH), available_w)
+    if screen_h > 0:
+        available_h = max(WINDOW_LOWEST_HEIGHT, screen_h - WINDOW_SCREEN_MARGIN_Y)
+        wanted_h = min(max(wanted_h, WINDOW_MIN_HEIGHT), available_h)
+    return wanted_w, wanted_h
+
+
+def fit_window_geometry(
+    geometry: object,
+    screen_width: object = 0,
+    screen_height: object = 0,
+) -> str:
+    """`1240x820+100+50` 같은 창 위치 문자열을 화면 안으로 맞춰 돌려준다.
+
+    알아볼 수 없는 문자열이면 빈 문자열 (부르는 쪽이 기본 크기를 쓴다).
+    """
+
+    text = str(geometry or "").strip()
+    match = re.match(r"^(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)?$", text)
+    if not match:
+        return ""
+    width, height = fit_window_size(match.group(1), match.group(2), screen_width, screen_height)
+    try:
+        screen_w = int(float(str(screen_width or 0)))
+        screen_h = int(float(str(screen_height or 0)))
+    except (TypeError, ValueError):
+        screen_w = screen_h = 0
+    x = int(match.group(3).lstrip("+"))
+    y = int((match.group(4) or "+0").lstrip("+"))
+    if screen_w > 0:
+        x = min(max(x, 0), max(0, screen_w - width))
+    if screen_h > 0:
+        y = min(max(y, 0), max(0, screen_h - height))
+    return f"{width}x{height}{x:+d}{y:+d}"
+
+
+def office_summary_badge(status: Mapping[str, object]) -> str:
+    """오른쪽 위 1줄 요약에 쓰는 사무실 서버 문구 (`🏢 사무실: 🟢 정상`)."""
+    state = str(status.get("state") or OFFICE_STATE_UNSET)
+    badge = str(status.get("badge") or OFFICE_BADGES.get(state, "⚪"))
+    label = str(status.get("label") or OFFICE_LABELS.get(state, "미연결"))
+    text = f"🏢 사무실: {badge} {label}".strip()
+    version = str(status.get("version_text") or status.get("version") or "").strip()
+    if version and state == OFFICE_STATE_UP:
+        text += " " + version
+    return text
+
+
+def mobile_summary_badge(running: bool, enabled: bool = False, pin: str = "") -> str:
+    """오른쪽 위 1줄 요약에 쓰는 모바일 리모콘 문구 (PIN 포함)."""
+    if running:
+        text = "📱 리모콘: 🟢 켜짐"
+        if pin:
+            text += f" (PIN {pin})"
+        return text
+    if enabled:
+        return "📱 리모콘: 🟡 켜는 중"
+    return "📱 리모콘: ⚪ 꺼짐"
+
+
 MOBILE_HELP_TEXT = (
     "집 밖(5G/LTE)에서 폰으로 이 PC의 실행기를 조작하는 3단계\n\n"
     "① PC 에 Tailscale 을 설치하고 같은 계정으로 로그인합니다.\n"
@@ -5587,20 +5692,25 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         style.configure("Title.TLabel", font=(family, 18, "bold"))
         style.configure("Sub.TLabel", font=(family, 9), foreground="#5b6472")
         style.configure("Section.TLabelframe.Label", font=(family, 10, "bold"), foreground="#1f3a5f")
-        style.configure("Action.TButton", font=(family, 11, "bold"), padding=(12, 12))
+        style.configure("Action.TButton", font=(family, 10, "bold"), padding=(10, 7))
         style.configure("Small.TButton", font=(family, 9), padding=(8, 4))
         style.configure("Status.TLabel", font=(family, 9), foreground="#3d4450")
+        style.configure("Summary.TLabel", font=(family, 9, "bold"), foreground="#1f3a5f")
 
     def _build_ui(self) -> None:
         root = self.root
         root.title(APP_NAME)
-        root.minsize(1000, 640)
-        root.columnconfigure(0, weight=1)
-        root.columnconfigure(1, minsize=320)
-        root.rowconfigure(5, weight=1)
+        screen_w, screen_h = self._screen_size()
+        # 마우스로 줄일 수 있는 최소 크기 — 화면이 작으면 그 화면에 맞춰 더 줄인다.
+        min_w, min_h = fit_window_size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT, screen_w, screen_h)
+        root.minsize(min_w, min_h)
+        root.columnconfigure(0, weight=1, minsize=LEFT_PANEL_MIN_WIDTH)
+        root.columnconfigure(1, minsize=RIGHT_PANEL_MIN_WIDTH)
+        # 로그 줄(5)이 남는 세로 공간을 모두 가져간다 — 어떤 크기에서도 0px 로 찌그러지지 않게.
+        root.rowconfigure(5, weight=1, minsize=LOG_MIN_HEIGHT)
 
         # 머리말
-        header = ttk.Frame(root, padding=(18, 14, 18, 4))
+        header = ttk.Frame(root, padding=(16, 10, 16, 2))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(0, weight=1)
         ttk.Label(header, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, sticky="w")
@@ -5620,8 +5730,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.update_button.grid(row=0, column=1)
 
         # 1. 프로젝트 / 폴더
-        project = ttk.LabelFrame(root, text=" 1. 프로젝트와 폴더 ", padding=(14, 10))
-        project.grid(row=1, column=0, sticky="ew", padx=18, pady=(6, 6))
+        project = ttk.LabelFrame(root, text=" 1. 프로젝트와 폴더 ", padding=(12, 6))
+        project.grid(row=1, column=0, sticky="ew", padx=16, pady=(4, 4))
         project.columnconfigure(1, weight=1)
 
         ttk.Label(project, text="프로젝트").grid(row=0, column=0, sticky="w", padx=(0, 10))
@@ -5631,15 +5741,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         self.custom_var = tk.StringVar()
         self.custom_entry = ttk.Entry(project, textvariable=self.custom_var)
-        self.custom_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+        self.custom_entry.grid(row=1, column=1, sticky="ew", pady=(4, 0))
         self.custom_hint = ttk.Label(project, text="예) https://github.com/Kinam80/insight-now-app", style="Sub.TLabel")
-        self.custom_hint.grid(row=2, column=1, sticky="w", pady=(2, 0))
+        self.custom_hint.grid(row=2, column=1, sticky="w", pady=(1, 0))
         self.repo_note = ttk.Label(project, text="", style="Sub.TLabel")
-        self.repo_note.grid(row=3, column=1, sticky="w", pady=(2, 0))
+        self.repo_note.grid(row=3, column=1, sticky="w", pady=(1, 0))
 
-        ttk.Label(project, text="작업 폴더").grid(row=4, column=0, sticky="w", padx=(0, 10), pady=(8, 0))
+        ttk.Label(project, text="작업 폴더").grid(row=4, column=0, sticky="w", padx=(0, 10), pady=(4, 0))
         folder_row = ttk.Frame(project)
-        folder_row.grid(row=4, column=1, sticky="ew", pady=(8, 0))
+        folder_row.grid(row=4, column=1, sticky="ew", pady=(4, 0))
         folder_row.columnconfigure(0, weight=1)
         self.workdir_var = tk.StringVar()
         ttk.Entry(folder_row, textvariable=self.workdir_var).grid(row=0, column=0, sticky="ew")
@@ -5647,15 +5757,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             row=0, column=1, padx=(8, 0)
         )
         self.path_preview = ttk.Label(project, text="", style="Sub.TLabel")
-        self.path_preview.grid(row=5, column=1, sticky="w", pady=(2, 0))
+        self.path_preview.grid(row=5, column=1, sticky="w", pady=(1, 0))
 
         self.repo_box.bind("<<ComboboxSelected>>", lambda _e: self._on_repo_change())
         self.repo_var.trace_add("write", lambda *_: self._on_repo_change())
         self.workdir_var.trace_add("write", lambda *_: self._update_preview())
 
         # 2. 작업 버튼
-        actions = ttk.LabelFrame(root, text=" 2. 실행할 작업 ", padding=(14, 10))
-        actions.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 6))
+        actions = ttk.LabelFrame(root, text=" 2. 실행할 작업 ", padding=(12, 6))
+        actions.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 4))
         for col in (0, 1):
             actions.columnconfigure(col, weight=1, uniform="action")
 
@@ -5667,11 +5777,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ]
         for index, (label, action) in enumerate(specs):
             button = ttk.Button(actions, text=label, style="Action.TButton", command=lambda a=action: self._start(a))
-            button.grid(row=index // 2, column=index % 2, sticky="ew", padx=5, pady=5)
+            button.grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=3)
             self._action_buttons.append(button)
 
         sub = ttk.Frame(actions)
-        sub.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        sub.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         sub.columnconfigure(0, weight=1)
         ttk.Label(
             sub,
@@ -5686,8 +5796,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.folder_button.grid(row=0, column=3, padx=(6, 0))
 
         # 3. 기기
-        device = ttk.LabelFrame(root, text=" 3. 안드로이드 기기 (USB 연결 후 새로고침) ", padding=(14, 8))
-        device.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 6))
+        device = ttk.LabelFrame(root, text=" 3. 안드로이드 기기 (USB 연결 후 새로고침) ", padding=(12, 6))
+        device.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 4))
         device.columnconfigure(1, weight=1)
         ttk.Label(device, text="연결된 기기").grid(row=0, column=0, sticky="w", padx=(0, 10))
         self.device_var = tk.StringVar()
@@ -5697,11 +5807,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             row=0, column=2, padx=(8, 0)
         )
         self.device_state = ttk.Label(device, text="확인 전", style="Sub.TLabel")
-        self.device_state.grid(row=1, column=1, sticky="w", pady=(2, 0))
+        self.device_state.grid(row=1, column=1, sticky="w", pady=(1, 0))
 
         # 4. 자동 감시 · 무인 배포
-        watch = ttk.LabelFrame(root, text=" 4. 자동 감시 · 무인 배포 (GitHub 새 커밋을 스스로 확인) ", padding=(14, 8))
-        watch.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 6))
+        watch = ttk.LabelFrame(root, text=" 4. 자동 감시 · 무인 배포 (GitHub 새 커밋을 스스로 확인) ", padding=(12, 6))
+        watch.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 4))
         watch.columnconfigure(2, weight=1)
 
         self.watch_button = ttk.Button(watch, text=WATCH_BUTTON_OFF, style="Action.TButton", command=self._toggle_watch)
@@ -5743,18 +5853,19 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         self.watch_last_var = tk.StringVar(value="마지막 확인: 아직 없음")
         ttk.Label(watch, textvariable=self.watch_last_var, style="Status.TLabel").grid(
-            row=1, column=1, columnspan=2, sticky="w", pady=(6, 0)
+            row=1, column=1, columnspan=2, sticky="w", pady=(3, 0)
         )
         self.watch_result_var = tk.StringVar(value="최근 자동 업데이트: 아직 없음")
         ttk.Label(watch, textvariable=self.watch_result_var, style="Status.TLabel").grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(2, 0)
+            row=2, column=0, columnspan=3, sticky="w", pady=(1, 0)
         )
 
-        # 5. 로그
-        log_frame = ttk.LabelFrame(root, text=" 5. 실행 로그 ", padding=(10, 8))
-        log_frame.grid(row=5, column=0, sticky="nsew", padx=18, pady=(0, 6))
+        # 5. 로그 — 창을 어떻게 줄여도 이 칸이 먼저 보인다 (검은 콘솔)
+        log_frame = ttk.LabelFrame(root, text=" 5. 진행 상황 / 로그 ", padding=(10, 6))
+        log_frame.grid(row=5, column=0, sticky="nsew", padx=16, pady=(0, 4))
         log_frame.columnconfigure(0, weight=1)
-        log_frame.rowconfigure(1, weight=1)
+        log_frame.rowconfigure(1, weight=1, minsize=LOG_MIN_HEIGHT - 56)
+        self.log_frame = log_frame
 
         log_tools = ttk.Frame(log_frame)
         log_tools.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
@@ -5765,9 +5876,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         self.log = tk.Text(
             log_frame,
-            height=16,
+            height=LOG_MIN_LINES,
             wrap="word",
-            bg="#14161d",
+            bg="#111827",
             fg="#d7dae0",
             insertbackground="#d7dae0",
             relief="flat",
@@ -5789,7 +5900,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.log.tag_configure("info", foreground="#9aa4b2")
 
         # 상태줄
-        bar = ttk.Frame(root, padding=(18, 2, 18, 10))
+        bar = ttk.Frame(root, padding=(16, 2, 16, 6))
         bar.grid(row=6, column=0, sticky="ew")
         bar.columnconfigure(0, weight=1)
         self.status_var = tk.StringVar(value="준비됨")
@@ -5800,37 +5911,164 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.bind("<F5>", lambda _e: self.refresh_devices())
         self.root.bind("<Escape>", lambda _e: self._stop())
 
-        self._build_projects_panel(root)
-        self._build_office_panel(root)
-        self._build_mobile_panel(root)
-        self._build_servers_panel(root)
+        self._build_right_panel(root)
+
+    # ── 오른쪽 패널: 1줄 요약 + 3개 탭 (v1.6.1) ──
+    def _build_right_panel(self, parent) -> None:
+        """오른쪽은 항상 같은 자리에 고정하고, 내용은 탭으로만 바꿔 보여 준다.
+
+        예전에는 내 프로젝트·사무실·리모콘·서버 네 칸을 세로로 쌓아 두어서
+        해상도가 납작하면 맨 아래(PIN 버튼 등)가 화면 밖으로 나갔다.
+        """
+        right = ttk.Frame(parent)
+        right.grid(row=1, column=1, rowspan=6, sticky="nsew", padx=(0, 16), pady=(4, 8))
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=1)
+        self.right_panel = right
+
+        # 1줄 요약 배지 — 탭을 보지 않아도 사무실·리모콘 상태가 한눈에 보인다.
+        summary = tk.Frame(right, bg="#e9eef6", highlightthickness=1, highlightbackground="#c3cfdf")
+        summary.grid(row=0, column=0, sticky="ew")
+        summary.columnconfigure(0, weight=1)
+        self.summary_var = tk.StringVar(value="")
+        self.summary_label = tk.Label(
+            summary,
+            textvariable=self.summary_var,
+            bg="#e9eef6",
+            fg="#1f3a5f",
+            font=(self.family, 9, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=RIGHT_PANEL_MIN_WIDTH - 24,
+            padx=8,
+            pady=4,
+        )
+        self.summary_label.grid(row=0, column=0, sticky="ew")
+
+        self.right_tabs = ttk.Notebook(right)
+        self.right_tabs.grid(row=1, column=0, sticky="nsew", pady=(6, 0))
+
+        self.projects_tab = ttk.Frame(self.right_tabs, padding=(8, 6))
+        self.office_tab = ttk.Frame(self.right_tabs, padding=(8, 6))
+        self.mobile_tab = ttk.Frame(self.right_tabs, padding=(8, 6))
+        for tab in (self.projects_tab, self.office_tab, self.mobile_tab):
+            tab.columnconfigure(0, weight=1)
+            tab.rowconfigure(0, weight=1)
+        self.right_tabs.add(self.projects_tab, text=RIGHT_TAB_TITLES[0])
+        self.right_tabs.add(self.office_tab, text=RIGHT_TAB_TITLES[1])
+        self.right_tabs.add(self.mobile_tab, text=RIGHT_TAB_TITLES[2])
+
+        self._build_projects_panel(self.projects_tab)
+        self._build_office_panel(self.office_tab)
+        self._build_mobile_panel(self.mobile_tab)
+        self._build_servers_panel(self.projects_tab)
+        self._refresh_summary_badge()
+        self.root.after(600, self._ensure_log_visible)
+
+    def _screen_size(self) -> tuple[int, int]:
+        """화면(논리 픽셀) 폭·높이. 못 읽으면 (0, 0) — 그러면 기본 크기를 그대로 쓴다."""
+        try:
+            return int(self.root.winfo_screenwidth()), int(self.root.winfo_screenheight())
+        except Exception:  # pragma: no cover - 방어용
+            return 0, 0
+
+    def _ensure_log_visible(self) -> None:
+        """창이 뜬 뒤 로그 콘솔이 실제로 보이는지 확인한다.
+
+        윈도우 배율·글꼴에 따라 위 칸들이 예상보다 커지면 로그가 밀려나므로,
+        그때는 화면에 들어오는 만큼 창을 한 번 더 늘린다.
+        """
+        log = getattr(self, "log", None)
+        if log is None:  # pragma: no cover - 방어용
+            return
+        try:
+            self.root.update_idletasks()
+            drawn = int(log.winfo_height())
+            current_w = int(self.root.winfo_width()) or WINDOW_DEFAULT_WIDTH
+            current_h = int(self.root.winfo_height()) or WINDOW_DEFAULT_HEIGHT
+        except Exception:  # pragma: no cover - 화면을 못 읽는 환경
+            return
+        self.log_pixels = drawn
+        if drawn >= LOG_MIN_PIXELS:
+            return
+        try:
+            needed = int(self.root.winfo_reqheight())
+        except Exception:  # pragma: no cover - 방어용
+            needed = current_h
+        screen_w, screen_h = self._screen_size()
+        target = max(current_h + (LOG_MIN_PIXELS - drawn) + 12, needed)
+        width, height = fit_window_size(current_w, target, screen_w, screen_h)
+        if height <= current_h:
+            self._append(
+                "⚠ 화면이 작아 로그 칸을 더 넓히지 못했습니다. 창을 키우거나 윈도우 화면 배율을 낮춰 주세요.",
+                "warn",
+            )
+            return
+        self.root.geometry(f"{width}x{height}")
+        self._append(f"🪟 로그 칸이 좁아 창 높이를 {current_h} → {height}px 로 늘렸습니다.", "info")
+        try:
+            self.root.update_idletasks()
+            self.log_pixels = int(log.winfo_height())
+        except Exception:  # pragma: no cover - 방어용
+            pass
+
+    def _refresh_summary_badge(self, office_snapshot: object = None) -> None:
+        """오른쪽 위 1줄 요약(사무실·리모콘 상태)을 지금 값으로 맞춘다."""
+        if not hasattr(self, "summary_var"):
+            return
+        snapshot = office_snapshot if isinstance(office_snapshot, Mapping) else self.office.snapshot()
+        try:
+            office_text = office_summary_badge(snapshot)  # type: ignore[arg-type]
+        except Exception:  # pragma: no cover - 방어용
+            office_text = office_summary_badge(empty_office_status())
+        running = bool(self.mobile_server is not None and getattr(self.mobile_server, "running", False))
+        mobile_text = mobile_summary_badge(running, self.mobile_enabled(), self.pin_store.pin)
+        self.summary_var.set(f"{office_text}   |   {mobile_text}")
 
     # ── 실행 중인 서버 (여러 개 동시 실행) ──
     def _build_servers_panel(self, parent) -> None:
-        panel = ttk.LabelFrame(parent, text=" 실행 중인 서버 · 여러 개 동시 실행 ", padding=(10, 8))
-        panel.grid(row=5, column=1, sticky="nsew", padx=(0, 18), pady=(0, 6))
+        panel = ttk.LabelFrame(parent, text=" 🌐 실행 중인 서버 ", padding=(8, 5))
+        panel.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(1, weight=1)
 
         head = ttk.Frame(panel)
-        head.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 3))
         head.columnconfigure(0, weight=1)
         self.servers_hint_var = tk.StringVar(value="")
-        ttk.Label(head, textvariable=self.servers_hint_var, style="Sub.TLabel", wraplength=190).grid(
+        ttk.Label(head, textvariable=self.servers_hint_var, style="Sub.TLabel", wraplength=228).grid(
             row=0, column=0, sticky="w"
         )
         self.servers_stop_all_button = ttk.Button(
-            head, text="■ 전체 서버 중지", style="Small.TButton", command=self._stop_all_servers, state="disabled"
+            head, text="■ 전체 중지", style="Small.TButton", command=self._stop_all_servers, state="disabled"
         )
         self.servers_stop_all_button.grid(row=0, column=1, sticky="e")
 
-        self.servers_inner = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
-        self.servers_inner.grid(row=1, column=0, sticky="nsew")
+        # 서버가 여러 개 쌓여도 탭 높이를 밀어내지 않도록 이 목록만 안에서 스크롤한다.
+        holder = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
+        holder.grid(row=1, column=0, sticky="ew")
+        holder.columnconfigure(0, weight=1)
+        self.servers_canvas = tk.Canvas(
+            holder, bg=self._panel_bg(), highlightthickness=0, height=SERVER_LIST_HEIGHT, width=280
+        )
+        self.servers_canvas.grid(row=0, column=0, sticky="ew")
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.servers_canvas.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.servers_canvas.configure(yscrollcommand=scroll.set)
+        self.servers_inner = tk.Frame(self.servers_canvas, bg=self._panel_bg())
+        self._servers_window = self.servers_canvas.create_window((0, 0), window=self.servers_inner, anchor="nw")
+        self.servers_inner.bind(
+            "<Configure>",
+            lambda _e: self.servers_canvas.configure(scrollregion=self.servers_canvas.bbox("all")),
+        )
+        self.servers_canvas.bind(
+            "<Configure>",
+            lambda e: self.servers_canvas.itemconfigure(self._servers_window, width=e.width),
+        )
 
     # ── 사무실 서버 모니터링 (v1.6.0) ──
     def _build_office_panel(self, parent) -> None:
-        panel = ttk.LabelFrame(parent, text=" 🏢 사무실 서버 · 24시간 상태 ", padding=(10, 8))
-        panel.grid(row=3, column=1, sticky="ew", padx=(0, 18), pady=(0, 6))
+        panel = ttk.Frame(parent)
+        panel.grid(row=0, column=0, sticky="nsew")
         panel.columnconfigure(1, weight=1)
 
         self.office_badge = tk.Label(
@@ -5838,7 +6076,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         )
         self.office_badge.grid(row=0, column=0, sticky="w")
         self.office_state_var = tk.StringVar(value="미연결 · 주소를 넣어 주세요")
-        ttk.Label(panel, textvariable=self.office_state_var, style="Sub.TLabel", wraplength=190).grid(
+        ttk.Label(panel, textvariable=self.office_state_var, style="Sub.TLabel", wraplength=250).grid(
             row=0, column=1, sticky="w", padx=(4, 0)
         )
         ttk.Button(panel, text="🔍 지금 점검", style="Small.TButton", command=self._office_poll_now).grid(
@@ -5875,7 +6113,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             cursor="hand2",
             anchor="w",
             justify="left",
-            wraplength=225,
+            wraplength=248,
             font=(self._mono_family(), 8),
         )
         self.office_link.grid(row=0, column=0, sticky="w")
@@ -5894,11 +6132,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ).grid(row=0, column=1, padx=(4, 0))
 
         self.office_render_var = tk.StringVar(value="Render 예비: 확인 전")
-        ttk.Label(panel, textvariable=self.office_render_var, style="Status.TLabel", wraplength=290).grid(
+        ttk.Label(panel, textvariable=self.office_render_var, style="Status.TLabel", wraplength=310).grid(
             row=4, column=0, columnspan=3, sticky="w", pady=(6, 0)
         )
         self.office_detail_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.office_detail_var, style="Sub.TLabel", wraplength=290).grid(
+        ttk.Label(panel, textvariable=self.office_detail_var, style="Sub.TLabel", wraplength=310).grid(
             row=5, column=0, columnspan=3, sticky="w", pady=(2, 0)
         )
 
@@ -5988,6 +6226,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             if render.get("checked_ago"):
                 text += " · " + str(render["checked_ago"])
             self.office_render_var.set(text)
+        self._refresh_summary_badge(snapshot)
 
     def _open_office_dashboard(self) -> None:
         url = str(self.office.snapshot().get("dashboard_url") or "")
@@ -6029,15 +6268,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     # ── 모바일 웹 리모콘 (폰에서 조작) ──
     def _build_mobile_panel(self, parent) -> None:
-        panel = ttk.LabelFrame(parent, text=" 📱 모바일 리모콘 · 밖에서 폰으로 조작 ", padding=(10, 8))
-        panel.grid(row=4, column=1, sticky="nsew", padx=(0, 18), pady=(0, 6))
+        panel = ttk.Frame(parent)
+        panel.grid(row=0, column=0, sticky="nsew")
         panel.columnconfigure(0, weight=1)
 
         head = ttk.Frame(panel)
         head.grid(row=0, column=0, sticky="ew")
         head.columnconfigure(0, weight=1)
         self.mobile_state_var = tk.StringVar(value="확인 중…")
-        ttk.Label(head, textvariable=self.mobile_state_var, style="Sub.TLabel", wraplength=178).grid(
+        ttk.Label(head, textvariable=self.mobile_state_var, style="Sub.TLabel", wraplength=250).grid(
             row=0, column=0, sticky="w"
         )
         self.mobile_button = ttk.Button(
@@ -6057,7 +6296,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             font=(self._mono_family(), 9, "bold"),
             anchor="w",
             justify="left",
-            wraplength=270,
+            wraplength=300,
         ).grid(row=2, column=0, sticky="w")
 
         url_row = ttk.Frame(panel)
@@ -6092,7 +6331,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         )
 
         self.mobile_hint_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.mobile_hint_var, style="Sub.TLabel", wraplength=270).grid(
+        ttk.Label(panel, textvariable=self.mobile_hint_var, style="Sub.TLabel", wraplength=300).grid(
             row=7, column=0, sticky="w", pady=(6, 0)
         )
 
@@ -6165,6 +6404,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.mobile_hint_var.set(
             f"폰에서 위 주소 → PIN {len(self.pin_store.pin)}자리 입력. 5번 틀리면 1분 잠깁니다."
         )
+        self._refresh_summary_badge()
 
     def _copy_text(self, text: str, label: str) -> None:
         try:
@@ -6481,13 +6721,13 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return "#f2f2f2"
 
     def _build_projects_panel(self, parent) -> None:
-        panel = ttk.LabelFrame(parent, text=" 내 프로젝트 · 누르면 바로 업데이트 ", padding=(10, 8))
-        panel.grid(row=1, column=1, rowspan=3, sticky="nsew", padx=(0, 18), pady=(6, 6))
+        panel = ttk.Frame(parent)
+        panel.grid(row=0, column=0, sticky="nsew")
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
 
         self.projects_hint_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.projects_hint_var, style="Sub.TLabel", wraplength=280).grid(
+        ttk.Label(panel, textvariable=self.projects_hint_var, style="Sub.TLabel", wraplength=300).grid(
             row=0, column=0, sticky="w", pady=(0, 6)
         )
 
@@ -6625,16 +6865,13 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.repo_var.set(saved_label)
         self.custom_var.set(str(self.config.get("custom_url") or ""))
         self.workdir_var.set(str(self.config.get("work_dir") or DEFAULT_CONFIG["work_dir"]))
-        geometry = str(self.config.get("window_geometry") or "")
+        screen_w, screen_h = self._screen_size()
+        geometry = fit_window_geometry(self.config.get("window_geometry") or "", screen_w, screen_h)
         if geometry:
+            # 예전 버전이 저장한 큰 창(1240x820 등)도 화면 안으로 줄여서 연다.
             self.root.geometry(geometry)
         else:
-            width, height = 1240, 820
-            try:  # 작은 화면에서 창이 화면 밖으로 나가지 않게
-                width = min(width, max(1000, int(self.root.winfo_screenwidth()) - 80))
-                height = min(height, max(640, int(self.root.winfo_screenheight()) - 100))
-            except Exception:
-                pass
+            width, height = fit_window_size(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT, screen_w, screen_h)
             self.root.geometry(f"{width}x{height}")
         self._on_repo_change()
         self._update_preview()
