@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import time
 from typing import Any, Iterable, Mapping
 
 from app.database import supabase_admin as supabase
@@ -62,6 +64,41 @@ TEASER_MAX_CHARS = 280
 TEASER_MAX_LINES = 3
 
 PREMIUM_ROLES = ("premium", "admin")
+
+# `analysis_posts.point_cost` 컬럼 적용 여부는 한 번만 확인해 캐시합니다.
+# (컬럼이 없는 운영 DB에서 발행·목록 조회가 매번 실패하지 않도록)
+_PROBE_TTL_SECONDS = 600.0
+_probe_lock = threading.Lock()
+_probe_state: dict[str, Any] = {"supported": None, "checked_at": 0.0}
+
+
+def reset_probe() -> None:
+    """컬럼 지원 여부 캐시를 버립니다(테스트·SQL 적용 직후)."""
+    with _probe_lock:
+        _probe_state["supported"] = None
+        _probe_state["checked_at"] = 0.0
+
+
+def supports_point_cost(client: Any = None, *, force: bool = False) -> bool:
+    """`analysis_posts.point_cost` 컬럼이 있는 DB인지 확인합니다(캐시)."""
+    now = time.monotonic()
+    with _probe_lock:
+        checked_at = float(_probe_state["checked_at"] or 0.0)
+        supported = _probe_state["supported"]
+        if not force and supported is not None and now - checked_at < _PROBE_TTL_SECONDS:
+            return bool(supported)
+
+    table = client or supabase
+    try:
+        table.table("analysis_posts").select(POINT_COST_COLUMN).limit(1).execute()
+        result = True
+    except Exception:  # noqa: BLE001 - 컬럼 미적용·일시 오류 모두 "미지원"으로 봅니다.
+        result = False
+
+    with _probe_lock:
+        _probe_state["supported"] = result
+        _probe_state["checked_at"] = now
+    return result
 
 
 def point_cost(env: Mapping[str, str] | None = None) -> int:
@@ -403,27 +440,19 @@ def apply_paid_policy(client: Any = None, *, access_type: str = ACCESS_POINTS) -
     """
     table = client or supabase
     cost = point_cost()
-    payload: dict[str, Any] = {"access_type": access_type, POINT_COST_COLUMN: cost}
-    try:
-        updated = (
-            table.table("analysis_posts")
-            .update(payload)
-            .eq("category", BRIEFING_CATEGORY)
-            .eq("access_type", ACCESS_FREE)
-            .execute()
-        )
-        rows = list(getattr(updated, "data", None) or [])
-        return {"updated": len(rows), "point_cost": cost, "point_cost_column": True}
-    except Exception as exc:  # noqa: BLE001 - 컬럼 미적용 DB 폴백
-        message = str(exc)
-        if "point_cost" not in message and "PGRST204" not in message:
-            raise
-        updated = (
-            table.table("analysis_posts")
-            .update({"access_type": access_type})
-            .eq("category", BRIEFING_CATEGORY)
-            .eq("access_type", ACCESS_FREE)
-            .execute()
-        )
-        rows = list(getattr(updated, "data", None) or [])
-        return {"updated": len(rows), "point_cost": cost, "point_cost_column": False}
+    payload: dict[str, Any] = {"access_type": access_type}
+    if supports_point_cost(table):
+        payload[POINT_COST_COLUMN] = cost
+    updated = (
+        table.table("analysis_posts")
+        .update(payload)
+        .eq("category", BRIEFING_CATEGORY)
+        .eq("access_type", ACCESS_FREE)
+        .execute()
+    )
+    rows = list(getattr(updated, "data", None) or [])
+    return {
+        "updated": len(rows),
+        "point_cost": cost,
+        "point_cost_column": POINT_COST_COLUMN in payload,
+    }

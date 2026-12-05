@@ -79,30 +79,26 @@ def get_posts(authorization: Optional[str] = Header(default=None)):
     unlocked = post_access.unlocked_post_ids(account)
 
     # 신규/레거시 데이터 모두 최신순으로 보이도록 생성일 우선 정렬합니다.
-    # 오래된 테이블에 created_at이 없는 경우에는 기존 published_at 정렬로 안전하게 폴백합니다.
+    # `point_cost` 컬럼이 없는 DB에서는 컬럼 없이 읽습니다(지원 여부는 캐시).
+    fields = (
+        POST_LIST_FIELDS
+        if post_access.supports_point_cost(supabase)
+        else POST_LIST_FIELDS_LEGACY
+    )
     try:
         result = supabase.table("analysis_posts")\
-            .select(f"{POST_LIST_FIELDS}, created_at")\
+            .select(f"{fields}, created_at")\
             .eq("is_published", True)\
             .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")\
             .order("created_at", desc=True)\
             .execute()
     except Exception:
-        # point_cost 컬럼이 아직 없는 운영 DB → 컬럼 없이 다시 읽습니다.
-        try:
-            result = supabase.table("analysis_posts")\
-                .select(f"{POST_LIST_FIELDS_LEGACY}, created_at")\
-                .eq("is_published", True)\
-                .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")\
-                .order("created_at", desc=True)\
-                .execute()
-        except Exception:
-            result = supabase.table("analysis_posts")\
-                .select(POST_LIST_FIELDS_LEGACY)\
-                .eq("is_published", True)\
-                .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")\
-                .order("published_at", desc=True)\
-                .execute()
+        result = supabase.table("analysis_posts")\
+            .select(POST_LIST_FIELDS_LEGACY)\
+            .eq("is_published", True)\
+            .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")\
+            .order("published_at", desc=True)\
+            .execute()
 
     posts = result.data or []
 
@@ -128,7 +124,11 @@ def get_latest_report_feed(authorization: Optional[str] = Header(default=None)):
     account = get_optional_account(authorization)
     unlocked = post_access.unlocked_post_ids(account)
     fields = "id, title, preview, category, access_type, published_at"
-    fields_with_cost = f"{fields}, point_cost"
+    fields_with_cost = (
+        f"{fields}, point_cost"
+        if post_access.supports_point_cost(supabase)
+        else fields
+    )
     try:
         result = (
             supabase.table("analysis_posts")
@@ -140,26 +140,15 @@ def get_latest_report_feed(authorization: Optional[str] = Header(default=None)):
             .execute()
         )
     except Exception:
-        try:
-            result = (
-                supabase.table("analysis_posts")
-                .select(f"{fields}, created_at")
-                .eq("is_published", True)
-                .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")
-                .order("created_at", desc=True)
-                .limit(60)
-                .execute()
-            )
-        except Exception:
-            result = (
-                supabase.table("analysis_posts")
-                .select(fields)
-                .eq("is_published", True)
-                .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")
-                .order("published_at", desc=True)
-                .limit(60)
-                .execute()
-            )
+        result = (
+            supabase.table("analysis_posts")
+            .select(fields)
+            .eq("is_published", True)
+            .not_.ilike("title", f"{AUTOMATED_PLACEHOLDER_PREFIX}%")
+            .order("published_at", desc=True)
+            .limit(60)
+            .execute()
+        )
 
     reports = result.data or []
     for report in reports:
