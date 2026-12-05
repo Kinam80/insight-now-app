@@ -132,8 +132,27 @@ class _ArenaScreenState extends State<ArenaScreen>
     return detail?.toString() ?? fallback;
   }
 
-  String _cleanError(Object error) =>
-      error.toString().replaceFirst('Exception: ', '');
+  String _cleanError(Object error) {
+    final text = error.toString().replaceFirst('Exception: ', '');
+    // 소켓·타임아웃·서버 혼잡(Errno) 문구는 영문 그대로 보여 주지 않습니다.
+    final lower = text.toLowerCase();
+    const networkHints = [
+      'errno',
+      'socketexception',
+      'clientexception',
+      'failed host lookup',
+      'connection refused',
+      'connection reset',
+      'timed out',
+      'timeout',
+      'resource temporarily unavailable',
+      '서버가 잠시 혼잡',
+    ];
+    if (networkHints.any(lower.contains)) {
+      return '서버가 잠시 혼잡합니다. 몇 초 뒤에 다시 도전해 주세요.';
+    }
+    return text;
+  }
 
   Future<void> _loadAll() async {
     setState(() {

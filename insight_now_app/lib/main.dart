@@ -41,6 +41,22 @@ class MyApp extends StatelessWidget {
       theme: ThemeData(
         scaffoldBackgroundColor: const Color(0xFF111318),
         fontFamily: 'Pretendard',
+        // 앱 전체가 어두운 배경(#111827 계열)이라, 칩은 테마 기본값(밝은 바탕)을
+        // 쓰지 않도록 여기서도 어두운 기본색을 지정합니다. 화면별로 색을 지정하지
+        // 않은 칩이 흰 바탕 + 흰 글자로 보이던 문제를 막는 안전장치입니다.
+        chipTheme: const ChipThemeData(
+          backgroundColor: Color(0xFF1F2A3B),
+          selectedColor: Color(0xFF33405A),
+          disabledColor: Color(0xFF161F2C),
+          secondarySelectedColor: Color(0xFF33405A),
+          side: BorderSide(color: Color(0x33FFFFFF)),
+          checkmarkColor: Color(0xFF101C2C),
+          labelStyle: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+          secondaryLabelStyle: TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
       ),
       home: const AuthWrapper(),
     );

@@ -2,21 +2,22 @@ import os
 import time
 import math
 import asyncio
+import logging
 import secrets
 from datetime import datetime, timezone
 from typing import Any
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 import yfinance as yf
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel
 # 기존 import문들 아래에 추가
-from app.database import supabase
+from app.database import FRIENDLY_TRANSIENT_MESSAGE, supabase
 from pathlib import Path
 
 # 서비스 함수 임포트
@@ -38,7 +39,30 @@ from app.services.report_generator import generate_and_upload_report
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
 app = FastAPI(title="Insight Now API", version="1.0.0")
+
+
+@app.exception_handler(BlockingIOError)
+async def transient_storage_error(request: Request, exc: Exception) -> JSONResponse:
+    """저장소·소켓의 일시적 오류를 원시 문구 대신 한국어 안내로 돌려줍니다.
+
+    Supabase 호출이 재시도(`app/database.py`)로도 살아나지 않았을 때, 화면에
+    `[Errno 11] Resource temporarily unavailable` 같은 영문 문구가 그대로
+    노출되지 않도록 503과 안내 문구를 내보냅니다.
+    """
+    logger.warning(
+        "저장소 일시 오류(%s %s): %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+        exc,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": FRIENDLY_TRANSIENT_MESSAGE},
+    )
 
 
 @app.get("/health", include_in_schema=False)
