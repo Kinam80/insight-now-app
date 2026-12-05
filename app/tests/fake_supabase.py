@@ -54,6 +54,16 @@ def _matches(row: dict[str, Any], filters: list[tuple[str, str, Any]]) -> bool:
                     return False
             elif text.lower() != pattern.lower():
                 return False
+        if op == "not_ilike":
+            pattern = str(value)
+            text = "" if current is None else str(current)
+            if pattern.endswith("%"):
+                if text.lower().startswith(pattern[:-1].lower()):
+                    return False
+            elif text.lower() == pattern.lower():
+                return False
+        if op == "neq" and current == value:
+            return False
         if op == "gte":
             if current is None or str(current) < str(value):
                 return False
@@ -80,8 +90,15 @@ class FakeQuery:
         self.range_values: tuple[int, int] | None = None
         self.delete_mode = False
         self.delete_returning = "representation"
+        self._negate_next_filter = False
 
     # --- builder ---
+    @property
+    def not_(self) -> "FakeQuery":
+        """PostgREST의 `not` 연산자(예: `.not_.ilike(...)`)."""
+        self._negate_next_filter = True
+        return self
+
     def select(self, columns: str = "*") -> "FakeQuery":
         self.columns = columns
         return self
@@ -102,7 +119,9 @@ class FakeQuery:
         return self
 
     def eq(self, column: str, value: Any) -> "FakeQuery":
-        self.filters.append(("eq", column, value))
+        op = "neq" if self._negate_next_filter else "eq"
+        self._negate_next_filter = False
+        self.filters.append((op, column, value))
         return self
 
     def in_(self, column: str, values: list[Any]) -> "FakeQuery":
@@ -110,7 +129,9 @@ class FakeQuery:
         return self
 
     def ilike(self, column: str, pattern: str) -> "FakeQuery":
-        self.filters.append(("ilike", column, pattern))
+        op = "not_ilike" if self._negate_next_filter else "ilike"
+        self._negate_next_filter = False
+        self.filters.append((op, column, pattern))
         return self
 
     def gte(self, column: str, value: Any) -> "FakeQuery":
@@ -178,6 +199,24 @@ class FakeQuery:
                         "code": "PGRST204",
                         "message": "Could not find the 'voucher_code' column of "
                         "'reward_redemptions' in the schema cache",
+                    }
+                )
+
+        if self.table == "analysis_posts" and not db.post_point_cost_column:
+            # point_cost 컬럼 미적용 DB(운영 초기 상태)를 흉내냅니다.
+            touched = (
+                (self.columns and "point_cost" in self.columns)
+                or (self.insert_payload is not None
+                    and "point_cost" in self.insert_payload)
+                or (self.update_payload is not None
+                    and "point_cost" in self.update_payload)
+            )
+            if touched:
+                raise Exception(
+                    {
+                        "code": "PGRST204",
+                        "message": "Could not find the 'point_cost' column of "
+                        "'analysis_posts' in the schema cache",
                     }
                 )
 
@@ -300,6 +339,8 @@ class FakeSupabase:
             "arena_inventory": [],
             "arena_battles": [],
             "ai_news": [],
+            "analysis_posts": [],
+            "post_purchases": [],
         }
         self.ledger_present = True
         self.ledger_status_column = True
@@ -311,6 +352,8 @@ class FakeSupabase:
         self.awards_present = True
         self.arena_present = True
         self.rpc_enabled = True
+        # 일일 브리핑 포인트 열람: point_cost 컬럼 미적용 DB를 검증하기 위한 스위치
+        self.post_point_cost_column = True
         self._ids: dict[str, itertools.count] = {}
         self.supabase_users: dict[str, Any] = {}
         self.auth = FakeAuth(self)
@@ -355,6 +398,7 @@ class FakeSupabase:
         self.awards_present = True
         self.arena_present = True
         self.rpc_enabled = True
+        self.post_point_cost_column = True
 
     def clear_points(self) -> None:
         self.tables["chat_messages"].clear()

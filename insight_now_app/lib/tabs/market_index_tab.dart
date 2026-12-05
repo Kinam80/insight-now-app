@@ -413,6 +413,10 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     final date = _postDate(item);
     final postId = item['id']?.toString();
     final preview = (item['preview'] ?? item['summary'] ?? '').toString();
+    // 일일 브리핑은 리워드 포인트로 여는 유료 글입니다(서버가 가격·열람 여부를 계산).
+    final isLocked = item['is_locked'] == true;
+    final isUnlocked = item['is_unlocked'] == true;
+    final pointCost = (item['point_cost'] as num?)?.toInt() ?? 0;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -470,15 +474,15 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Row(
+                      Row(
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.auto_awesome_rounded,
                             color: goldAccent,
                             size: 16,
                           ),
-                          SizedBox(width: 6),
-                          Text(
+                          const SizedBox(width: 6),
+                          const Text(
                             'DAILY MARKET NOTE',
                             style: TextStyle(
                               color: Color(0xFFFFE08A),
@@ -487,6 +491,9 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                               letterSpacing: 0.5,
                             ),
                           ),
+                          const Spacer(),
+                          if (isLocked) _briefingPriceChip(pointCost),
+                          if (isUnlocked) _briefingOpenedChip(),
                         ],
                       ),
                       const SizedBox(height: 8),
@@ -518,17 +525,64 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                   ),
                 ),
                 const SizedBox(width: 6),
-                const Padding(
-                  padding: EdgeInsets.only(top: 20),
+                Padding(
+                  padding: const EdgeInsets.only(top: 20),
                   child: Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    color: Colors.white38,
-                    size: 14,
+                    isLocked
+                        ? Icons.lock_outline_rounded
+                        : Icons.arrow_forward_ios_rounded,
+                    color: isLocked ? goldAccent : Colors.white38,
+                    size: isLocked ? 16 : 14,
                   ),
                 ),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _briefingPriceChip(int pointCost) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: goldAccent.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: goldAccent.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.lock_rounded, color: goldAccent, size: 11),
+          const SizedBox(width: 3),
+          Text(
+            pointCost > 0 ? '${pointCost}P' : '포인트',
+            style: const TextStyle(
+              color: Color(0xFFFFE08A),
+              fontSize: 10,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _briefingOpenedChip() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: mintAccent.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: mintAccent.withValues(alpha: 0.38)),
+      ),
+      child: const Text(
+        '열람 완료',
+        style: TextStyle(
+          color: mintAccent,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
         ),
       ),
     );
