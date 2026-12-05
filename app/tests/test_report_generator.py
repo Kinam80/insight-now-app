@@ -475,7 +475,8 @@ def test_weekend_run_becomes_closed_day_briefing():
 
     info = report_generator._resolve_report_edition("pre_open", saturday)
 
-    assert info["title_prefix"] == "[휴장일]"
+    # 연휴가 이어져도 제목이 겹치지 않도록 발행 날짜를 붙입니다.
+    assert info["title_prefix"] == "[휴장일·12/5]"
     assert report_generator._is_trading_day(saturday) is False
     prompt = _prompt_for("closed_day", saturday)
     assert "휴장일" in prompt
@@ -504,7 +505,7 @@ def test_closed_day_report_is_published_with_closed_prefix(monkeypatch):
     result = report_generator.generate_and_upload_report(force=True, edition="pre_open")
 
     assert result["status"] == "published"
-    assert result["title"].startswith("[휴장일]")
+    assert result["title"].startswith("[휴장일")
     assert result["requested_edition"] == "pre_open"
 
 
@@ -741,7 +742,7 @@ def test_manual_run_republishes_and_hides_previous_same_day_report(monkeypatch):
     assert stale["is_published"] is False
     published = [row for row in db.tables["analysis_posts"] if row["is_published"]]
     assert len(published) == 1
-    assert published[0]["title"].startswith("[휴장일]")
+    assert published[0]["title"].startswith("[휴장일")
 
 
 def test_scheduled_run_still_skips_already_published_edition(monkeypatch):
@@ -763,3 +764,184 @@ def test_scheduled_run_still_skips_already_published_edition(monkeypatch):
 
     assert result["status"] == "skipped"
     assert result["reason"] == "edition_already_published"
+
+
+# --- 2026-12-06 같은 제목 브리핑 중복 발행 사고 ---------------------------------
+def test_late_run_crossing_midnight_does_not_republish_closed_day_briefing(monkeypatch):
+    """토요일 휴장일 브리핑 뒤 자정을 넘겨 도착한 실행은 같은 글을 또 올리지 않습니다.
+
+    2026-12-05 10:37 KST 휴장일 브리핑이 있는 상태에서, 15:40 예약분이 9시간 늦게
+    도착해 2026-12-06 00:55 KST에 돌았습니다. 예전에는 '오늘 날짜'만 비교해 발행을
+    막지 못했고, 같은 제목의 글이 피드 맨 위에 두 번 보였습니다.
+    """
+    from app.tests.fake_supabase import FakeSupabase
+
+    db = FakeSupabase()
+    db.tables["analysis_posts"].append(
+        {
+            "id": "saturday-closed",
+            "title": "[휴장일] 코스피 5,241로 급락, 오픈AI 충격…개장 전 점검할 3가지",
+            "preview": "직전 거래일 요약",
+            "content": REPORT_BODY,
+            "category": "레포트",
+            "is_published": True,
+            "published_at": "2026-12-05T01:37:20+00:00",
+            "created_at": "2026-12-05T01:37:21+00:00",
+        }
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 6, 0, 55, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
+    monkeypatch.setattr(
+        report_generator,
+        "_gemini_client",
+        lambda: FakeGeminiClient(
+            lambda model, count: FakeResponse(
+                _valid_report_json("코스피 5,241로 급락, 오픈AI 충격…개장 전 점검할 3가지")
+            )
+        ),
+    )
+
+    result = report_generator.generate_and_upload_report(
+        force=True, edition="closing_next_day", allow_republish=False
+    )
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "edition_already_published"
+    # 새 글이 끼어들지 않아야 합니다.
+    assert len(db.tables["analysis_posts"]) == 1
+
+
+def test_next_closed_day_after_more_than_dedupe_window_publishes_dated_title(monkeypatch):
+    """20시간이 지난 다음 휴장일은 날짜가 붙은 새 회차로 발행합니다."""
+    from app.tests.fake_supabase import FakeSupabase
+
+    db = FakeSupabase()
+    db.tables["analysis_posts"].append(
+        {
+            "id": "saturday-closed",
+            "title": "[휴장일·12/5] 코스피 5,241로 급락, 오픈AI 충격…개장 전 점검할 3가지",
+            "preview": "직전 거래일 요약",
+            "content": REPORT_BODY,
+            "category": "레포트",
+            "is_published": True,
+            "published_at": "2026-12-05T04:00:00+00:00",
+            "created_at": "2026-12-05T04:00:01+00:00",
+        }
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 6, 13, 13, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
+    monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)
+    monkeypatch.setattr(report_generator, "_market_snapshot", lambda: [])
+    monkeypatch.setattr(report_generator, "_recent_korean_news", lambda c: [])
+    monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
+    monkeypatch.setattr(
+        report_generator,
+        "_gemini_client",
+        lambda: FakeGeminiClient(
+            lambda model, count: FakeResponse(_valid_report_json("주말 이후 첫 거래일 준비"))
+        ),
+    )
+
+    result = report_generator.generate_and_upload_report(
+        force=True, edition="pre_open", allow_republish=False
+    )
+
+    assert result["status"] == "published"
+    assert result["title"].startswith("[휴장일·12/6]")
+    assert result["edition"] == "휴장일·다음 거래일 준비 브리핑"
+
+
+def test_same_title_within_window_is_blocked_even_with_another_edition(monkeypatch):
+    from app.tests.fake_supabase import FakeSupabase
+
+    db = FakeSupabase()
+    db.tables["analysis_posts"].append(
+        {
+            "id": "morning-report",
+            "title": "[장시작 전] 코스피 5,241로 급락, 오픈AI 충격",
+            "preview": "요약",
+            "content": REPORT_BODY,
+            "category": "레포트",
+            "is_published": True,
+            "published_at": "2026-12-04T02:10:00+00:00",
+            "created_at": "2026-12-04T02:10:01+00:00",
+        }
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 4, 12, 5, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
+    monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)
+    monkeypatch.setattr(report_generator, "_market_snapshot", lambda: [])
+    monkeypatch.setattr(report_generator, "_recent_korean_news", lambda c: [])
+    monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
+    monkeypatch.setattr(
+        report_generator,
+        "_gemini_client",
+        lambda: FakeGeminiClient(
+            lambda model, count: FakeResponse(
+                _valid_report_json("코스피 5,241로 급락, 오픈AI 충격")
+            )
+        ),
+    )
+
+    result = report_generator.generate_and_upload_report(
+        force=True, edition="intraday", allow_republish=False
+    )
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "duplicate_title_recent"
+    assert result["duplicate_of"] == "morning-report"
+    assert len(db.tables["analysis_posts"]) == 1
+
+
+def test_different_title_still_publishes(monkeypatch):
+    from app.tests.fake_supabase import FakeSupabase
+
+    db = FakeSupabase()
+    db.tables["analysis_posts"].append(
+        {
+            "id": "morning-report",
+            "title": "[장시작 전] 코스피 5,241로 급락, 오픈AI 충격",
+            "preview": "요약",
+            "content": REPORT_BODY,
+            "category": "레포트",
+            "is_published": True,
+            "published_at": "2026-12-04T02:10:00+00:00",
+            "created_at": "2026-12-04T02:10:01+00:00",
+        }
+    )
+    monkeypatch.setattr(
+        report_generator,
+        "_now_kst",
+        lambda: datetime(2026, 12, 4, 12, 5, tzinfo=ZoneInfo("Asia/Seoul")),
+    )
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
+    monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)
+    monkeypatch.setattr(report_generator, "_market_snapshot", lambda: [])
+    monkeypatch.setattr(report_generator, "_recent_korean_news", lambda c: [])
+    monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
+    monkeypatch.setattr(
+        report_generator,
+        "_gemini_client",
+        lambda: FakeGeminiClient(
+            lambda model, count: FakeResponse(_valid_report_json("오후 수급과 환율이 변수"))
+        ),
+    )
+
+    result = report_generator.generate_and_upload_report(
+        force=True, edition="intraday", allow_republish=False
+    )
+
+    assert result["status"] == "published"
+    assert result["title"].startswith("[장중]")

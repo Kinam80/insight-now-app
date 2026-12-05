@@ -28,6 +28,9 @@ NON_MARKET_TITLE_TERMS = (
     "community impact",
     "congratulates",
 )
+# 페이지를 만들 때 첫 행부터 다시 읽는 양. 한 페이지에 필요한 만큼만 읽습니다.
+NEWS_PAGE_SCAN_BATCH = 200
+NEWS_PAGE_SCAN_LIMIT = 1200
 
 
 def _is_displayable_market_news(item: dict) -> bool:
@@ -84,6 +87,50 @@ def enhance_news_data(item: dict) -> dict:
     }
 
 
+def _visible_news_rows(category: str | None, need: int) -> list[dict]:
+    """공개 화면에 보이는 뉴스만 최신순으로 돌려줍니다(페이지 경계 중복 방지).
+
+    예전에는 페이지마다 `offset`부터 `limit * 4`개만 읽고 그 안에서 중복 제거를
+    했습니다. 그 창 안에서 중복이 몇 건 제거되면 페이지마다 첫 글이 밀려
+    `page=3`의 마지막 기사와 `page=4`의 첫 기사가 같은 기사가 됐습니다
+    (2026-12-06 확인). 그래서 페이지를 만들 때도 **항상 첫 행부터** 읽어
+    같은 중복 제거 규칙을 적ú하고, 그 결과의 `offset:offset+limit`을 잘라냅니다.
+    정렬은 `created_at` 뒤에 `id`를 붙여 같은 시각 행의 순서도 고정합니다.
+    """
+    scanned: list[dict] = []
+    start = 0
+    while len(scanned) < NEWS_PAGE_SCAN_LIMIT:
+        size = min(NEWS_PAGE_SCAN_BATCH, NEWS_PAGE_SCAN_LIMIT - len(scanned))
+        query = (
+            supabase.table("ai_news")
+            .select("*")
+            .order("created_at", desc=True)
+            .order("id", desc=True)
+        )
+        if category:
+            query = query.eq("category", category)
+        rows = query.range(start, start + size - 1).execute().data or []
+        scanned.extend(rows)
+        start += size
+        if len(rows) < size:
+            break
+        visible = _dedupe_visible_news(scanned)
+        if len(visible) >= need:
+            return visible
+    return _dedupe_visible_news(scanned)
+
+
+def _dedupe_visible_news(items: list[dict]) -> list[dict]:
+    """품질 제외어와 과거 중복 기사를 덜어낸 공개 목록(최신 1건만 유지)."""
+    filtered = [item for item in items if _is_displayable_market_news(item)]
+    return dedupe_newest_first(
+        filtered,
+        title_of=lambda item: str(item.get("title") or ""),
+        url_of=lambda item: str(item.get("source_url") or ""),
+        timestamp_of=lambda item: str(item.get("created_at") or item.get("published_at") or ""),
+    )
+
+
 @router.get("/")
 def get_news(
     category: str | None = Query(default=None, description="카테고리 필터"),
@@ -92,22 +139,10 @@ def get_news(
 ):
     try:
         offset = (page - 1) * limit
-        query = supabase.table("ai_news").select("*").order("created_at", desc=True)
-        if category:
-            query = query.eq("category", category)
-        # 품질 제외어가 포함된 기존 행을 건너뛰기 위해 넉넉히 읽고 공개 개수만 반환합니다.
-        result = query.range(offset, offset + (limit * 4) - 1).execute()
-        visible_items = [
-            item for item in (result.data or []) if _is_displayable_market_news(item)
+        visible_items = _visible_news_rows(category, offset + limit)
+        enhanced_list = [
+            enhance_news_data(item) for item in visible_items[offset : offset + limit]
         ]
-        # 수집 단계에서 걸러지지 못한 과거 중복 기사가 남아 있어도 화면에는 한 번만 보입니다.
-        visible_items = dedupe_newest_first(
-            visible_items,
-            title_of=lambda item: str(item.get("title") or ""),
-            url_of=lambda item: str(item.get("source_url") or ""),
-            timestamp_of=lambda item: str(item.get("created_at") or item.get("published_at") or ""),
-        )
-        enhanced_list = [enhance_news_data(item) for item in visible_items[:limit]]
         return {
             "status": "success",
             "page": page,
