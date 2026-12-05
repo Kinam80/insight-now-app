@@ -38,10 +38,14 @@ class ArenaScreen extends StatefulWidget {
     super.key,
     required this.initialChips,
     this.onBalanceChanged,
+    this.httpClient,
   });
 
   final int initialChips;
   final ValueChanged<int>? onBalanceChanged;
+
+  /// 테스트에서 가짜 서버를 주입할 때만 씁니다(앱에서는 null → 기본 http.Client).
+  final http.Client? httpClient;
 
   @override
   State<ArenaScreen> createState() => _ArenaScreenState();
@@ -85,6 +89,8 @@ class _ArenaScreenState extends State<ArenaScreen>
   late final TabController _tabController;
   final math.Random _random = math.Random();
   final AdService _adService = AdService();
+  late final http.Client _client = widget.httpClient ?? http.Client();
+  bool get _ownsClient => widget.httpClient == null;
 
   late int _chips;
   bool _loading = true;
@@ -116,6 +122,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   void dispose() {
     _tabController.dispose();
     _adService.dispose();
+    if (_ownsClient) _client.close();
     super.dispose();
   }
 
@@ -130,10 +137,10 @@ class _ArenaScreenState extends State<ArenaScreen>
   }) async {
     final uri = Uri.parse('${ApiConstants.baseUrl}$path');
     final response = method == 'GET'
-        ? await http    
+        ? await _client
             .get(uri, headers: Session.headers())
             .timeout(const Duration(seconds: 20))
-        : await http
+        : await _client
             .post(
               uri,
               headers: Session.headers(json: true),
