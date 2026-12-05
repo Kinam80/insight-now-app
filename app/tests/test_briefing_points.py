@@ -450,6 +450,32 @@ def test_listing_does_not_charge_and_reports_purchase_state():
     assert second["is_purchased"] is True
 
 
+def test_unlock_never_leaks_toss_single_post_body():
+    """단건 결제 글은 `/unlock`으로 우회해 본문을 받을 수 없어야 합니다."""
+    user = make_user("우회시도")
+    seed_points(user, 100)
+    seed_briefing(
+        post_id="paid-single",
+        category="분석",
+        title="단건 결제 리포트",
+        access_type="paid_single",
+    )
+    DB.tables["analysis_posts"][0]["single_price"] = 3000
+
+    response = client.post("/api/posts/paid-single/unlock", headers=user["headers"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "not_charged"
+    assert body["charged"] == 0
+    assert body["post"]["is_locked"] is True
+    assert "content" not in body["post"]
+    assert balance_of(user) == 100
+
+    detail = client.get("/api/posts/paid-single")
+    assert "content" not in detail.json()
+
+
 def test_teaser_falls_back_to_first_paragraph():
     text = "## 코스피 마감\n\n코스피는 5,241.55로 마감했습니다. 다음 날 확인이 필요합니다."
 
