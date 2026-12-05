@@ -1408,7 +1408,16 @@ def generate_and_upload_report(
             "briefing_policy": briefing_policy,
         }
     except Exception as exc:
-        return {"status": "failed", "error_type": type(exc).__name__}
+        # 예약 실행 로그에서 원인을 바로 볼 수 있게 오류 코드·메시지를 남깁니다.
+        message = str(getattr(exc, "message", "") or exc)
+        code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+        _log(f"발행 실패: {type(exc).__name__} code={code} message={message[:300]}")
+        return {
+            "status": "failed",
+            "error_type": type(exc).__name__,
+            "error_code": code,
+            "error": message[:300],
+        }
 
 
 if __name__ == "__main__":
