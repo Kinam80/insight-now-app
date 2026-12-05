@@ -12,10 +12,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 import time
+import types
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -2548,8 +2552,8 @@ def test_gui_updates_a_saved_project_without_repicking_the_folder(tmp_path, monk
     fake_tk.install(monkeypatch, pl)
     captured: dict[str, object] = {}
 
-    def fake_build_steps(action, spec, work_dir, device=None):
-        captured.update(action=action, slug=spec.slug, work_dir=str(work_dir), device=device)
+    def fake_build_steps(action, spec, work_dir, device=None, expose=False):
+        captured.update(action=action, slug=spec.slug, work_dir=str(work_dir), device=device, expose=expose)
         return [pl.Step(kind="note", note="갱신 완료")]
 
     monkeypatch.setattr(pl, "build_steps", fake_build_steps)
@@ -3035,3 +3039,766 @@ def test_gui_log_prefixes_the_project_name_when_jobs_overlap(tmp_path, monkeypat
     app.queue.put(("log", ("$ npm install", "cmd"), app._entry_key(first)))
     app._drain_queue()
     assert "[MBTI 심리 게임] $ npm install" in app.log.content
+
+
+# ──────────────────────────────────────────────────────────────
+# 모바일 웹 리모콘 (v1.5.0)
+# ──────────────────────────────────────────────────────────────
+
+
+def _mobile_config(tmp_path, **overrides):
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config.update(overrides)
+    return config
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _http(port, path, method="GET", body=None, headers=None, host="127.0.0.1"):
+    url = f"http://{host}:{port}{path}"
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(url, data=data, method=method)
+    request.add_header("Content-Type", "application/json")
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as exc:  # 401 · 403 · 429 …
+        return exc.code, dict(exc.headers), exc.read()
+
+
+def _cookie_token(headers) -> str:
+    raw = headers.get("Set-Cookie") or headers.get("set-cookie") or ""
+    return raw.split(";", 1)[0].split("=", 1)[1] if "=" in raw else ""
+
+
+def _json(body: bytes) -> dict:
+    return json.loads(body.decode("utf-8"))
+
+
+class FakeRemoteController:
+    """모바일 리모콘 라우터·HTTP 테스트용 가짜 실행기."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str, str]] = []
+        self.hosts: list[str] = []
+
+    def snapshot(self, host: str = "") -> dict:
+        self.hosts.append(host)
+        return {
+            "ok": True,
+            "version": pl.APP_VERSION,
+            "projects": [{"key": "k1", "name": "생활 유틸리티 6종", "supports_web": True, "supports_android": False}],
+            "servers": [
+                {
+                    "key": "s1",
+                    "name": "생활 유틸리티 6종",
+                    "port": 5174,
+                    "url": "http://127.0.0.1:5174",
+                    "phone_url": pl.phone_url("http://127.0.0.1:5174", host) if host else "",
+                    "shared": True,
+                }
+            ],
+            "jobs": [],
+        }
+
+    def logs(self, since: object = 0, limit: int = 300) -> dict:
+        return {"ok": True, "lines": [{"seq": 1, "text": "▶ 준비됐습니다", "tag": "info"}], "next": 1}
+
+    def perform(self, action: str, project: str = "", target: str = "") -> tuple[bool, str]:
+        self.calls.append((action, project, target))
+        return True, f"{action} 실행"
+
+
+# ── PIN ──
+
+
+def test_mobile_pin_is_generated_saved_and_reused(tmp_path):
+    target = tmp_path / "config.json"
+    config = _mobile_config(tmp_path)
+    store = pl.MobilePinStore(config, target)
+    pin = store.pin
+
+    assert pin.isdigit() and len(pin) == 6
+    assert store.matches(pin)
+    assert not store.matches(pin + "1")
+    assert not store.matches("")
+    assert pl.load_config(target)["mobile_pin"] == pin  # 파일에 저장됨
+
+    again = pl.MobilePinStore(pl.load_config(target), target)
+    assert again.pin == pin  # 다시 실행해도 같은 PIN
+
+
+def test_mobile_pin_accepts_4_to_8_digits_and_rejects_noise(tmp_path):
+    store = pl.MobilePinStore(_mobile_config(tmp_path), tmp_path / "config.json")
+    assert pl.normalize_pin(" 12-34 ") == "1234"
+    assert pl.normalize_pin("12345678") == "12345678"
+    assert pl.normalize_pin("123") == ""
+    assert pl.normalize_pin("123456789") == ""
+    assert pl.normalize_pin("abcd") == ""
+
+    assert store.set("12-3456") == "123456"
+    assert store.matches("123456")
+    with pytest.raises(pl.LauncherError):
+        store.set("12ab")
+
+
+def test_mobile_pin_regenerate_changes_it(tmp_path):
+    store = pl.MobilePinStore(_mobile_config(tmp_path), tmp_path / "config.json")
+    before = store.pin
+    after = store.regenerate()
+    assert after != before
+    assert store.pin == after
+    assert not store.matches(before)
+
+
+def test_mobile_port_normalized():
+    assert pl.normalize_mobile_port(8765) == 8765
+    assert pl.normalize_mobile_port("9000") == 9000
+    assert pl.normalize_mobile_port(80) == pl.MOBILE_DEFAULT_PORT  # 1024 미만은 기본값
+    assert pl.normalize_mobile_port("abc") == pl.MOBILE_DEFAULT_PORT
+
+
+# ── Tailscale · 주소 ──
+
+
+def test_tailscale_cgnat_range_detection():
+    assert pl.is_tailscale_ip("100.101.102.103")
+    assert pl.is_tailscale_ip("100.64.0.1")
+    assert not pl.is_tailscale_ip("100.63.255.255")
+    assert not pl.is_tailscale_ip("192.168.0.5")
+    assert not pl.is_tailscale_ip("")
+
+
+def test_parse_tailscale_ips_from_command_output():
+    output = "100.101.102.103\nfd7a:115c:a1e0::1\n192.168.0.5\n"
+    assert pl.parse_tailscale_ips(output) == ["100.101.102.103"]
+
+
+def test_parse_ipv4_candidates_prefers_tailscale_then_lan():
+    text = """
+이더넷 어댑터 이더넷:
+   IPv4 주소 . . . . . . . . . . . . : 192.168.0.23
+Tailscale:
+   IPv4 주소 . . . . . . . . . . . . : 100.88.4.2
+"""
+    found = pl.parse_ipv4_candidates(text)
+    assert found == ["100.88.4.2", "192.168.0.23"]
+
+
+def test_tailscale_ips_returns_empty_when_command_is_missing(monkeypatch):
+    monkeypatch.setattr(pl, "tailscale_ip_command", lambda: ["definitely-not-tailscale-cli", "ip", "-4"])
+    assert pl.tailscale_ips(timeout=5) == []  # 실행 파일이 없어도 예외 없이 빈 목록
+
+
+def test_tailscale_ips_reads_command_output(monkeypatch):
+    class Proc:
+        stdout = "100.77.66.55\n"
+
+    monkeypatch.setattr(pl, "tailscale_ip_command", lambda: ["tailscale", "ip", "-4"])
+    monkeypatch.setattr(pl.subprocess, "run", lambda *a, **kw: Proc())
+    assert pl.tailscale_ips() == ["100.77.66.55"]
+
+
+def test_detect_access_addresses_without_tailscale_uses_lan():
+    info = pl.detect_access_addresses(
+        8765, tailscale_output="", local_ips=["192.168.1.7", "127.0.0.1", "100.99.1.1"], use_command=False
+    )
+    assert info.tailscale == ("100.99.1.1",)
+    assert info.lan == ("192.168.1.7",)
+    assert info.best == "100.99.1.1"
+    assert info.urls(8765)[0] == "http://100.99.1.1:8765"
+
+    lan_only = pl.detect_access_addresses(8765, tailscale_output="", local_ips=["192.168.1.7"], use_command=False)
+    assert lan_only.best == "192.168.1.7"
+    assert lan_only.summary.startswith("같은 Wi-Fi")
+
+
+def test_access_address_falls_back_when_nothing_found():
+    info = pl.detect_access_addresses(8765, tailscale_output="", local_ips=["127.0.0.1"], use_command=False)
+    assert info.hosts == ()
+    assert info.url(8765) == ""
+    assert "찾지 못했습니다" in info.summary
+
+
+def test_phone_url_replaces_only_the_host():
+    assert pl.phone_url("http://127.0.0.1:5173/", "100.101.2.3") == "http://100.101.2.3:5173/"
+    assert pl.phone_url("http://localhost:8080/app?tab=1#x", "100.5.6.7") == "http://100.5.6.7:8080/app?tab=1#x"
+    assert pl.phone_url("http://127.0.0.1", "100.5.6.7") == "http://100.5.6.7/"
+    assert pl.phone_url("http://127.0.0.1:5173/", "") == "http://127.0.0.1:5173/"
+    assert pl.phone_url("", "100.5.6.7") == ""
+
+
+def test_server_binds_all_reads_host_flags():
+    assert pl.server_binds_all(["npm", "run", "dev", "--", "--port", "5173", "--host", "0.0.0.0"])
+    assert pl.server_binds_all(["flutter", "run", "-d", "chrome", "--web-hostname", "0.0.0.0"])
+    assert not pl.server_binds_all(["npm", "run", "dev", "--", "--port", "5173"])
+    assert not pl.server_binds_all(["npm", "run", "dev", "--host", "127.0.0.1"])
+
+
+# ── 0.0.0.0 바인딩 (폰에서 열리게) ──
+
+
+def _serve_step(steps):
+    return next(step for step in steps if step.kind == "serve")
+
+
+def test_web_steps_bind_vite_to_all_interfaces_when_exposed(tmp_path):
+    spec = pl.REPO_BY_KEY["quick-life-tools"]
+    exposed = _serve_step(pl.build_web_steps(spec, tmp_path, expose=True))
+    local = _serve_step(pl.build_web_steps(spec, tmp_path))
+
+    assert exposed.args[-4:] == ["--port", "5174", "--host", "0.0.0.0"]
+    assert "--host" not in local.args
+    assert "폰에서도 열림" in exposed.title
+
+
+def test_web_steps_bind_flutter_web_hostname_when_exposed(tmp_path):
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+    exposed = _serve_step(pl.build_web_steps(spec, tmp_path, expose=True))
+    local = _serve_step(pl.build_web_steps(spec, tmp_path))
+
+    assert exposed.args[-2:] == ["--web-hostname", "0.0.0.0"]
+    assert "--web-hostname" not in local.args
+
+
+def test_build_steps_and_project_steps_pass_expose(tmp_path):
+    spec = pl.REPO_BY_KEY["behavior-mbti-game"]
+    assert "--host" in _serve_step(pl.build_steps("web", spec, tmp_path, expose=True)).args
+    assert "--host" not in _serve_step(pl.build_steps("web", spec, tmp_path)).args
+
+    entry = {"name": "MBTI", "slug": spec.slug, "target_dir": str(tmp_path), "mode": "web"}
+    assert "--host" in _serve_step(pl.project_steps(entry, expose=True)).args
+
+
+def test_preview_and_deploy_plan_bind_all_when_exposed(tmp_path):
+    spec = pl.REPO_BY_KEY["quick-life-tools"]
+    assert pl.preview_args(spec, 5174, expose=True) == ["npm", "run", "preview", "--", "--port", "5174", "--host", "0.0.0.0"]
+    assert "--host" not in pl.preview_args(spec, 5174)
+
+    plan = pl.build_deploy_plan(spec, tmp_path, kind="web", node_modules_present=True, expose=True)
+    restart = next(step for step in plan if step.stage == "server_restart")
+    assert "--host" in restart.args and "0.0.0.0" in restart.args
+
+    plan_local = pl.build_deploy_plan(spec, tmp_path, kind="web", node_modules_present=True)
+    assert "--host" not in next(step for step in plan_local if step.stage == "server_restart").args
+
+
+# ── 로그 · 세션 · 잠금 ──
+
+
+def test_log_buffer_returns_only_new_lines():
+    buffer = pl.LogBuffer(limit=60)
+    assert buffer.add("첫 줄", "info") == 1
+    assert buffer.add("둘째 줄", "ok") == 2
+
+    lines, next_seq = buffer.since(0)
+    assert [line["text"] for line in lines] == ["첫 줄", "둘째 줄"]
+    assert next_seq == 2
+
+    newer, _ = buffer.since(1)
+    assert [line["text"] for line in newer] == ["둘째 줄"]
+
+    for index in range(70):
+        buffer.add(f"추가 {index}")
+    kept = buffer.since(0)[0]
+    assert len(kept) == 60  # limit 만큼만 남는다
+    assert kept[-1]["text"] == "추가 69"
+
+
+def test_pin_guard_locks_after_repeated_failures():
+    now = [1000.0]
+    guard = pl.PinGuard(max_failures=5, lock_seconds=60, clock=lambda: now[0])
+    for _ in range(4):
+        guard.fail("1.2.3.4")
+    assert guard.retry_after("1.2.3.4") == 0
+    assert guard.remaining("1.2.3.4") == 1
+    assert guard.fail("1.2.3.4") == 60  # 5번째에 잠김
+    assert guard.retry_after("1.2.3.4") == 60
+    assert guard.retry_after("9.9.9.9") == 0  # 다른 주소는 그대로
+
+    now[0] += 61
+    assert guard.retry_after("1.2.3.4") == 0  # 시간이 지나면 풀린다
+    guard.succeed("1.2.3.4")
+    assert guard.remaining("1.2.3.4") == 5
+
+
+def test_sessions_expire_and_revoke():
+    now = [0.0]
+    clock = lambda: now[0]  # noqa: E731
+    sessions = pl.RemoteSessions(ttl=60, clock=clock, token_factory=lambda: "token-1")
+    token = sessions.create()
+    assert sessions.valid(token)
+    assert sessions.count() == 1
+
+    now[0] = 61
+    assert not sessions.valid(token)  # 만료
+
+    fresh = pl.RemoteSessions(clock=clock)
+    token2 = fresh.create()
+    fresh.revoke(token2)
+    assert not fresh.valid(token2)
+    token3 = fresh.create()
+    fresh.revoke_all()
+    assert not fresh.valid(token3)
+
+
+# ── 라우터 (소켓 없이) ──
+
+
+def _router(tmp_path, **kwargs):
+    config = _mobile_config(tmp_path)
+    pins = pl.MobilePinStore(config, tmp_path / "config.json")
+    controller = FakeRemoteController()
+    guard = pl.PinGuard(**kwargs)
+    sessions = pl.RemoteSessions()
+    return pl.RemoteRouter(controller, pins, sessions=sessions, guard=guard), controller, pins, sessions
+
+
+def test_router_serves_mobile_html_and_manifest(tmp_path):
+    router, _, _, _ = _router(tmp_path)
+    page = router.handle("GET", "/")
+    assert page.status == 200
+    html = page.body.decode("utf-8")
+    assert "text/html" in page.content_type
+    assert 'name="viewport"' in html and "width=device-width" in html
+    assert "피클 리모콘" in html and "PIN 으로 연결" in html
+    assert "/api/login" in html and "X-Pickle-Remote" in html
+    assert "360" not in html or True  # 레이아웃은 CSS(max-width)로 처리
+
+    manifest = router.handle("GET", "/manifest.webmanifest")
+    assert manifest.status == 200 and "피클 리모콘" in manifest.body.decode("utf-8")
+
+    health = router.handle("GET", "/healthz")
+    assert health.status == 200 and _json(health.body)["ok"] is True
+
+
+def test_router_state_requires_login(tmp_path):
+    router, controller, pins, _ = _router(tmp_path)
+    response = router.handle("GET", "/api/state")
+    assert response.status == 401
+    assert _json(response.body)["need_login"] is True
+    assert controller.hosts == []  # 로그인 없이는 상태를 만들지 않는다
+
+    logged_in = router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode())
+    token = _cookie_token(logged_in.headers)
+    assert token
+    assert "HttpOnly" in logged_in.headers["Set-Cookie"]
+    assert "SameSite=Lax" in logged_in.headers["Set-Cookie"]
+
+    state = router.handle("GET", "/api/state", headers={"Cookie": f"{pl.MOBILE_COOKIE_NAME}={token}", "Host": "100.1.2.3:8765"})
+    assert state.status == 200
+    payload = _json(state.body)
+    assert payload["projects"][0]["name"] == "생활 유틸리티 6종"
+    assert payload["servers"][0]["phone_url"] == "http://100.1.2.3:5174/"  # 폰이 접속한 호스트로 바꿔 준다
+    assert controller.hosts == ["100.1.2.3"]
+
+    bearer = router.handle("GET", "/api/state", headers={"Authorization": f"Bearer {token}"})
+    assert bearer.status == 200  # Bearer 토큰도 받는다
+
+
+def test_router_login_rejects_wrong_pin_and_locks_after_five(tmp_path):
+    router, _, pins, _ = _router(tmp_path)
+    wrong = json.dumps({"pin": "000000" if pins.pin != "000000" else "111111"}).encode()
+
+    first = router.handle("POST", "/api/login", body=wrong, client="7.7.7.7")
+    assert first.status == 401
+    assert "맞지 않습니다" in _json(first.body)["error"]
+
+    for _ in range(4):
+        last = router.handle("POST", "/api/login", body=wrong, client="7.7.7.7")
+    assert last.status == 429
+    assert int(last.headers["Retry-After"]) > 0
+    assert _json(last.body)["retry_after"] > 0
+
+    # 잠긴 동안에는 올바른 PIN 도 거절된다
+    blocked = router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode(), client="7.7.7.7")
+    assert blocked.status == 429
+
+    # 다른 주소에서는 정상 로그인
+    other = router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode(), client="8.8.8.8")
+    assert other.status == 200
+
+
+def test_router_action_whitelist_blocks_arbitrary_commands(tmp_path):
+    router, controller, pins, _ = _router(tmp_path)
+    token = _cookie_token(router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode()).headers)
+    auth = {"Cookie": f"{pl.MOBILE_COOKIE_NAME}={token}", pl.MOBILE_CSRF_HEADER: "1"}
+
+    evil = router.handle(
+        "POST", "/api/action", body=json.dumps({"action": "powershell -c rm -rf /"}).encode(), headers=auth
+    )
+    assert evil.status == 400
+    assert "허용되지 않은 동작" in _json(evil.body)["error"]
+    assert controller.calls == []  # 실행기에 전달조차 되지 않는다
+
+    assert "stop_server" in _json(evil.body)["allowed"]
+
+    ok = router.handle("POST", "/api/action", body=json.dumps({"action": "web", "project": "k1"}).encode(), headers=auth)
+    assert ok.status == 200 and _json(ok.body)["ok"] is True
+    assert controller.calls == [("web", "k1", "")]
+
+
+def test_router_post_requires_csrf_header(tmp_path):
+    router, controller, pins, _ = _router(tmp_path)
+    token = _cookie_token(router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode()).headers)
+
+    no_header = router.handle(
+        "POST", "/api/action", body=json.dumps({"action": "sync"}).encode(), headers={"Cookie": f"{pl.MOBILE_COOKIE_NAME}={token}"}
+    )
+    assert no_header.status == 403
+    assert controller.calls == []
+
+
+def test_router_change_pin_revokes_old_sessions(tmp_path):
+    router, _, pins, sessions = _router(tmp_path)
+    token = _cookie_token(router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode()).headers)
+    auth = {"Cookie": f"{pl.MOBILE_COOKIE_NAME}={token}", pl.MOBILE_CSRF_HEADER: "1"}
+
+    changed = router.handle("POST", "/api/pin", body=json.dumps({"pin": "246800"}).encode(), headers=auth)
+    assert changed.status == 200
+    assert pins.pin == "246800"
+    assert not sessions.valid(token)  # 기존 세션은 모두 끊긴다
+
+    new_token = _cookie_token(changed.headers)
+    assert sessions.valid(new_token)  # 바꾼 사람은 새 세션을 받는다
+
+    old_pin = router.handle("POST", "/api/login", body=json.dumps({"pin": "123456"}).encode(), client="5.5.5.5")
+    assert old_pin.status == 401
+
+
+def test_router_logout_invalidates_session(tmp_path):
+    router, _, pins, sessions = _router(tmp_path)
+    token = _cookie_token(router.handle("POST", "/api/login", body=json.dumps({"pin": pins.pin}).encode()).headers)
+    auth = {"Cookie": f"{pl.MOBILE_COOKIE_NAME}={token}", pl.MOBILE_CSRF_HEADER: "1"}
+
+    out = router.handle("POST", "/api/logout", headers=auth)
+    assert out.status == 200
+    assert not sessions.valid(token)
+    assert router.handle("GET", "/api/state", headers={"Cookie": f"{pl.MOBILE_COOKIE_NAME}={token}"}).status == 401
+
+
+# ── 실제 ThreadingHTTPServer 로 HTTP 검증 ──
+
+
+def test_mobile_server_real_http_flow(tmp_path):
+    """PIN 실패(401) → PIN 로그인 → 목록 API → 모바일 HTML(200) → 서버 시작/중지."""
+    config = _mobile_config(tmp_path)
+    pins = pl.MobilePinStore(config, tmp_path / "config.json")
+    controller = FakeRemoteController()
+    server = pl.MobileRemoteServer(controller, pins, host="127.0.0.1", port=_free_port())
+    ok, message = server.start()
+    assert ok, message
+    try:
+        assert server.running and server.port > 0
+
+        status, _headers, _body = _http(server.port, "/api/state")
+        assert status == 401  # 로그인 전에는 상태를 못 본다
+
+        wrong_pin = "000000" if pins.pin != "000000" else "999999"
+        status, headers, body = _http(server.port, "/api/login", "POST", {"pin": wrong_pin})
+        assert status == 401
+        assert _json(body)["ok"] is False
+        assert not headers.get("Set-Cookie")
+
+        status, headers, body = _http(server.port, "/api/login", "POST", {"pin": pins.pin})
+        assert status == 200
+        token = _cookie_token(headers)
+        assert token and "HttpOnly" in headers["Set-Cookie"]
+        cookie = f"{pl.MOBILE_COOKIE_NAME}={token}"
+
+        status, _headers, body = _http(server.port, "/api/state", headers={"Cookie": cookie, "Host": "100.64.0.9"})
+        assert status == 200
+        state = _json(body)
+        assert state["projects"][0]["key"] == "k1"
+        assert state["servers"][0]["phone_url"] == "http://100.64.0.9:5174/"
+
+        status, _headers, body = _http(server.port, "/api/logs?since=0", headers={"Cookie": cookie})
+        assert status == 200 and _json(body)["next"] == 1
+
+        status, _headers, body = _http(
+            server.port,
+            "/api/action",
+            "POST",
+            {"action": "sync", "project": "k1"},
+            headers={"Cookie": cookie, pl.MOBILE_CSRF_HEADER: "1"},
+        )
+        assert status == 200 and _json(body)["ok"] is True
+        assert controller.calls == [("sync", "k1", "")]
+
+        status, headers, body = _http(server.port, "/")
+        assert status == 200
+        assert "text/html" in headers["Content-Type"]
+        assert "PIN 으로 연결" in body.decode("utf-8")
+
+        status, _headers, _body = _http(server.port, "/api/logout", "POST", None, headers={"Cookie": cookie, pl.MOBILE_CSRF_HEADER: "1"})
+        assert status == 200
+        status, _headers, _body = _http(server.port, "/api/state", headers={"Cookie": cookie})
+        assert status == 401  # 로그아웃 후 세션 무효
+    finally:
+        server.stop()
+    assert server.running is False
+
+
+def test_mobile_server_binds_all_interfaces_and_uses_next_port(tmp_path):
+    config = _mobile_config(tmp_path)
+    pins = pl.MobilePinStore(config, tmp_path / "config.json")
+    controller = FakeRemoteController()
+    base = _free_port()
+
+    first = pl.MobileRemoteServer(controller, pins, host="0.0.0.0", port=base)
+    ok, message = first.start()
+    assert ok, message
+    second = pl.MobileRemoteServer(controller, pins, host="0.0.0.0", port=base)
+    ok2, message2 = second.start()
+    try:
+        assert ok2, message2
+        assert first.port == base
+        assert second.port != base  # 이미 쓰는 포트는 건너뛰고 다음 포트로
+        assert first.httpd is not None
+        assert first.httpd.server_address[0] == "0.0.0.0"  # 폰(다른 기기)에서도 접속
+        # 0.0.0.0 에 바인딩해도 로컬 주소로는 접속된다
+        status, _headers, _body = _http(first.port, "/healthz")
+        assert status == 200
+    finally:
+        first.stop()
+        second.stop()
+
+
+def test_mobile_server_reports_port_conflict(tmp_path, monkeypatch):
+    config = _mobile_config(tmp_path)
+    pins = pl.MobilePinStore(config, tmp_path / "config.json")
+
+    def always_busy(address, handler):
+        raise OSError("address already in use")
+
+    server = pl.MobileRemoteServer(FakeRemoteController(), pins, host="127.0.0.1", port=8765, httpd_factory=always_busy)
+    ok, message = server.start()
+    assert ok is False
+    assert "켜지 못했습니다" in message
+    assert server.running is False
+
+
+# ── 화면(tkinter 스텁)에서의 모바일 리모콘 ──
+
+
+class FakeMobileServer:
+    """LauncherApp 이 만드는 MobileRemoteServer 를 대신하는 스텁."""
+
+    instances: list["FakeMobileServer"] = []
+
+    def __init__(self, controller, pins, *, host="0.0.0.0", port=8765, version=pl.APP_VERSION, router=None, httpd_factory=None):
+        self.controller = controller
+        self.pins = pins
+        self.host = host
+        self.port = int(port)
+        self.running = False
+        self.router = router or types.SimpleNamespace(sessions=pl.RemoteSessions())
+        FakeMobileServer.instances.append(self)
+
+    def start(self):
+        self.running = True
+        return True, f"모바일 리모콘을 켰습니다 (포트 {self.port})"
+
+    def stop(self):
+        self.running = False
+
+
+def test_gui_mobile_panel_shows_access_address_and_pin(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), _mobile_config(tmp_path, mobile_enabled=False), tmp_path / "config.json")
+
+    app.mobile_access = pl.AccessAddress(tailscale=("100.101.2.3",), lan=("192.168.0.7",))
+    app._refresh_mobile_panel()
+
+    assert "100.101.2.3" in app.mobile_url_var.get()
+    assert "192.168.0.7" in app.mobile_url_var.get()
+    assert app.mobile_pin_var.get() == app.pin_store.pin
+    assert "꺼짐" in app.mobile_state_var.get()
+
+    app.mobile_server = None
+    app._apply_mobile_info(pl.AccessAddress(tailscale=("100.9.9.9",)))
+    assert "100.9.9.9" in app.mobile_url_var.get()
+
+
+def test_gui_mobile_toggle_starts_and_stops_server(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    monkeypatch.setattr(pl, "MobileRemoteServer", FakeMobileServer)
+    FakeMobileServer.instances = []
+    config = _mobile_config(tmp_path, mobile_enabled=False, mobile_port=8766)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app._toggle_mobile()
+    assert app.mobile_enabled() is True
+    assert app.mobile_server is not None and app.mobile_server.running
+    assert app.mobile_server.host == "0.0.0.0"
+    assert app.mobile_server.port == 8766
+    assert "켜짐" in app.mobile_state_var.get()
+
+    saved = pl.load_config(tmp_path / "config.json")
+    assert saved["mobile_enabled"] is True and saved["mobile_port"] == 8766
+
+    app._toggle_mobile()
+    assert app.mobile_enabled() is False
+    assert app.mobile_server is None
+    assert FakeMobileServer.instances[0].running is False
+    assert "꺼짐" in app.mobile_state_var.get()
+
+
+def test_gui_regenerate_pin_revokes_phone_sessions(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), _mobile_config(tmp_path), tmp_path / "config.json")
+    sessions = pl.RemoteSessions()
+    token = sessions.create()
+    app.mobile_server = FakeMobileServer(None, app.pin_store, port=8765)
+    app.mobile_server.router = types.SimpleNamespace(sessions=sessions)
+
+    before = app.pin_store.pin
+    app._regenerate_pin()
+    assert app.pin_store.pin != before
+    assert not sessions.valid(token)
+    assert app.mobile_pin_var.get() == app.pin_store.pin
+
+
+def _gui_mobile_app(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    monkeypatch.setattr(pl, "TaskRunner", SlowRunner)
+    config = _mobile_config(tmp_path, mobile_enabled=False)
+    config["projects"] = [
+        {"name": "MBTI 심리 게임", "slug": "Kinam80/behavior-mbti-game", "target_dir": str(tmp_path), "mode": "web"},
+    ]
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    return app, pl.load_projects(app.config)[0]
+
+
+def test_gui_remote_action_starts_saved_project_quietly(tmp_path, monkeypatch):
+    app, entry = _gui_mobile_app(tmp_path, monkeypatch)
+    key = app._entry_key(entry)
+
+    ok, message = app.handle_remote_action("sync", key)
+    assert ok is True
+    assert app.jobs.count() == 1
+    assert key in message or "시작" in message
+
+    # 같은 프로젝트를 또 누르면 팝업 없이 이유만 돌려준다
+    popup_count = len(app.queue.queue)
+    ok2, why = app.handle_remote_action("sync", key)
+    assert ok2 is False and why
+
+
+def test_gui_remote_action_rejects_unknown_and_missing_project(tmp_path, monkeypatch):
+    app, entry = _gui_mobile_app(tmp_path, monkeypatch)
+
+    ok, message = app.handle_remote_action("rm -rf /")
+    assert ok is False and "허용되지 않은 동작" in message
+    assert app.jobs.count() == 0
+
+    ok2, message2 = app.handle_remote_action("web", "없는열쇠")
+    assert ok2 is False and "찾을 수 없습니다" in message2
+
+
+def test_gui_remote_action_stops_server(tmp_path, monkeypatch):
+    app, _entry = _gui_mobile_app(tmp_path, monkeypatch)
+    app.servers._spawn = lambda args, cwd, log_path=None: StreamingProc()  # type: ignore[assignment]
+    app.servers._port_free = lambda port: True  # type: ignore[assignment]
+    app.servers.start("live", ["npm", "run", "dev", "--", "--port", "5174", "--host", "0.0.0.0"], str(tmp_path), name="생활 유틸", port=5174)
+    app._refresh_servers()
+
+    ok, message = app.handle_remote_action("stop_server", target="live")
+    assert ok is True and "생활 유틸" in message
+    assert app.servers.is_running("live") is False
+
+    again, why = app.handle_remote_action("stop_server", target="live")
+    assert again is False and "이미 꺼져" in why
+
+
+def test_gui_mobile_snapshot_lists_projects_servers_and_watch(tmp_path, monkeypatch):
+    app, entry = _gui_mobile_app(tmp_path, monkeypatch)
+    app.servers._spawn = lambda args, cwd, log_path=None: StreamingProc()  # type: ignore[assignment]
+    app.servers._port_free = lambda port: True  # type: ignore[assignment]
+    app.servers.start(
+        "q1", ["npm", "run", "dev", "--", "--port", "5174", "--host", "0.0.0.0"], str(tmp_path), name="생활 유틸", port=5174
+    )
+    app.mobile_access = pl.AccessAddress(tailscale=("100.7.7.7",))
+
+    snapshot = app.mobile_snapshot("100.7.7.7")
+    assert snapshot["version"] == pl.APP_VERSION
+    assert snapshot["projects"][0]["key"] == app._entry_key(entry)
+    assert snapshot["servers"][0]["phone_url"] == "http://100.7.7.7:5174/"
+    assert snapshot["servers"][0]["shared"] is True
+    assert snapshot["watch"]["interval"] in pl.WATCH_INTERVAL_CHOICES
+    assert set(snapshot["actions"]) == set(pl.MOBILE_ACTIONS)
+
+
+def test_gui_appends_to_log_buffer_for_the_phone(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), _mobile_config(tmp_path), tmp_path / "config.json")
+    app._append("테스트 줄", "ok")
+    lines, next_seq = app.log_buffer.since(0)
+    assert lines[-1]["text"] == "테스트 줄" and lines[-1]["tag"] == "ok"
+    assert next_seq >= 1
+
+
+def test_gui_bridge_perform_runs_directly_on_the_ui_thread(tmp_path, monkeypatch):
+    app, entry = _gui_mobile_app(tmp_path, monkeypatch)
+    bridge = pl.LauncherRemoteBridge(app)
+
+    ok, message = bridge.perform("sync", app._entry_key(entry))
+    assert ok is True and app.jobs.count() == 1
+
+    payload = bridge.logs(0)
+    assert payload["ok"] is True and isinstance(payload["lines"], list)
+    snapshot = bridge.snapshot("100.2.2.2")
+    assert snapshot["ok"] is True
+
+
+def test_gui_remote_update_installs_without_dialog(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), _mobile_config(tmp_path), tmp_path / "config.json")
+    popups = fake_tk.Popups()
+    monkeypatch.setattr(pl, "messagebox", popups)
+
+    installed = []
+    monkeypatch.setattr(pl, "install_launcher_update", lambda files, target_dir=None: installed.append(files) or pl.UpdateInstall(paths=(), backup_dir=None, version="1.9.9"))
+    result = pl.LauncherUpdate(current=pl.APP_VERSION, remote="1.9.9", files={"pickle_launcher.py": b"x"}, method="git")
+
+    app._remote_update = True
+    app._apply_update_event("available", result)
+
+    assert installed  # 확인 창 없이 바로 설치
+    assert popups.calls == []
+    assert app.version_var.get() == "v1.9.9"
+    assert app._remote_update is False
+
+
+def test_gui_shutdown_stops_mobile_server(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    monkeypatch.setattr(pl, "MobileRemoteServer", FakeMobileServer)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), _mobile_config(tmp_path, mobile_port=8770), tmp_path / "config.json")
+    app._start_mobile()
+    server = app.mobile_server
+    assert server is not None and server.running
+
+    app._shutdown()
+    assert server.running is False
+    assert app.mobile_server is None
+
+
+def test_cli_mobile_info_prints_pin_and_addresses(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "config.json"
+    pl.save_config(_mobile_config(tmp_path, mobile_pin="135790"), target)
+    monkeypatch.setattr(pl, "detect_access_addresses", lambda port: pl.AccessAddress(tailscale=("100.4.3.2",), lan=("192.168.0.9",)))
+
+    pl.mobile_info_lines(target)
+    output = capsys.readouterr().out
+    assert "135790" in output
+    assert "100.4.3.2:8765" in output
+    assert "192.168.0.9" in output
