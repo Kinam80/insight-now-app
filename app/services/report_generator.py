@@ -1362,19 +1362,13 @@ def generate_and_upload_report(
             "category": REPORT_CATEGORY,
             "is_published": True,
             "access_type": post_access.ACCESS_POINTS,
-            "point_cost": post_access.point_cost(),
             "author_id": os.getenv("SYSTEM_AUTHOR_ID", DEFAULT_AUTHOR_ID),
             "published_at": datetime.now(timezone.utc).isoformat(),
         }
-        try:
-            inserted = client.table("analysis_posts").insert(data).execute()
-        except Exception as exc:  # noqa: BLE001
-            # `analysis_posts.point_cost` 컬럼이 아직 없는 DB에서만 컬럼을 빼고 다시 넣습니다.
-            message = str(exc)
-            if "point_cost" not in message and "PGRST204" not in message:
-                raise
-            data.pop("point_cost", None)
-            inserted = client.table("analysis_posts").insert(data).execute()
+        # `point_cost` 컬럼이 아직 없는 DB(운영 초기 상태)에서는 가격을 환경변수 기본값으로 씁니다.
+        if post_access.supports_point_cost(client):
+            data["point_cost"] = post_access.point_cost()
+        inserted = client.table("analysis_posts").insert(data).execute()
         created = (inserted.data or [data])[0]
         # 정정 발행: 같은 날 같은 회차의 기존 글은 삭제하지 않고 피드에서만 내립니다.
         retracted = 0

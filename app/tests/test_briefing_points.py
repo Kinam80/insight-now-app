@@ -184,6 +184,7 @@ def _setup(monkeypatch):
     reset()
     posts_router.supabase = DB
     post_access.supabase = DB
+    post_access.reset_probe()
     monkeypatch.setenv("BRIEFING_POINT_COST", "10")
 
 
@@ -238,6 +239,7 @@ def test_new_briefing_is_published_as_points_paid(monkeypatch):
 
 def test_publish_survives_missing_point_cost_column(monkeypatch):
     DB.post_point_cost_column = False
+    post_access.reset_probe()
     monkeypatch.setattr(report_generator, "_now_kst", lambda: NOW)
     monkeypatch.setattr(report_generator, "_gemini_client", _fake_gemini)
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: DB)
