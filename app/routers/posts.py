@@ -239,12 +239,13 @@ def unlock_post(post_id: str, account: Account = Depends(get_active_account)):
     post = _post_row(post_id)
 
     if not post_access.requires_point_unlock(post):
+        # 무료 글이면 그대로, 프리미엄·단건 결제 글은 본문 없이 권한 안내만 돌려줍니다.
         return {
             "status": "not_charged",
             "charged": 0,
             "balance": points.balance(account),
             "post": post_access.view_for(post, account),
-            "message": "포인트 없이 열람할 수 있는 글입니다.",
+            "message": "포인트로 열 수 있는 글이 아닙니다.",
         }
 
     try:

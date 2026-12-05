@@ -297,7 +297,20 @@ def view_for(post: dict[str, Any], account: Account | None = None) -> dict[str, 
         }
 
     if access == ACCESS_SINGLE:
-        return base
+        # 단건 결제(Toss) 글은 구매 확인을 라우터에서 먼저 합니다. 여기서는
+        # 본문을 돌려주지 않아 `/unlock` 같은 다른 경로로 우회할 수 없게 합니다.
+        return {
+            "id": post.get("id"),
+            "title": post.get("title"),
+            "preview": post.get("preview"),
+            "category": post.get("category"),
+            "published_at": post.get("published_at"),
+            "access_type": access,
+            "single_price": post.get("single_price"),
+            "is_locked": True,
+            "is_unlocked": False,
+            "message": "단건 결제가 필요한 콘텐츠입니다.",
+        }
 
     cost = cost_for(post)
     if premium_allowed(account):
