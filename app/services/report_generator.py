@@ -1352,17 +1352,26 @@ def generate_and_upload_report(
         if not report["title"].startswith(title_prefix):
             report["title"] = f"{title_prefix} {report['title']}"[:120]
 
+        # 일일 브리핑은 리워드 포인트로 여는 유료 글로 발행합니다.
+        from app.services import post_access
+
         data = {
             "title": report["title"],
             "preview": report["preview"],
             "content": report["content"],
             "category": REPORT_CATEGORY,
             "is_published": True,
-            "access_type": "free",
+            "access_type": post_access.ACCESS_POINTS,
+            "point_cost": post_access.point_cost(),
             "author_id": os.getenv("SYSTEM_AUTHOR_ID", DEFAULT_AUTHOR_ID),
             "published_at": datetime.now(timezone.utc).isoformat(),
         }
-        inserted = client.table("analysis_posts").insert(data).execute()
+        try:
+            inserted = client.table("analysis_posts").insert(data).execute()
+        except Exception:
+            # `analysis_posts.point_cost` 컬럼이 아직 없는 DB: 가격은 환경변수 기본값을 씁니다.
+            data.pop("point_cost", None)
+            inserted = client.table("analysis_posts").insert(data).execute()
         created = (inserted.data or [data])[0]
         # 정정 발행: 같은 날 같은 회차의 기존 글은 삭제하지 않고 피드에서만 내립니다.
         retracted = 0
@@ -1374,6 +1383,11 @@ def generate_and_upload_report(
             if retracted:
                 _log(f"정정 발행으로 기존 브리핑 {retracted}건을 피드에서 내렸습니다.")
         hidden_placeholders = _hide_legacy_placeholder_reports(client)
+        # 이미 무료로 발행된 지난 브리핑도 유료 정책으로 정리합니다(멱등).
+        try:
+            briefing_policy = post_access.apply_paid_policy(client)
+        except Exception as exc:  # noqa: BLE001 - 정책 정리가 발행 결과를 막지 않습니다.
+            briefing_policy = {"updated": 0, "error_type": type(exc).__name__}
         provider = str(report.get("provider") or "gemini")
         provider_family = provider.split(":", 1)[0]
         return {
@@ -1394,6 +1408,7 @@ def generate_and_upload_report(
                 "unverified_numbers_after_repair", []
             ),
             "hidden_placeholder_reports": hidden_placeholders,
+            "briefing_policy": briefing_policy,
         }
     except Exception as exc:
         return {"status": "failed", "error_type": type(exc).__name__}

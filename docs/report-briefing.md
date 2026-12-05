@@ -55,8 +55,37 @@
 
 ```bash
 python -m pytest app/tests/test_report_generator.py -q   # 프롬프트·회차·수치 검증
+python -m pytest app/tests/test_briefing_points.py -q     # 포인트 유료 열람 검증
 gh workflow run daily_report.yml -f edition=pre_open     # 수동 발행
 ```
 
 발행 결과는 `GET /api/posts/feed/latest`(제목·미리보기)와 `GET /api/posts/{id}`(본문)로
 확인합니다. 자동화 상태는 관리자 콘솔의 `/api/admin/automation/status`에서 볼 수 있습니다.
+
+## 리워드 포인트 유료 열람 (2026-12-05~)
+
+브리핑은 무료가 아니라 **리워드 포인트로 여는 글**입니다. 정책은
+`app/services/post_access.py` 한곳에서 관리합니다.
+
+| 항목 | 값 |
+| --- | --- |
+| 접근 유형 | `access_type = "points"` (신규 발행분) |
+| 가격 | `point_cost` 컬럼, 없으면 환경변수 `BRIEFING_POINT_COST` (기본 **10P**) |
+| 차감 기록 | `point_ledger` 1건(`action="post_unlock"`, 음수 델타) |
+| 중복 차감 방지 | `dedupe_key = post_unlock:<account_key>:<post_id>` 유니크 인덱스 |
+| 재열람 | 원장에 기록이 있으면 차감 없음 |
+| 무료 열람 | 관리자·프리미엄(구독/부여) 계정 |
+| 잠금 화면 | 제목 · 미리보기(2문장) · 본문 `## 30초 요약` 2~3줄(`teaser`) · 가격 |
+
+- **기존 발행분도 잠깁니다.** 잠금 판정은 저장된 `access_type`이 아니라 레포트
+  카테고리(`레포트`)·회차 접두사(`[장시작 전]`·`[장중]`·`[장마감]`·`[휴장일]`)로 하므로
+  배포 즉시 최신 `[휴장일]` 브리핑까지 같은 정책이 적용됩니다. 저장값은 발행 때마다
+  `apply_paid_policy()`가 `access_type="free"`인 레포트를 `points`로 정리합니다.
+- 가격 근거: 보상형 광고 1편 5P·하루 25P, 출석 10P, 글 20P인 앱 보상 구조에서
+  하루 3회 브리핑(장전·장중·장마감)을 모두 열어도 30P로 하루 적립 한도 안에서
+  감당됩니다. 그래서 5P(광고 1편)보다 10P가 적정하다고 판단했습니다.
+- `analysis_posts.point_cost` 컬럼이 아직 없어도 동작합니다(컬럼 누락 시 환경변수
+  기본값 사용). 컬럼을 만들려면 `supabase_phase6_briefing_points.sql`을 실행하세요.
+- 앱: 홈 카드에 자물쇠·`NP` 배지, 상세 잠금 화면에서 `NP로 지금 열기`(원터치).
+  402(포인트 부족)면 필요한 포인트·현재 잔액을 안내합니다.
+

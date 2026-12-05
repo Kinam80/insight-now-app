@@ -25,6 +25,7 @@ class ApiConstants {
       '$baseUrl/api/posts/feed/latest'; // 홈 전용 레포트 피드
 
   static const String postsDetailEndpoint = '$baseUrl/api/posts/';
+  static const String postsUnlockEndpoint = '$baseUrl/api/posts/'; // + {id}/unlock
   static const String createPostEndpoint = '$baseUrl/api/posts/admin/create';
 
   // --- 결제 API ---

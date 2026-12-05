@@ -434,3 +434,16 @@ async def run_automation_job(
 @router.get("/")
 def read_admin(_: dict = Depends(require_admin)):
     return {"status": "success", "message": "관리자 콘솔 권한이 확인되었습니다."}
+
+
+@router.post("/posts/briefing-paid-policy")
+def apply_briefing_paid_policy(_: dict = Depends(require_admin)):
+    """이미 무료로 발행된 일일 브리핑을 포인트 유료 정책으로 정리합니다(멱등)."""
+    from app.services import post_access
+
+    result = post_access.apply_paid_policy(supabase)
+    return {
+        "status": "success",
+        "message": "무료로 남아 있던 브리핑을 포인트 유료로 전환했습니다.",
+        **result,
+    }
