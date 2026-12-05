@@ -28,7 +28,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterable
 
 from app.database import supabase_admin as supabase
 from app.services.points import Account, account_status_value, ACCOUNT_BLOCKED
@@ -300,6 +300,48 @@ def wager_used_today(account: Account) -> int:
             continue
         total += max(0, int(row.get("wager") or 0))
     return total
+
+
+def action_events(
+    account: Account,
+    actions: Iterable[str],
+    *,
+    since: datetime | None = None,
+    limit: int = 400,
+) -> list[dict[str, Any]]:
+    """특정 action으로 남긴 칩 원장 기록을 최신순으로 돌려줍니다.
+
+    아레나 도전권처럼 **칩 변동이 없는 표식(delta 0)** 도 이 원장에 남깁니다.
+    잔액은 delta 합으로만 계산하므로 delta 0 기록은 칩 경제에 영향을 주지 않으면서
+    서버 재시작 후에도 남는 감사 기록이 됩니다.
+    """
+    wanted = sorted({str(action) for action in actions if action})
+    if not wanted:
+        return []
+    if storage_mode() == MODE_LEDGER:
+        try:
+            query = (
+                supabase.table(CHIP_TABLE)
+                .select("action,created_at,metadata,session_id")
+                .eq("account_key", account.key)
+                .in_("action", wanted)
+            )
+            if since is not None:
+                query = query.gte("created_at", since.isoformat())
+            rows = query.order("created_at", desc=True).limit(int(limit)).execute().data or []
+            return [dict(row) for row in rows]
+        except Exception:  # noqa: BLE001 - 일시 오류는 메모리 기록으로 보완
+            pass
+    rows = []
+    for row in _mem(account.key).rows:
+        if row.get("action") not in wanted:
+            continue
+        created = _parse_time(row.get("created_at"))
+        if since is not None and (created is None or created < since):
+            continue
+        rows.append(dict(row))
+    rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    return rows[: int(limit)]
 
 
 def daily_status(account: Account) -> dict[str, Any]:

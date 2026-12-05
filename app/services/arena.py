@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import threading
 import time
@@ -211,13 +212,35 @@ MISS_RATE = 0.10
 DAMAGE_SCALE = 1.9
 DAMAGE_VARIANCE = 0.25
 # 승리 보상 배율은 상대가 강할수록 커지도록 매 대전마다 계산합니다.
-# 기대 환수율 94%를 목표로 하되, 배율이 1.0 아래로 내려가지는 않습니다.
-# (배율 = max(1.0, 0.94 / 예상 승률) → 어떤 장비 조합에서도 기대값이 1.0배를 넘지 않습니다.)
+#   배율 = (기대 환수율 목표 - 무승부 확률) / 예상 승률
+# 무승부는 원금을 돌려주므로 그만큼 승리 배율에서 빼야 기대값이 정확히 94%가 됩니다.
+# 상대가 아주 약해 예상 승률이 94%를 넘으면 배율이 1.0 아래(예: 0.95배)로 내려갑니다.
+# "이기면 무조건 이득"으로 두면 강한 캐릭터가 약한 봇을 상대로 칩을 계속 늘릴 수 있어,
+# 어떤 장비 조합에서도 기대 환수율이 94%(100% 미만, 하우스 유리)를 넘지 않게 고정합니다.
 REWARD_TARGET_RTP = 0.94
 REWARD_MAX_MULTIPLIER = 4.0
+# 배율 하한(안전장치). 0.94/예상승률은 승률이 1에 가까워도 0.50 아래로 내려가지 않습니다.
+REWARD_MIN_MULTIPLIER = 0.5
 ESTIMATION_SIMS = 240
 PVP_DRAW_PAYOUT = 1.0
 PVP_DAILY_PER_OPPONENT = 5
+
+# ---------------------------------------------------------------------------
+# 일일 도전 횟수(서버 기준 · KST 자정 초기화)
+# ---------------------------------------------------------------------------
+# 허수아비·AI·PvP 대전을 무제한으로 반복하면 기대 환수율이 100% 미만이어도
+# 시간만 들이면 칩을 계속 늘릴 수 있습니다(채굴). 그래서 대전 자체에 하루 한도를 둡니다.
+#   · 기본 무료 10회 + 광고 시청 1회당 +5회(하루 최대 5회 광고 = 최대 10+25회)
+#   · 사용/충전 기록은 칩 원장(`chip_ledger`)에 delta 0 표식으로 남깁니다.
+#     → 별도 테이블·마이그레이션 없이 서버 재시작에도 유지되고, dedupe 키로 중복이 막힙니다.
+#     → 잔액 합계(delta 합)에는 영향이 없어 칩 경제는 그대로입니다.
+DAILY_FREE_BATTLES = 10
+AD_REFILL_BATTLES = 5
+AD_REFILL_DAILY_MAX = 5
+AD_REFILL_COOLDOWN_SECONDS = 15
+QUOTA_BATTLE_ACTION = "arena_battle_entry"
+QUOTA_REFILL_ACTION = "arena_ad_refill"
+QUOTA_TIMEZONE = "Asia/Seoul"
 RATING_K = 24
 RATING_START = START_RATING
 
@@ -291,6 +314,44 @@ class DailyOpponentLimit(ArenaError):
     """같은 상대와의 하루 대전 횟수를 넘었습니다."""
 
 
+class DailyBattleLimit(ArenaError):
+    """오늘 아레나 도전 횟수를 모두 썼습니다(광고 충전 필요)."""
+
+    def __init__(self, status: dict[str, Any] | None = None) -> None:
+        self.status = status or {}
+        super().__init__(
+            "오늘 무료 도전 횟수를 모두 사용했어요. "
+            f"광고를 보고 도전권 +{AD_REFILL_BATTLES}회를 받아 보세요!"
+        )
+
+
+class AdRefillLimit(ArenaError):
+    """오늘 광고로 받을 수 있는 도전권 충전 횟수를 모두 썼습니다."""
+
+    def __init__(self, status: dict[str, Any] | None = None) -> None:
+        self.status = status or {}
+        super().__init__(
+            f"오늘 광고 충전은 {AD_REFILL_DAILY_MAX}회까지 가능합니다. "
+            "내일(KST 자정)에 다시 충전할 수 있어요."
+        )
+
+
+class AdRefillCooldown(ArenaError):
+    """광고 충전 요청이 너무 잦습니다."""
+
+    def __init__(self, retry_after: int, status: dict[str, Any] | None = None) -> None:
+        self.retry_after = max(1, int(retry_after))
+        self.status = status or {}
+        super().__init__(
+            f"광고 충전은 {AD_REFILL_COOLDOWN_SECONDS}초 간격으로 가능합니다. "
+            f"{self.retry_after}초 후에 다시 시도해 주세요."
+        )
+
+
+class DuplicateAdRefill(ArenaError):
+    """이미 도전권으로 바뀐 광고입니다."""
+
+
 # ---------------------------------------------------------------------------
 # 저장 상태
 # ---------------------------------------------------------------------------
@@ -349,6 +410,14 @@ def storage_detail() -> dict[str, Any]:
         "equipment_items": len(EQUIPMENT_CATALOG),
         "ai_bots": list(AI_BOTS),
         "enhance_max_level": ENHANCE_MAX_LEVEL,
+        "daily_battles": {
+            "free_per_day": DAILY_FREE_BATTLES,
+            "ad_refill_amount": AD_REFILL_BATTLES,
+            "ad_refill_daily_max": AD_REFILL_DAILY_MAX,
+            "ad_refill_cooldown_seconds": AD_REFILL_COOLDOWN_SECONDS,
+            "timezone": QUOTA_TIMEZONE,
+            "storage": "chip_ledger_delta0",
+        },
         "currency": "game_chips",
         "reward_points_used": False,
     }
@@ -371,6 +440,152 @@ def _item(item_id: str) -> dict[str, Any]:
     if item is None:
         raise UnknownEquipment(item_id)
     return item
+
+
+# ---------------------------------------------------------------------------
+# 일일 도전 횟수 · 광고 충전
+# ---------------------------------------------------------------------------
+
+
+def _kst_day_start_utc() -> datetime:
+    day = datetime.now(KST).date()
+    return datetime.combine(day, datetime.min.time(), tzinfo=KST).astimezone(timezone.utc)
+
+
+def _quota_rows(account: Account) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """오늘(KST) 사용한 도전권 기록과 광고 충전 기록을 최신순으로 돌려줍니다."""
+    since = _kst_day_start_utc()
+    battles = chips.action_events(account, [QUOTA_BATTLE_ACTION], since=since)
+    refills = chips.action_events(account, [QUOTA_REFILL_ACTION], since=since)
+    return battles, refills
+
+
+def daily_status(account: Account) -> dict[str, Any]:
+    """오늘 남은 아레나 도전 횟수와 광고 충전 상태입니다."""
+    battles, refills = _quota_rows(account)
+    used = len(battles)
+    refills_today = len(refills)
+    limit = DAILY_FREE_BATTLES + AD_REFILL_BATTLES * refills_today
+    remaining = max(0, limit - used)
+    cooldown = 0
+    if refills:
+        last = _parse(refills[0].get("created_at"))
+        if last is not None:
+            elapsed = (_now() - last).total_seconds()
+            cooldown = max(0, int(math.ceil(AD_REFILL_COOLDOWN_SECONDS - elapsed)))
+    refills_left = max(0, AD_REFILL_DAILY_MAX - refills_today)
+    return {
+        "date": datetime.now(KST).date().isoformat(),
+        "timezone": QUOTA_TIMEZONE,
+        "free_battles_per_day": DAILY_FREE_BATTLES,
+        "daily_battles_used": used,
+        "daily_battles_limit": limit,
+        "daily_battles_remaining": remaining,
+        "ad_refill_amount": AD_REFILL_BATTLES,
+        "ad_refills_today": refills_today,
+        "ad_refill_daily_max": AD_REFILL_DAILY_MAX,
+        "ad_refill_remaining": refills_left,
+        "ad_refill_cooldown_seconds": cooldown,
+        "ad_refill_available": refills_left > 0 and cooldown == 0,
+        "battle_limit_reached": remaining <= 0,
+    }
+
+
+def _consume_battle_ticket(
+    account: Account, battle_id: str, kind: str, *, opponent: str
+) -> dict[str, Any]:
+    """대전 1회분 도전권을 소모하고, 소모 후 상태를 돌려줍니다.
+
+    칩 원장에 delta 0 표식을 남기는 방식이라 별도 테이블 없이도 서버 재시작 뒤에도
+    횟수가 유지되고, 같은 battle_id(앱의 request_id)로는 한 번만 차감됩니다.
+    """
+    status = daily_status(account)
+    if status["daily_battles_remaining"] <= 0:
+        raise DailyBattleLimit(status)
+    try:
+        chips.append(
+            account,
+            0,
+            QUOTA_BATTLE_ACTION,
+            reason="아레나 도전권 사용",
+            game="arena",
+            session_id=battle_id,
+            stage="ticket",
+            dedupe_key=f"arena:{account.key}:ticket:{battle_id}",
+            metadata={"kind": kind, "opponent": opponent, "date": status["date"]},
+        )
+    except chips.DuplicateChipEntry:
+        raise ArenaError("이미 처리된 대전 요청입니다. 새로 도전해 주세요.") from None
+    return daily_status(account)
+
+
+def refill_with_ad(
+    account: Account, ad_session: str, ad_unit: str | None = None
+) -> dict[str, Any]:
+    """보상형 광고를 끝까지 본 뒤 도전권을 +5회 총전합니다.
+
+    · 같은 광고 시청(ad_session)으로는 한 번만 총전됩니다.
+    · 하루 최대 5회(최대 +25회), 연속 요청은 15초 쿨다운으로 막습니다.
+    """
+    session = " ".join(str(ad_session or "").split())
+    if len(session) < 4:
+        raise ArenaError("광고 시청 정보가 올바르지 않습니다. 광고를 다시 봐 주세요.")
+    dedupe_key = f"arena:{account.key}:adrefill:{session}"
+    # 같은 광고로 다시 요청한 경우가 쿨다운/상한보다 먼저 명확히 안내되게 합니다.
+    if chips.has_dedupe(account, dedupe_key):
+        raise DuplicateAdRefill("이미 도전권으로 바뀐 광고입니다. 새 광고를 보고 도전해 주세요.")
+    status = daily_status(account)
+    if status["ad_refills_today"] >= AD_REFILL_DAILY_MAX:
+        raise AdRefillLimit(status)
+    if status["ad_refill_cooldown_seconds"] > 0:
+        raise AdRefillCooldown(status["ad_refill_cooldown_seconds"], status)
+    try:
+        outcome = chips.append(
+            account,
+            0,
+            QUOTA_REFILL_ACTION,
+            reason="아레나 도전권 광고 총전",
+            game="arena",
+            stage="refill",
+            dedupe_key=dedupe_key,
+            metadata={
+                "ad_session": session,
+                "ad_unit": ad_unit,
+                "amount": AD_REFILL_BATTLES,
+                "date": status["date"],
+            },
+        )
+    except chips.DuplicateChipEntry:
+        raise DuplicateAdRefill("이미 도전권으로 바뀐 광고입니다. 새 광고를 보고 도전해 주세요.") from None
+    updated = daily_status(account)
+    return {
+        "awarded": AD_REFILL_BATTLES,
+        "daily": updated,
+        "chips": outcome.balance,
+        "message": (
+            f"광고 시청 완료! 도전권 +{AD_REFILL_BATTLES}회 총전 — "
+            f"오늘 남은 도전 {updated['daily_battles_remaining']}회"
+        ),
+    }
+
+
+def me(account: Account) -> dict[str, Any]:
+    """앱 대전 탭이 쓰는 내 아레나 상태(캐릭터 요약 + 일일 도전권)."""
+    character = _character_row(account)
+    stats_view = effective_stats(account)
+    return {
+        "character": {
+            **character,
+            "stats": stats_view["stats"],
+            "base_stats": stats_view["base"],
+            "equipment_bonus": stats_view["equipment"],
+        },
+        "equipped_ids": stats_view["equipped_ids"],
+        "daily": daily_status(account),
+        "chips": chips.balance(account),
+        "storage": {"arena": storage_mode(), "chips": chips.storage_mode()},
+        "currency": "game_chips",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -429,9 +644,42 @@ def _normalize_character(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _row_payload(payload: dict[str, Any], allowed: tuple[str, ...]) -> dict[str, Any]:
+    """DB에 보낼 컬럼만 골라내고 None 값을 버립니다.
+
+    PostgREST에 `created_at: null`을 그대로 보내면 `not null default now()` 컬럼에
+    NULL이 들어가 insert 전체가 실패합니다(quiet fallback으로 원인이 가려졌습니다).
+    값이 없는 컬럼은 아예 빼서 DB 기본값을 쓰게 합니다.
+    """
+    return {key: value for key, value in payload.items() if key in allowed and value is not None}
+
+
+_CHARACTER_COLUMNS = (
+    "account_key",
+    "nickname",
+    "name",
+    "rating",
+    "wins",
+    "losses",
+    "draws",
+    "chips_won",
+    "chips_lost",
+    "created_at",
+    "updated_at",
+)
+_ITEM_COLUMNS = (
+    "account_key",
+    "item_id",
+    "enhance_level",
+    "equipped",
+    "acquired_at",
+    "updated_at",
+)
+
+
 def _save_character(account: Account, row: dict[str, Any]) -> None:
-    payload = {**row, "account_key": account.key, "updated_at": _now().isoformat()}
-    payload.setdefault("created_at", _now().isoformat())
+    full = {**row, "account_key": account.key, "updated_at": _now().isoformat()}
+    payload = _row_payload(full, _CHARACTER_COLUMNS)
     if storage_mode() == MODE_TABLE:
         try:
             existing = (
@@ -449,11 +697,13 @@ def _save_character(account: Account, row: dict[str, Any]) -> None:
                 ).execute()
             else:
                 supabase.table(CHARACTER_TABLE).insert(payload).execute()
+            with _memory_lock:
+                _characters[account.key] = dict(full)
             return
-        except Exception:  # noqa: BLE001 - SQL 미적용/일시 오류는 메모리로
-            pass
+        except Exception as exc:  # noqa: BLE001 - 일시 오류는 메모리로 계속 진행
+            print(f"WARNING: arena_character 저장 실패(메모리 유지): {type(exc).__name__}: {exc}")
     with _memory_lock:
-        _characters[account.key] = dict(payload)
+        _characters[account.key] = dict(full)
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +712,7 @@ def _save_character(account: Account, row: dict[str, Any]) -> None:
 
 
 def _inventory_rows(account: Account) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
     if storage_mode() == MODE_TABLE:
         try:
             rows = (
@@ -472,15 +723,18 @@ def _inventory_rows(account: Account) -> list[dict[str, Any]]:
                 .data
                 or []
             )
-            return [_normalize_item(row) for row in rows]
-        except Exception:  # noqa: BLE001
+            for row in rows:
+                item = _normalize_item(row)
+                merged[item["item_id"]] = item
+        except Exception:  # noqa: BLE001 - 테이블 손상/일시 오류는 메모리로 보완
             pass
+    # 같은 요청 안에서 방금 저장한(또는 저장에 실패한) 항목도 빠지지 않게 메모리를 덧붙입니다.
     with _memory_lock:
-        return [
-            dict(row)
-            for (key, _), row in _inventory.items()
-            if key == account.key
-        ]
+        for (key, item_id), row in _inventory.items():
+            if key != account.key or item_id in merged:
+                continue
+            merged[item_id] = dict(row)
+    return list(merged.values())
 
 
 def _normalize_item(row: dict[str, Any]) -> dict[str, Any]:
@@ -494,9 +748,13 @@ def _normalize_item(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _save_item(account: Account, row: dict[str, Any]) -> None:
-    payload = {**row, "account_key": account.key, "updated_at": _now().isoformat()}
-    payload.setdefault("acquired_at", _now().isoformat())
+def _save_item(
+    account: Account, row: dict[str, Any], *, strict: bool = False
+) -> None:
+    payload = _row_payload(
+        {**row, "account_key": account.key, "updated_at": _now().isoformat()},
+        _ITEM_COLUMNS,
+    )
     if storage_mode() == MODE_TABLE:
         try:
             existing = (
@@ -515,9 +773,14 @@ def _save_item(account: Account, row: dict[str, Any]) -> None:
                 ).eq("item_id", row["item_id"]).execute()
             else:
                 supabase.table(INVENTORY_TABLE).insert(payload).execute()
+            with _memory_lock:
+                _inventory[(account.key, row["item_id"])] = dict(payload)
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"WARNING: arena_inventory 저장 실패: {type(exc).__name__}: {exc}")
+            # 구매처럼 침이 이미 빠져나간 작업은 조용히 심되하지 않고 실패로 돌려줍니다.
+            if strict:
+                raise
     with _memory_lock:
         _inventory[(account.key, row["item_id"])] = dict(payload)
 
@@ -618,6 +881,7 @@ def overview(account: Account) -> dict[str, Any]:
         "equipment": equipment,
         "slot_labels": SLOT_LABELS,
         "stat_labels": STAT_LABELS,
+        "daily": daily_status(account),
         "chips": chips.balance(account),
         "storage": {"arena": storage_mode(), "chips": chips.storage_mode()},
         "currency": "game_chips",
@@ -656,11 +920,15 @@ def shop(account: Account) -> dict[str, Any]:
 
 
 def buy(account: Account, item_id: str, request_id: str | None = None) -> dict[str, Any]:
-    """게임 칩으로 장비를 삽니다(같은 장비는 1개만 보유)."""
+    """게임 칩으로 장비를 삽니다(같은 장비는 1개만 보유).
+
+    빈 슬롯이면 바로 장착해 산 장비가 다음 대전부터 반영되고, 같은 슬롯에 이미
+    장착 중인 장비가 있으면 보유만 하고 auto_equipped=False로 알려 줍니다.
+    """
     item = _item(item_id)
     chips.ensure_starter(account)
     if _owned(account, item["id"]):
-        raise AlreadyOwned(item["id"])
+        raise AlreadyOwned(item["name"])
     price = int(item["price_chips"])
     purchase_key = f"arena:{account.key}:buy:{item['id']}:{request_id or uuid.uuid4().hex}"
     try:
@@ -674,35 +942,43 @@ def buy(account: Account, item_id: str, request_id: str | None = None) -> dict[s
             metadata={"item_id": item["id"], "slot": item["slot"], "tier": item["tier"]},
         )
     except chips.DuplicateChipEntry:
-        raise AlreadyOwned(item["id"]) from None
+        raise AlreadyOwned(item["name"]) from None
 
-    row = {
-        "item_id": item["id"],
-        "enhance_level": 0,
-        # 빈 슬롯이면 바로 장착해, 산 장비가 전투에 반영되게 합니다.
-        "equipped": not any(
-            entry["equipped"] and entry["slot"] == item["slot"]
-            for entry in _equipment_view(account)
-        ),
-    }
+    auto_equip = not any(
+        entry["equipped"] and entry["slot"] == item["slot"]
+        for entry in _equipment_view(account)
+    )
+    row = {"item_id": item["id"], "enhance_level": 0, "equipped": auto_equip}
     try:
-        _save_item(account, row)
-    except Exception:  # noqa: BLE001 - 저장 실패 시 칩을 돌려줍니다.
-        chips.append(
-            account,
-            price,
-            "arena_refund",
-            reason="아레나 상점 저장 실패 환불",
-            dedupe_key=f"{purchase_key}:refund",
-            metadata={"item_id": item["id"]},
-        )
+        _save_item(account, row, strict=True)
+    except Exception as exc:  # noqa: BLE001 - 저장 실패 시 칩을 돌려줍니다.
+        try:
+            chips.append(
+                account,
+                price,
+                "arena_refund",
+                reason="아레나 상점 저장 실패 환불",
+                dedupe_key=f"{purchase_key}:refund",
+                metadata={"item_id": item["id"]},
+            )
+        except Exception:  # noqa: BLE001 - 환불까지 실패하면 기록만 남깁니다.
+            print(f"ERROR: 아레나 구매 환불 실패: {item['id']} / {type(exc).__name__}: {exc}")
         raise
     result = overview(account)
+    bought = next(entry for entry in result["equipment"] if entry["id"] == item["id"])
     return {
-        "item": next(entry for entry in result["equipment"] if entry["id"] == item["id"]),
+        "item": bought,
+        "auto_equipped": bool(auto_equip),
         "spent_chips": price,
         "chips": outcome.balance,
         "character": result["character"],
+        "daily": result["daily"],
+        "message": (
+            f"{item['name']} 구매 완료! 바로 장착했어요. 다음 대전부터 스탯이 올라갑니다."
+            if auto_equip
+            else f"{item['name']} 구매 완료! 지금 슬롯에는 다른 장비가 있어요. "
+            "[장착] 버튼을 누르면 바꿔 신습니다."
+        ),
     }
 
 
@@ -725,6 +1001,12 @@ def equip(account: Account, item_id: str, equipped: bool = True) -> dict[str, An
         "item": next(entry for entry in result["equipment"] if entry["id"] == item["id"]),
         "character": result["character"],
         "equipped_ids": result["equipped_ids"],
+        "daily": result["daily"],
+        "message": (
+            f"{item['name']} 장착 완료! 다음 대전부터 스탯이 반영됩니다."
+            if equipped
+            else f"{item['name']}을(를) 해제했습니다."
+        ),
     }
 
 
@@ -965,18 +1247,20 @@ def estimate_matchup(
     # 라플라스 보정: 240회 중 0승이어도 확률을 0으로 보지 않아 배율이 폭주하지 않습니다.
     win_chance = max((wins + 1) / (total + 2), 0.0001)
     draw_chance = draws / total
-    multiplier = REWARD_TARGET_RTP / win_chance
-    multiplier = max(1.0, min(REWARD_MAX_MULTIPLIER, multiplier))
-    # 무승부 환급분을 제외하고 승리 배율을 확정합니다.
-    multiplier = max(1.0, min(multiplier, (REWARD_TARGET_RTP - draw_chance) / win_chance))
+    # 무승부는 원금 환급(1.0배)이므로 그만큼 승리 배율에서 빼야 기대값이 목표 환수율과 맞습니다.
+    #   기대값 = 승률 × 배율 + 무승부율 × 1.0  →  배율 = (목표 - 무승부율) / 승률
+    multiplier = (REWARD_TARGET_RTP - draw_chance) / win_chance
+    multiplier = max(REWARD_MIN_MULTIPLIER, min(REWARD_MAX_MULTIPLIER, multiplier))
+    expected = win_chance * multiplier + draw_chance * PVP_DRAW_PAYOUT
     return {
         "win_chance": round(win_chance, 4),
         "draw_chance": round(draw_chance, 4),
         "lose_chance": round(max(0.0, 1 - win_chance - draw_chance), 4),
-        "win_payout_multiplier": round(max(1.0, multiplier), 2),
-        "expected_return": round(
-            win_chance * max(1.0, multiplier) + draw_chance * PVP_DRAW_PAYOUT, 4
-        ),
+        # 1.0 미만이면 "이겨도 원금보다 적게 받는" 구간입니다(상대가 아주 약할 때).
+        "win_payout_multiplier": round(multiplier, 2),
+        "win_profit_multiplier": round(multiplier - 1.0, 2),
+        "expected_return": round(expected, 4),
+        "target_rtp": REWARD_TARGET_RTP,
     }
 
 
@@ -1062,6 +1346,21 @@ def _apply_record(
     return updated
 
 
+def _validate_wager(account: Account, wager: int) -> int:
+    """베팅 금액만 검증합니다(칩 차감 전에 도전권을 아끼기 위한 사전 점검)."""
+    chips.ensure_starter(account)
+    amount = int(wager)
+    if amount < ARENA_MIN_WAGER or amount > ARENA_MAX_WAGER:
+        raise ArenaError(
+            f"아레나 대전은 최소 {ARENA_MIN_WAGER}칩부터 보유 칩 전액까지 베팅할 수 있습니다."
+        )
+    if chips.balance(account) < amount:
+        raise chips.InsufficientChips(
+            f"게임 칩이 부족합니다. 현재 {chips.balance(account)}칩입니다."
+        )
+    return amount
+
+
 def _charge_wager(account: Account, wager: int, battle_id: str, kind: str) -> int:
     chips.ensure_starter(account)
     amount = int(wager)
@@ -1136,6 +1435,7 @@ def _battle_response(
         "rating_delta": battle["rating_after"] - battle["rating_before"],
         "chips": chips.balance(account),
         "character": result["character"],
+        "daily": result["daily"],
         "currency": "game_chips",
     }
 
@@ -1154,6 +1454,9 @@ def battle_ai(
         raise ArenaError("연습(easy) · 보통(normal) · 챔피언(hard) 중에서 골라 주세요.")
     character = _character_row(account)
     battle_id = request_id or uuid.uuid4().hex
+    # 보유 칩·베팅 범위를 먼저 확인한 뒤 도전권을 소모합니다(실패가 도전권을 먹지 않게).
+    _validate_wager(account, wager)
+    _consume_battle_ticket(account, battle_id, "ai", opponent=f"bot:{bot['id']}")
     wager = _charge_wager(account, wager, battle_id, f"AI {bot['name']}")
     stats_view = effective_stats(account)
     player = {**stats_view["stats"], "name": character["name"]}
@@ -1347,6 +1650,10 @@ def battle_pvp(
 
     character = _character_row(account)
     battle_id = request_id or uuid.uuid4().hex
+    _validate_wager(account, wager)
+    _consume_battle_ticket(
+        account, battle_id, "pvp", opponent=opponent["account_key"]
+    )
     wager = _charge_wager(account, wager, battle_id, f"PvP {opponent['name']}")
     my_stats = effective_stats(account)["stats"]
     player = {**my_stats, "name": character["name"]}
@@ -1480,9 +1787,11 @@ def bots(account: Account) -> dict[str, Any]:
             "all_in": True,
         },
         "rating": character["rating"],
+        "daily": daily_status(account),
         "reward_note": (
-            "승리 보상은 상대가 강할수록 커집니다(1.00~4.00배). "
-            "기대 환수율은 94%를 넘지 않습니다."
+            "승리 보상은 상대가 강할수록 커집니다(최대 4.00배). "
+            "상대가 아주 약하면 승리 배율이 1.00배보다 작아질 수 있으며, "
+            "어떤 경우에도 기대 환수율은 94%(하우스 유리)로 고정됩니다."
         ),
     }
 

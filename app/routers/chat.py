@@ -1285,6 +1285,23 @@ def play_diceduel(data: DiceDuelRequest, account: Account = Depends(get_active_a
 def _arena_error(exc: Exception) -> HTTPException:
     if isinstance(exc, (arena.UnknownEquipment, arena.OpponentNotFound)):
         return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, arena.DailyBattleLimit):
+        # 오늘 도전 횟수를 다 쓴 경우: 앱이 광고 충전 안내로 바로 넘어갈 수 있게 429.
+        return HTTPException(
+            status_code=429,
+            detail=str(exc),
+            headers={"X-Arena-Battle-Remaining": "0"},
+        )
+    if isinstance(exc, arena.AdRefillLimit):
+        return HTTPException(status_code=429, detail=str(exc))
+    if isinstance(exc, arena.AdRefillCooldown):
+        return HTTPException(
+            status_code=429,
+            detail=str(exc),
+            headers={"Retry-After": str(getattr(exc, "retry_after", 15))},
+        )
+    if isinstance(exc, arena.DuplicateAdRefill):
+        return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, (arena.AlreadyOwned, arena.MaxEnhanceLevel, arena.DailyOpponentLimit)):
         return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, chips.DuplicateChipEntry):
@@ -1327,6 +1344,24 @@ def patch_arena_character(
     except arena.ArenaError as exc:
         raise _arena_error(exc) from exc
     return {"status": "updated", **result}
+
+
+@router.get("/community/arena/me")
+def get_arena_me(account: Account = Depends(get_current_account)):
+    """대전 탭 상단 배지용 상태 — 캐릭터 요약 + 오늘 남은 도전 횟수·광고 충전 정보."""
+    return {"status": "success", **arena.me(account)}
+
+
+@router.post("/community/arena/refill-ad")
+def post_arena_refill_ad(
+    data: AdRewardRequest, account: Account = Depends(get_active_account)
+):
+    """보상형 광고 시청 완료 → 아레나 도전권 +5회 충전(하루 최대 5회, 15초 쿨다운)."""
+    try:
+        result = arena.refill_with_ad(account, data.ad_session, data.ad_unit)
+    except Exception as exc:  # noqa: BLE001 - 아레나 예외를 HTTP로 변환
+        raise _arena_error(exc) from exc
+    return {"status": "created", **result}
 
 
 @router.get("/community/arena/shop")
@@ -1849,8 +1884,10 @@ def get_phase5_health(refresh: bool = False):
         "equipment_items": len(arena.EQUIPMENT_CATALOG),
         "endpoints": {
             "character": "/api/chat/community/arena/character",
+            "me": "/api/chat/community/arena/me",
             "shop": "/api/chat/community/arena/shop",
             "enhance": "/api/chat/community/arena/enhance",
+            "refill_ad": "/api/chat/community/arena/refill-ad",
             "leaderboard": "/api/chat/community/arena/leaderboard",
             "oddeven": "/api/chat/community/game/oddeven/play",
             "diceduel": "/api/chat/community/game/diceduel/play",

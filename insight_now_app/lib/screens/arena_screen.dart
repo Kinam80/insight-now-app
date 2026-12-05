@@ -7,9 +7,26 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
+import '../constants/ad_config.dart';
+import '../models/ad_reward.dart';
+import '../services/ad_service.dart';
 import '../services/session.dart';
 import '../widgets/arena_art.dart';
+import '../widgets/arena_daily.dart';
 import '../widgets/bet_controls.dart';
+
+/// 아레나 API 오류(HTTP 상태 + 서버가 준 한국어 안내).
+class ArenaApiError implements Exception {
+  ArenaApiError(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  bool get isBattleLimit => statusCode == 429;
+
+  @override
+  String toString() => message;
+}
 
 /// 아레나 — 게임 칩으로 캐릭터를 키워 AI·다른 유저와 대전하는 성장형 콘텐츠.
 ///
@@ -59,14 +76,22 @@ class _ArenaScreenState extends State<ArenaScreen>
     'armor': '방어구',
     'accessory': '장신구',
   };
+  static const _slotIcons = <String, IconData>{
+    'weapon': Icons.gavel_rounded,
+    'armor': Icons.shield_rounded,
+    'accessory': Icons.diamond_rounded,
+  };
 
   late final TabController _tabController;
   final math.Random _random = math.Random();
+  final AdService _adService = AdService();
 
   late int _chips;
   bool _loading = true;
   String? _notice;
   String? _error;
+  bool _adBusy = false;
+  ArenaDailyQuota _daily = ArenaDailyQuota.fallback;
 
   Map<String, dynamic>? _character;
   List<dynamic> _equipment = const [];
@@ -90,6 +115,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   @override
   void dispose() {
     _tabController.dispose();
+    _adService.dispose();
     super.dispose();
   }
 
@@ -104,7 +130,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   }) async {
     final uri = Uri.parse('${ApiConstants.baseUrl}$path');
     final response = method == 'GET'
-        ? await http
+        ? await http    
             .get(uri, headers: Session.headers())
             .timeout(const Duration(seconds: 20))
         : await http
@@ -116,7 +142,10 @@ class _ArenaScreenState extends State<ArenaScreen>
             .timeout(const Duration(seconds: 20));
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
     if (response.statusCode >= 300) {
-      throw Exception(_errorText(decoded, '아레나 요청을 처리하지 못했습니다.'));
+      throw ArenaApiError(
+        response.statusCode,
+        _errorText(decoded, '아레나 요청을 처리하지 못했습니다.'),
+      );
     }
     return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
   }
@@ -133,7 +162,9 @@ class _ArenaScreenState extends State<ArenaScreen>
   }
 
   String _cleanError(Object error) {
-    final text = error.toString().replaceFirst('Exception: ', '');
+    final text = error is ArenaApiError
+        ? error.message
+        : error.toString().replaceFirst('Exception: ', '');
     // 소켓·타임아웃·서버 혼잡(Errno) 문구는 영문 그대로 보여 주지 않습니다.
     final lower = text.toLowerCase();
     const networkHints = [
@@ -187,6 +218,7 @@ class _ArenaScreenState extends State<ArenaScreen>
       _character = character is Map ? Map<String, dynamic>.from(character) : null;
       _equipment = body['equipment'] is List ? body['equipment'] as List : const [];
       _chips = _int(body['chips'], _chips);
+      _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily']));
     });
     widget.onBalanceChanged?.call(_chips);
   }
@@ -205,7 +237,24 @@ class _ArenaScreenState extends State<ArenaScreen>
     if (!mounted) return;
     setState(() {
       _bots = body['bots'] is List ? body['bots'] as List : (_bots);
+      if (body['daily'] is Map) {
+        _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily']));
+      }
     });
+  }
+
+  /// 일일 도전권만 다시 읽습니다(광고 충전·대전 직후 갱신용).
+  Future<void> _loadDaily() async {
+    try {
+      final body = await _request('GET', '/api/chat/community/arena/me');
+      if (!mounted) return;
+      setState(() {
+        _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily']));
+        _chips = _int(body['chips'], _chips);
+      });
+    } catch (_) {
+      // 배지는 보조 정보이므로 실패해도 화면을 막지 않습니다.
+    }
   }
 
   Future<void> _loadOpponents() async {
@@ -247,27 +296,68 @@ class _ArenaScreenState extends State<ArenaScreen>
     });
     try {
       await action();
-      if (success != null && mounted) setState(() => _notice = success);
+      if (success != null && mounted) _toast(success);
     } catch (error) {
       if (mounted) {
-        setState(() => _notice = _cleanError(error));
+        final text = _cleanError(error);
+        setState(() => _notice = text);
+        _toast(text, error: true);
         HapticFeedback.vibrate();
+        // 도전권이 없어 막힌 경우: 광고 충전 안내를 바로 띄웁니다.
+        if (error is ArenaApiError && error.isBattleLimit) {
+          unawaited(_loadDaily());
+        }
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  /// 화면 아래 스낵바로 결과를 보여 줍니다(예전에는 11px 안내 줄뿐이라 놓치기 쉬웠습니다).
+  void _toast(String message, {bool error = false}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            message,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.4),
+          ),
+          backgroundColor: error ? const Color(0xFF5A1F2B) : const Color(0xFF14344A),
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          duration: Duration(seconds: error ? 4 : 3),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      );
+  }
+
+  Map<String, dynamic>? _mapOrNull(dynamic value) {
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return null;
+  }
+
+  /// 구매 — 칩 부족·이미 보유 같은 막히는 경우도 반드시 눈에 보이게 안내합니다.
+  /// (예전에는 안내가 화면 맨 아래 11px 줄로만 떠서 "구매를 눌러도 무반응"으로 보였습니다.)
   Future<void> _buy(Map<String, dynamic> item) async {
+    final name = _str(item['name']);
     final price = _int(item['price_chips']);
     if (_chips < price) {
-      setState(() => _notice = '칩이 부족합니다. 현재 $_chips칩 · 필요 $price칩');
       HapticFeedback.vibrate();
+      await _showChipShortage(price: price, name: name);
+      return;
+    }
+    if (item['owned'] == true) {
+      _toast('이미 보유한 장비입니다. [장착] 또는 [강화]를 이용해 주세요.');
       return;
     }
     final confirmed = await _confirm(
-      title: '${item['name']} 구매',
-      message: '$price칩을 사용합니다. 현재 $_chips칩 → ${_chips - price}칩',
+      title: '$name 구매',
+      message: '$price칩을 사용합니다. 현재 $_chips칩 → ${_chips - price}칩\n'
+          '빈 슬롯이면 구매와 동시에 장착되고, 이미 다른 장비를 쓰고 있으면 [장착]으로 바꿀 수 있습니다.',
       action: '구매',
     );
     if (confirmed != true) return;
@@ -278,41 +368,58 @@ class _ArenaScreenState extends State<ArenaScreen>
         body: {'item_id': item['id'], 'request_id': _requestId()},
       );
       _chips = _int(body['chips'], _chips);
+      _applyEquipmentPatch(body['item']);
+      _applyCharacter(body['character']);
       HapticFeedback.mediumImpact();
-      await _refreshArena();
-      if (mounted) {
-        setState(() => _notice = '${item['name']}을(를) 구매했습니다.');
-      }
+      final message = _str(body['message']).isNotEmpty
+          ? _str(body['message'])
+          : (body['auto_equipped'] == true
+              ? '$name 구매 완료! 바로 장착했어요.'
+              : '$name 구매 완료! [장착] 버튼을 눌러 착용해 보세요.');
+      setState(() => _notice = message);
+      _toast(message);
+      widget.onBalanceChanged?.call(_chips);
     });
+    // 서버 응답으로 화면은 이미 바뀌었고, 다른 탭(캐릭터 스탯·전적)만 조용히 갱신합니다.
+    await _quietRefresh();
   }
 
   Future<void> _equip(Map<String, dynamic> item) async {
     final equipped = item['equipped'] == true;
+    final name = _str(item['name']);
     await _run(() async {
-      await _request(
+      final body = await _request(
         'POST',
         '/api/chat/community/arena/equipment/equip',
         body: {'item_id': item['id'], 'equipped': !equipped},
       );
+      _applyEquipmentPatch(body['item']);
+      _applyCharacter(body['character']);
       HapticFeedback.selectionClick();
-      await _refreshArena();
-      if (mounted) {
-        setState(() => _notice = '${item['name']}을(를) ${equipped ? '해제' : '장착'}했습니다.');
-      }
+      final message = _str(body['message']).isNotEmpty
+          ? _str(body['message'])
+          : '$name을(를) ${equipped ? '해제' : '장착'}했습니다.';
+      setState(() => _notice = message);
+      _toast(message);
     });
+    await _quietRefresh();
   }
 
   Future<void> _enhance(Map<String, dynamic> item) async {
     final cost = _int(item['enhance_cost']);
     final rate = _double(item['enhance_rate']);
-    if (cost <= 0) return;
+    final name = _str(item['name']);
+    if (cost <= 0) {
+      _toast('이미 +10 최대 강화입니다. 다른 장비를 강화해 보세요.');
+      return;
+    }
     if (_chips < cost) {
-      setState(() => _notice = '강화 비용이 부족합니다. 필요 $cost칩 · 현재 $_chips칩');
       HapticFeedback.vibrate();
+      await _showChipShortage(price: cost, name: name, title: '강화 비용 부족');
       return;
     }
     final confirmed = await _confirm(
-      title: '${item['name']} +${_int(item['enhance_level']) + 1} 도전',
+      title: '$name +${_int(item['enhance_level']) + 1} 도전',
       message: '$cost칩을 사용합니다. 성공 확률 ${(rate * 100).toStringAsFixed(0)}% · '
           '실패해도 레벨은 유지됩니다.',
       action: '도전',
@@ -325,13 +432,20 @@ class _ArenaScreenState extends State<ArenaScreen>
         body: {'item_id': item['id'], 'request_id': _requestId()},
       );
       _chips = _int(body['chips'], _chips);
+      _applyEquipmentPatch(body['item']);
+      _applyCharacter(body['character']);
       final success = body['success'] == true;
       if (success) {
         HapticFeedback.mediumImpact();
       } else {
         HapticFeedback.heavyImpact();
       }
-      await _refreshArena();
+      final message = _str(body['message']);
+      if (message.isNotEmpty) {
+        setState(() => _notice = message);
+        _toast(message, error: !success);
+      }
+      widget.onBalanceChanged?.call(_chips);
       if (mounted) {
         await _showEnhanceResult(
           itemName: (body['item_name'] ?? item['name']).toString(),
@@ -344,25 +458,147 @@ class _ArenaScreenState extends State<ArenaScreen>
         );
       }
     });
+    await _quietRefresh();
   }
 
-  Future<void> _refreshArena() async {
-    await Future.wait([
+  /// 칩이 모자랄 때: 왜 구매가 안 되는지와 칩을 채우는 방법을 분명히 보여 줍니다.
+  Future<void> _showChipShortage({
+    required int price,
+    required String name,
+    String title = '게임 칩이 부족합니다',
+  }) async {
+    final gap = price - _chips;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF10233B),
+        title: Text(title, style: const TextStyle(color: Colors.white, fontSize: 16)),
+        content: Text(
+          '$name에 $price칩이 필요합니다.\n'
+          '현재 $_chips칩 · $gap칩 부족\n\n'
+          '게임 칩은 매일 200칩 무료로 받거나, 아케이드 게임에서 늘릴 수 있습니다. '
+          '(리워드 포인트와는 별개이며 서로 바꿀 수 없습니다.)',
+          style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('확인'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 서버 응답의 장비 1건만 목록에 반영합니다(전체 새로고침 실패에도 화면이 바로 바뀝니다).
+  void _applyEquipmentPatch(dynamic raw) {
+    final item = _mapOrNull(raw);
+    if (item == null || item['id'] == null) return;
+    final next = <dynamic>[];
+    var replaced = false;
+    for (final entry in _equipment) {
+      if (entry is Map && '${entry['id']}' == '${item['id']}') {
+        next.add(item);
+        replaced = true;
+      } else {
+        next.add(entry);
+      }
+    }
+    if (!replaced) next.add(item);
+    setState(() => _equipment = next);
+  }
+
+  void _applyCharacter(dynamic raw) {
+    final character = _mapOrNull(raw);
+    if (character == null) return;
+    setState(() => _character = character);
+  }
+
+  /// 다른 탭 데이터만 조용히 다시 읽습니다(한 요청이 실패해도 안내를 덮어쓰지 않음).
+  Future<void> _quietRefresh() async {
+    final jobs = <Future<void>>[
       _loadCharacter(),
       _loadShop(),
       _loadBots(),
       _loadOpponents(),
       _loadLeaderboard(),
       _loadBattles(),
-    ]);
+    ];
+    for (final job in jobs) {
+      try {
+        await job;
+      } catch (_) {
+        // 개별 실패는 무시합니다. 성공한 항목은 이미 반영됩니다.
+      }
+    }
+  }
+
+  /// 📺 보상형 광고를 끝까지 보면 서버가 도전권을 +5회 총전합니다.
+  Future<void> _refillByAd() async {
+    if (_adBusy || _busy) return;
+    if (!Session.hasToken) {
+      _toast('로그인하면 광고를 보고 도전권을 받을 수 있습니다.', error: true);
+      return;
+    }
+    if (!_daily.refillAvailable) {
+      _toast(
+        _daily.refillMaxed
+            ? '오늘 광고 충전은 ${_daily.refillDailyMax}회까지 가능합니다. 내일 다시 채워집니다.'
+            : '광고 충전은 ${_daily.refillCooldown}초 후에 다시 가능합니다.',
+        error: true,
+      );
+      return;
+    }
+    setState(() => _adBusy = true);
+    final adUnitId = AdConfig.rewardedAdUnitId;
+    try {
+      final ad = await _adService.loadRewardedAd(adUnitId);
+      if (!mounted) return;
+      if (ad == null) {
+        _toast('지금은 광고를 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.', error: true);
+        return;
+      }
+      final earned = await _adService.showRewardedAd(ad);
+      if (!mounted) return;
+      if (!earned) {
+        _toast('광고를 끝까지 보지 않아 도전권이 충전되지 않았습니다.', error: true);
+        return;
+      }
+      final body = await _request(
+        'POST',
+        '/api/chat/community/arena/refill-ad',
+        body: {'ad_session': newAdSessionId(), 'ad_unit': adUnitId},
+      );
+      if (!mounted) return;
+      setState(() {
+        _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily']));
+        _chips = _int(body['chips'], _chips);
+      });
+      HapticFeedback.mediumImpact();
+      final message = _str(body['message']).isNotEmpty
+          ? _str(body['message'])
+          : '도전권 +${_daily.refillAmount}회 충전 완료!';
+      setState(() => _notice = message);
+      _toast(message);
+    } on ArenaApiError catch (error) {
+      if (mounted) _toast(error.message, error: true);
+      await _loadDaily();
+    } catch (_) {
+      if (mounted) _toast('광고 충전을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.', error: true);
+    } finally {
+      if (mounted) setState(() => _adBusy = false);
+      unawaited(_adService.loadRewardedAd(adUnitId));
+    }
   }
 
   Future<void> _battleAi(Map<String, dynamic> bot) async {
+    if (await _blockedByDailyLimit()) return;
     final confirmed = await _confirm(
       title: '${bot['name']}와 대전',
       message: '$_wager칩을 겁니다. 예상 승률 '
           '${(_double(bot['win_chance']) * 100).toStringAsFixed(0)}% · '
-          '승리 시 ${_double(bot['win_payout_multiplier']).toStringAsFixed(2)}배',
+          '승리 시 ${_double(bot['win_payout_multiplier']).toStringAsFixed(2)}배\n'
+          '오늘 남은 도전 ${_daily.remaining}/${_daily.limit}회',
       action: '도전',
     );
     if (confirmed != true) return;
@@ -377,6 +613,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   }
 
   Future<void> _battlePvp(Map<String, dynamic> opponent) async {
+    if (await _blockedByDailyLimit()) return;
     final confirmed = await _confirm(
       title: '${opponent['name']}님과 대전',
       message: '$_wager칩을 겁니다. 예상 승률 '
@@ -399,8 +636,51 @@ class _ArenaScreenState extends State<ArenaScreen>
     });
   }
 
+  /// 오늘 도전권을 다 썼으면 광고 충전 안내를 띄우고 대전을 막습니다.
+  Future<bool> _blockedByDailyLimit() async {
+    if (!_daily.exhausted) return false;
+    HapticFeedback.vibrate();
+    final refill = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF10233B),
+        title: const Text('오늘 도전권을 모두 사용했어요', style: TextStyle(color: Colors.white, fontSize: 16)),
+        content: Text(
+          _daily.refillMaxed
+              ? '광고 충전도 오늘 ${_daily.refillDailyMax}회를 모두 썼습니다.\n'
+                  '도전권은 내일(KST 자정)에 다시 채워집니다.'
+              : '광고를 보고 도전권 +${_daily.refillAmount}회를 받아 보세요.\n'
+                  '오늘 광고 충전 ${_daily.refillsToday}/${_daily.refillDailyMax}회 사용',
+          style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('닫기'),
+          ),
+          if (!_daily.refillMaxed)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(
+                '📺 광고 보고 +${_daily.refillAmount}회',
+                style: const TextStyle(
+                  color: ArenaPalette.gold,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (refill == true) await _refillByAd();
+    return true;
+  }
+
   Future<void> _afterBattle(Map<String, dynamic> body) async {
     _chips = _int(body['chips'], _chips);
+    if (body['daily'] is Map) {
+      setState(() => _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily'])));
+    }
     widget.onBalanceChanged?.call(_chips);
     if (!mounted) return;
     final playerLook = _playerLook;
@@ -414,7 +694,8 @@ class _ArenaScreenState extends State<ArenaScreen>
         playerLook: playerLook,
       ),
     );
-    await _refreshArena();
+    // 전투는 이미 끝났으니, 새로고침 실패가 "대전 실패" 안내로 보이지 않게 조용히 갱신합니다.
+    await _quietRefresh();
   }
 
   Future<bool?> _confirm({
@@ -795,10 +1076,23 @@ class _ArenaScreenState extends State<ArenaScreen>
         const SizedBox(height: 14),
         _sectionTitle('장착 장비', '${equipment.length}/3'),
         const SizedBox(height: 8),
+        ..._slotLabels.entries.map(
+          (entry) => ArenaEquipSlotCard(
+            slot: entry.key,
+            label: entry.value,
+            slotIcon: _slotIcons[entry.key] ?? Icons.shield_moon_rounded,
+            item: _equippedInSlot(equipment, entry.key),
+            onOpenShop: () => _openEquipmentTab(),
+          ),
+        ),
         if (equipment.isEmpty)
-          _emptyCard('아직 장비가 없습니다. [장비 · 강화] 탭에서 게임 칩으로 구매하세요.')
-        else
-          ...equipment.map((entry) => _equippedRow(Map<String, dynamic>.from(entry as Map))),
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 4),
+            child: Text(
+              '무기 · 방어구 · 장신구를 하나씩 장착하면 공격 · 방어 · 체력 · 치명타가 바로 올라갑니다.',
+              style: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 10, height: 1.5),
+            ),
+          ),
         const SizedBox(height: 14),
         _sectionTitle('최근 전적', '${_battles.length}건'),
         const SizedBox(height: 8),
@@ -973,61 +1267,20 @@ class _ArenaScreenState extends State<ArenaScreen>
     );
   }
 
-  Widget _equippedRow(Map<String, dynamic> entry) {
-    final level = _int(entry['enhance_level']);
-    final slot = _str(entry['slot']);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          ArenaItemIcon(
-            itemId: _str(entry['item_id'] ?? entry['id']),
-            size: 34,
-            tier: _int(entry['tier'], arenaItemById(_str(entry['item_id'] ?? entry['id']))?.tier ?? 1),
-            glow: level > 0,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '${_slotLabels[slot] ?? ''} · ${_str(entry['name'])} · '
-              '${_bonusText(entry['bonus'] ?? entry['total_stats'])}',
-              style: const TextStyle(color: Colors.white70, fontSize: 11),
-            ),
-          ),
-          if (level > 0)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: _gold.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '+$level',
-                style: const TextStyle(
-                  color: _gold,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
+  Map<String, dynamic>? _equippedInSlot(
+    List<Map<String, dynamic>> equipment,
+    String slot,
+  ) {
+    for (final entry in equipment) {
+      if (_str(entry['slot']) == slot) return entry;
+    }
+    return null;
   }
 
-  String _bonusText(dynamic raw) {
-    if (raw is! Map) return '';
-    final parts = <String>[];
-    raw.forEach((key, value) {
-      final suffix = key == 'crit' ? '%' : '';
-      parts.add('${_statLabels['$key'] ?? key} +$value$suffix');
-    });
-    return parts.join(' · ');
+  /// 캐릭터 탭의 "착용하기" → 장비·강화 탭으로 이동합니다.
+  void _openEquipmentTab() {
+    _tabController.animateTo(1);
+    _toast('아래 목록에서 장비를 골라 [구매] → [장착] 순서로 눌러 주세요.');
   }
 
   Widget _battleRow(Map<String, dynamic> row) {
@@ -1098,6 +1351,8 @@ class _ArenaScreenState extends State<ArenaScreen>
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
         _chipBanner(),
+        const SizedBox(height: 8),
+        _ownedSummary(),
         const SizedBox(height: 12),
         for (final slot in slots.keys) ...[
           Row(
@@ -1118,7 +1373,17 @@ class _ArenaScreenState extends State<ArenaScreen>
             ],
           ),
           const SizedBox(height: 8),
-          ...(slots[slot] ?? const []).map((raw) => _itemCard(Map<String, dynamic>.from(raw as Map))),
+          ...(slots[slot] ?? const []).map((raw) {
+            final item = Map<String, dynamic>.from(raw as Map);
+            return ArenaShopItemCard(
+              item: item,
+              chips: _chips,
+              busy: _busy,
+              onBuy: () => _buy(item),
+              onEquip: () => _equip(item),
+              onEnhance: () => _enhance(item),
+            );
+          }),
           const SizedBox(height: 12),
         ],
         const SizedBox(height: 4),
@@ -1134,6 +1399,33 @@ class _ArenaScreenState extends State<ArenaScreen>
 
   int _equipCount(String slot, List<dynamic> items) {
     return items.where((item) => item is Map && item['equipped'] == true).length;
+  }
+
+  /// "보유 3/9 · 장착 2/3" 요약 — 구매·장착 상태를 한 줄로 파악하게 합니다.
+  Widget _ownedSummary() {
+    final owned = _equipment.whereType<Map>().where((e) => e['owned'] == true).length;
+    final equipped = _equipment.whereType<Map>().where((e) => e['equipped'] == true).length;
+    final total = _equipment.whereType<Map>().length;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            '내 장비 $owned/$total 보유 · $equipped/3 장착',
+            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+          ),
+        ),
+        TextButton(
+          onPressed: _busy ? null : () => _run(_loadShop),
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.white54,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            minimumSize: const Size(0, 28),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: const Text('상점 새로고침', style: TextStyle(fontSize: 10)),
+        ),
+      ],
+    );
   }
 
   Widget _chipBanner() {
@@ -1162,153 +1454,19 @@ class _ArenaScreenState extends State<ArenaScreen>
     );
   }
 
-  Widget _itemCard(Map<String, dynamic> item) {
-    final owned = item['owned'] == true;
-    final equipped = item['equipped'] == true;
-    final level = _int(item['enhance_level']);
-    final price = _int(item['price_chips']);
-    final cost = _int(item['enhance_cost']);
-    final rate = _double(item['enhance_rate']);
-    final tier = _int(item['tier']);
-    final color = tier >= 3
-        ? _violet
-        : tier == 2
-        ? _blue
-        : _mint;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: equipped ? color.withValues(alpha: 0.6) : color.withValues(alpha: 0.22),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              ArenaItemIcon(
-                itemId: _str(item['id']),
-                size: 46,
-                tier: tier,
-                glow: equipped || level > 0,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            _str(item['name']),
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                        if (level > 0) ...[
-                          const SizedBox(width: 5),
-                          Text(
-                            '+$level',
-                            style: TextStyle(
-                              color: _gold,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _bonusText(item['total_stats']),
-                      style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-                    ),
-                  ],
-                ),
-              ),
-              Text(
-                '★' * tier,
-                style: TextStyle(color: color, fontSize: 11, letterSpacing: 1),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              if (!owned)
-                Expanded(
-                  child: _miniButton(
-                    label: '$price칩 구매',
-                    color: _chips >= price ? _gold : Colors.white24,
-                    onTap: _busy ? null : () => _buy(item),
-                  ),
-                )
-              else ...[
-                Expanded(
-                  child: _miniButton(
-                    label: equipped ? '장착 해제' : '장착',
-                    color: equipped ? Colors.white54 : _mint,
-                    onTap: _busy ? null : () => _equip(item),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  flex: 2,
-                  child: _miniButton(
-                    label: level >= 10
-                        ? '+10 최대'
-                        : '+${level + 1} 강화 · $cost칩 · '
-                            '${(rate * 100).toStringAsFixed(0)}%',
-                    color: level >= 10 ? Colors.white24 : _violet,
-                    onTap: _busy || level >= 10 ? null : () => _enhance(item),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _miniButton({
-    required String label,
-    required Color color,
-    required VoidCallback? onTap,
-  }) {
-    return SizedBox(
-      height: 34,
-      child: OutlinedButton(
-        onPressed: onTap,
-        style: OutlinedButton.styleFrom(
-          foregroundColor: color,
-          side: BorderSide(color: color.withValues(alpha: 0.5)),
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
-        ),
-      ),
-    );
-  }
-
   // --- 대전 탭 ---
 
   Widget _battleTab() {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
+        ArenaDailyQuotaBar(
+          quota: _daily,
+          busy: _busy,
+          adBusy: _adBusy,
+          onRefill: _refillByAd,
+        ),
+        const SizedBox(height: 12),
         ArenaBetSelector(
           wager: _wager,
           chips: _chips,
@@ -1343,12 +1501,14 @@ class _ArenaScreenState extends State<ArenaScreen>
         else
           ..._opponents.map((raw) => _opponentCard(Map<String, dynamic>.from(raw as Map))),
         const SizedBox(height: 12),
-        const Text(
+        Text(
           '대전은 상대의 저장된 장착 상태와 비동기로 진행되며, 상대가 접속하지 않아도 '
           '결과와 레이팅이 기록됩니다. 승리 보상은 상대가 강할수록 커지고 '
-          '기대 환수율은 94%를 넘지 않습니다.',
+          '기대 환수율은 94%(하우스 유리)로 고정입니다. '
+          '대전은 하루 ${_daily.freePerDay}회 무료, 광고 1편당 +${_daily.refillAmount}회'
+          '(하루 ${_daily.refillDailyMax}회까지)입니다.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+          style: const TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
         ),
       ],
     );
