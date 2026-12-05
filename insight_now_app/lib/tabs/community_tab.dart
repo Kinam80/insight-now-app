@@ -3109,7 +3109,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   ),
                   SizedBox(height: 3),
                   Text(
-                    '장비 구매 · 강화 +10 · AI & 유저 대전 · 레이팅 랭킹',
+                    '장비 구매·장착·강화 +10 · AI & 유저 대전(하루 10회+광고 충전)',
                     style: TextStyle(color: Colors.white70, fontSize: 11),
                   ),
                 ],
