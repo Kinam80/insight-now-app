@@ -13,6 +13,27 @@ const int kTechnicalMaxWager = 1000000;
 /// 올인(전액 베팅) 버튼 색 — 불꽃 느낌의 주황빛입니다.
 const Color _allInColor = Color(0xFFFF5A3C);
 
+/// 칩(선택 버튼)의 기본 바탕색.
+///
+/// 예전에는 `Colors.white10` 같은 **반투명** 색을 썼는데, 칩 내부 Material의
+/// 기본 바탕이 밝아 반투명 흰색이 거의 흰 바탕으로 보였습니다(흰 글자와 겹쳐
+/// 숫자가 사라짐 — 실제 폰 제보). 그래서 다크 배경(#111827 계열) 위에서도
+/// 항상 어둡게 보이는 **불투명** 남색을 씁니다.
+const Color kChipSurface = Color(0xFF1F2A3B);
+
+/// 고를 수 없는(잔액 부족 등) 칩의 바탕색.
+const Color kChipSurfaceDisabled = Color(0xFF161F2C);
+
+/// 칩 테두리 — 어두운 바탕에서도 경계가 보이도록 조금 밝게.
+const Color kChipBorder = Color(0x33FFFFFF);
+
+/// 선택된 칩의 바탕색 — 강조색을 어두운 바탕에 **불투명하게** 섞습니다.
+///
+/// 반투명 강조색을 그대로 쓰면 칩 내부 Material의 밝은 바탕이 비쳐 흰색처럼
+/// 보이므로, `alphaBlend`로 미리 섞어 불투명 색을 만듭니다.
+Color chipSelectedFill(Color accent, {double amount = 0.22}) =>
+    Color.alphaBlend(accent.withValues(alpha: amount), kChipSurface);
+
 /// 1,000 단위 쉼표를 넣은 칩 금액 문구(예: 2500 → '2,500').
 String formatChips(int value) {
   final negative = value < 0;
@@ -261,15 +282,16 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
             final affordable = rules.allows(amount, widget.balance);
             return ChoiceChip(
               label: Text(
-                '${formatChips(amount)}P',
+                // 베팅 단위는 게임 칩입니다(P가 아니라 칩).
+                '${formatChips(amount)}칩',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w900,
                   color: selected
                       ? const Color(0xFF101C2C)
                       : affordable
-                      ? Colors.white70
-                      : Colors.white24,
+                      ? Colors.white
+                      : Colors.white38,
                 ),
               ),
               selected: selected,
@@ -280,11 +302,13 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
                     }
                   : null,
               selectedColor: widget.accent,
-              backgroundColor: Colors.white10,
-              disabledColor: Colors.white.withValues(alpha: 0.03),
+              backgroundColor: kChipSurface,
+              disabledColor: kChipSurfaceDisabled,
               side: BorderSide(
-                color: selected ? widget.accent : Colors.white12,
+                color: selected ? widget.accent : kChipBorder,
               ),
+              showCheckmark: true,
+              checkmarkColor: const Color(0xFF101C2C),
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             );
@@ -572,14 +596,15 @@ class PlayModeSelector extends StatelessWidget {
                       onAutoChanged(false);
                     }
                   : null,
-              selectedColor: const Color(0xFF4FD1C5).withValues(alpha: 0.25),
-              backgroundColor: Colors.white10,
+              selectedColor: chipSelectedFill(const Color(0xFF4FD1C5)),
+              backgroundColor: kChipSurface,
+              disabledColor: kChipSurfaceDisabled,
               labelStyle: TextStyle(
-                color: !auto ? const Color(0xFF4FD1C5) : Colors.white60,
+                color: !auto ? const Color(0xFF4FD1C5) : Colors.white70,
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
               ),
-              side: const BorderSide(color: Colors.white12),
+              side: const BorderSide(color: kChipBorder),
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
@@ -593,14 +618,15 @@ class PlayModeSelector extends StatelessWidget {
                       onAutoChanged(true);
                     }
                   : null,
-              selectedColor: accent.withValues(alpha: 0.3),
-              backgroundColor: Colors.white10,
+              selectedColor: chipSelectedFill(accent, amount: 0.3),
+              backgroundColor: kChipSurface,
+              disabledColor: kChipSurfaceDisabled,
               labelStyle: TextStyle(
-                color: auto ? accent : Colors.white60,
+                color: auto ? accent : Colors.white70,
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
               ),
-              side: const BorderSide(color: Colors.white12),
+              side: const BorderSide(color: kChipBorder),
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
@@ -625,7 +651,7 @@ class PlayModeSelector extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w800,
-                        color: selected ? const Color(0xFF101C2C) : Colors.white60,
+                        color: selected ? const Color(0xFF101C2C) : Colors.white70,
                       ),
                     ),
                     selected: selected,
@@ -636,8 +662,10 @@ class PlayModeSelector extends StatelessWidget {
                           }
                         : null,
                     selectedColor: accent,
-                    backgroundColor: Colors.white10,
-                    side: const BorderSide(color: Colors.white12),
+                    backgroundColor: kChipSurface,
+                    disabledColor: kChipSurfaceDisabled,
+                    side: const BorderSide(color: kChipBorder),
+                    checkmarkColor: const Color(0xFF101C2C),
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),

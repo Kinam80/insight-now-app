@@ -75,6 +75,97 @@ void main() {
     });
   });
 
+  group('베팅 칩 가독성(어두운 배경)', () {
+    Widget betPanel({int balance = 500, int wager = 10}) {
+      return BetAmountPanel(
+        rules: const BetRules(min: 5, max: kTechnicalMaxWager),
+        balance: balance,
+        wager: wager,
+        presets: const [10, 25, 50, 100],
+        accent: const Color(0xFFF6C85F),
+        onChanged: (_) {},
+      );
+    }
+
+    Finder presetChips() => find.descendant(
+      of: find.byType(BetAmountPanel),
+      matching: find.byType(ChoiceChip),
+    );
+
+    testWidgets('미선택 칩은 불투명한 어두운 바탕에 밝은 글자로 보인다', (tester) async {
+      await tester.pumpWidget(_host(betPanel()));
+
+      final chips = tester.widgetList<ChoiceChip>(presetChips()).toList();
+      expect(chips.length, 4);
+
+      for (final chip in chips.where((c) => !c.selected)) {
+        expect(
+          chip.backgroundColor,
+          kChipSurface,
+          reason: '미선택 칩은 어두운 바탕색을 써야 합니다.',
+        );
+        // 반투명 색은 칩 내부 Material의 밝은 기본 바탕이 비쳐 흰색처럼 보입니다.
+        expect(
+          chip.backgroundColor!.a,
+          1.0,
+          reason: '칩 바탕은 불투명해야 흰 바탕으로 보이지 않습니다.',
+        );
+        final label = chip.label as Text;
+        expect(label.style!.color, Colors.white);
+        expect(label.data, endsWith('칩'));
+      }
+    });
+
+    testWidgets('선택된 칩은 강조색 바탕 + 어두운 글자다', (tester) async {
+      await tester.pumpWidget(_host(betPanel()));
+
+      final selected = tester
+          .widgetList<ChoiceChip>(presetChips())
+          .firstWhere((chip) => chip.selected);
+      expect(selected.selectedColor, const Color(0xFFF6C85F));
+      expect(selected.selectedColor!.a, 1.0);
+      expect((selected.label as Text).style!.color, const Color(0xFF101C2C));
+      expect(selected.checkmarkColor, const Color(0xFF101C2C));
+      expect(find.text('10칩'), findsOneWidget);
+    });
+
+    testWidgets('잔액이 모자란 칩도 흰 바탕이 아니라 어두운 바탕으로 그린다', (tester) async {
+      await tester.pumpWidget(_host(betPanel(balance: 30)));
+
+      final blocked = tester
+          .widgetList<ChoiceChip>(presetChips())
+          .where((chip) => chip.onSelected == null)
+          .toList();
+      expect(blocked.map((chip) => (chip.label as Text).data), ['50칩', '100칩']);
+      for (final chip in blocked) {
+        expect(chip.disabledColor, kChipSurfaceDisabled);
+        expect(chip.disabledColor!.a, 1.0);
+        expect(chip.backgroundColor!.a, 1.0);
+      }
+    });
+
+    testWidgets('플레이 모드·반복 칩도 불투명한 바탕을 쓴다', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          PlayModeSelector(
+            auto: true,
+            rounds: 10,
+            onAutoChanged: (_) {},
+            onRoundsChanged: (_) {},
+          ),
+        ),
+      );
+
+      final chips = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip));
+      expect(chips, isNotEmpty);
+      for (final chip in chips) {
+        expect(chip.backgroundColor!.a, 1.0);
+        expect(chip.disabledColor!.a, 1.0);
+        expect(chip.selectedColor!.a, 1.0, reason: '선택 색도 비치면 안 됩니다.');
+      }
+    });
+  });
+
   group('AutoPlayRun', () {
     test('선택한 횟수만큼만 진행한다', () {
       final run = AutoPlayRun(rounds: 3, wager: 10);
@@ -125,10 +216,12 @@ void main() {
       );
 
       expect(find.text('최소 1칩 · 보유 50칩까지'), findsOneWidget);
-      expect(find.text('1P'), findsOneWidget);
-      expect(find.text('20P'), findsOneWidget);
+      expect(find.text('1칩'), findsOneWidget);
+      expect(find.text('20칩'), findsOneWidget);
+      // 단위는 포인트(P)가 아니라 게임 칩입니다.
+      expect(find.text('10P'), findsNothing);
 
-      await tester.tap(find.text('10P'));
+      await tester.tap(find.text('10칩'));
       await tester.pump();
       expect(wager, 10);
 

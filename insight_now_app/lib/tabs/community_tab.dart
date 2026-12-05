@@ -1421,11 +1421,12 @@ class _CommunityTabState extends State<CommunityTab>
             label: Text(option.$2),
             selected: selected,
             onSelected: (_) => setState(() => _filter = option.$1),
-            selectedColor: _gold.withValues(alpha: 0.21),
+            selectedColor: chipSelectedFill(_gold, amount: 0.24),
             backgroundColor: _surface,
-            side: BorderSide(color: selected ? _gold : Colors.white12),
+            disabledColor: kChipSurfaceDisabled,
+            side: BorderSide(color: selected ? _gold : kChipBorder),
             labelStyle: TextStyle(
-              color: selected ? _gold : Colors.white60,
+              color: selected ? _gold : Colors.white70,
               fontWeight: FontWeight.w700,
             ),
           );
@@ -3791,9 +3792,13 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               onSelected: _spinning || _autoPlaying || running
                   ? null
                   : (_) => setState(() => _animal = animal),
-              selectedColor: _mint.withValues(alpha: 0.25),
+              selectedColor: chipSelectedFill(_mint, amount: 0.26),
+              backgroundColor: kChipSurface,
+              disabledColor: kChipSurfaceDisabled,
+              side: BorderSide(color: _animal == animal ? _mint : kChipBorder),
               labelStyle: TextStyle(
-                color: _animal == animal ? _mint : Colors.white60,
+                color: _animal == animal ? _mint : Colors.white70,
+                fontWeight: FontWeight.w700,
               ),
             );
           }).toList(),

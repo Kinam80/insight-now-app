@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:insight_now_app/screens/arena_screen.dart';
+import 'package:insight_now_app/widgets/bet_controls.dart';
 import 'package:insight_now_app/screens/blackjack_screen.dart';
 import 'package:insight_now_app/screens/diceduel_screen.dart';
 import 'package:insight_now_app/screens/highlow_screen.dart';
@@ -91,7 +92,14 @@ void main() {
     expect(find.byKey(const ValueKey('bet-amount-field')), findsOneWidget);
     expect(find.text('최소 5칩 · 보유 400칩까지'), findsOneWidget);
     expect(find.textContaining('전투 로그를 한 번에'), findsOneWidget);
-    expect(find.text('10칩'), findsOneWidget);
+    // 베팅 단위는 칩입니다. 선택된 10칩 프리셋이 패널 안에 보입니다.
+    expect(
+      find.descendant(
+        of: find.byType(BetAmountPanel),
+        matching: find.text('10칩'),
+      ),
+      findsOneWidget,
+    );
 
     await tester.enterText(find.byKey(const ValueKey('bet-amount-field')), '75');
     await tester.pump();

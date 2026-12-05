@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 import random
@@ -17,6 +18,11 @@ from app.core.auth import (
     get_optional_account,
 )
 from app.core.security import JWT_SECRET
+from app import database
+from app.database import (
+    FRIENDLY_TRANSIENT_MESSAGE,
+    is_transient_error,
+)
 from app.database import supabase_admin as supabase
 from app.services import (
     arcade_engine,
@@ -35,6 +41,8 @@ from app.services import (
 from app.services.points import Account
 
 router = APIRouter(prefix="/chat", tags=["투자 커뮤니티"])
+
+logger = logging.getLogger(__name__)
 
 MAX_POSTS = points.MAX_POSTS
 REACTION_EMOJIS = {"🔥", "👏", "📌", "🚀"}
@@ -1287,7 +1295,20 @@ def _arena_error(exc: Exception) -> HTTPException:
         )
     if isinstance(exc, points.AccountBlocked):
         return HTTPException(status_code=403, detail="포인트 이용이 제한된 계정입니다.")
-    return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, arena.ArenaError):
+        return HTTPException(status_code=422, detail=str(exc))
+    # 여기까지 오면 저장소(Supabase)·네트워크 쪽 문제입니다. 일시적인 혼잡이면
+    # 재시도로 대부분 복구되지만, 그래도 실패한 경우 원시 [Errno 11] 문구 대신
+    # 한국어 안내와 503(잠시 후 다시 시도)을 내보냅니다.
+    if is_transient_error(exc):
+        logger.warning(
+            "아레나 요청이 일시적 오류로 실패했습니다: %s: %s", type(exc).__name__, exc
+        )
+    else:
+        logger.error(
+            "아레나 요청을 처리하지 못했습니다: %s: %s", type(exc).__name__, exc
+        )
+    return HTTPException(status_code=503, detail=FRIENDLY_TRANSIENT_MESSAGE)
 
 
 @router.get("/community/arena/character")
@@ -1789,6 +1810,8 @@ def get_phase5_health(refresh: bool = False):
         "phase": 5,
         "name": "아케이드 확장 · 캐릭터 성장 · 강화 · 아레나 대전",
         "arena": arena.storage_detail(),
+        # Supabase 연결 설정(HTTP/2 끔)과 재시도 누적치 — Errno 11 대응 상태 확인용입니다.
+        "database": database.retry_stats(),
         "games": {
             "oddeven": {
                 "rtp": arcade_engine.oddeven_rtp(),
