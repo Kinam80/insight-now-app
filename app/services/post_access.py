@@ -414,7 +414,10 @@ def apply_paid_policy(client: Any = None, *, access_type: str = ACCESS_POINTS) -
         )
         rows = list(getattr(updated, "data", None) or [])
         return {"updated": len(rows), "point_cost": cost, "point_cost_column": True}
-    except Exception:  # noqa: BLE001 - 컬럼 미적용 DB 폴백
+    except Exception as exc:  # noqa: BLE001 - 컬럼 미적용 DB 폴백
+        message = str(exc)
+        if "point_cost" not in message and "PGRST204" not in message:
+            raise
         updated = (
             table.table("analysis_posts")
             .update({"access_type": access_type})

@@ -1368,8 +1368,11 @@ def generate_and_upload_report(
         }
         try:
             inserted = client.table("analysis_posts").insert(data).execute()
-        except Exception:
-            # `analysis_posts.point_cost` 컬럼이 아직 없는 DB: 가격은 환경변수 기본값을 씁니다.
+        except Exception as exc:  # noqa: BLE001
+            # `analysis_posts.point_cost` 컬럼이 아직 없는 DB에서만 컬럼을 빼고 다시 넣습니다.
+            message = str(exc)
+            if "point_cost" not in message and "PGRST204" not in message:
+                raise
             data.pop("point_cost", None)
             inserted = client.table("analysis_posts").insert(data).execute()
         created = (inserted.data or [data])[0]
