@@ -59,7 +59,9 @@ class FakeWidget:
         return "canvas-window"
 
     def itemconfigure(self, *args, **kwargs):
-        pass
+        # 캔버스 안쪽 프레임 폭을 맞추는지 검사할 수 있게 기록한다 (v1.6.2)
+        self.item_configs = getattr(self, "item_configs", [])
+        self.item_configs.append((args, dict(kwargs)))
 
     def bbox(self, *args):
         return (0, 0, 100, 100)
@@ -81,8 +83,12 @@ class FakeWidget:
     def cget(self, key):
         return self.kwargs.get(key, "")
 
-    def bind(self, *args, **kwargs):
-        pass
+    def bind(self, sequence=None, func=None, add=None):
+        # 붙은 처리기를 직접 불러 볼 수 있게 남겨 둔다 (v1.6.2)
+        self.bound = getattr(self, "bound", {})
+        if sequence:
+            self.bound[sequence] = func
+        return "bind"
 
     def columnconfigure(self, index, cnf=None, **kwargs):
         self.column_config = getattr(self, "column_config", {})
