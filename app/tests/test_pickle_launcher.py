@@ -3988,3 +3988,151 @@ def test_gui_summary_badge_follows_state(tmp_path, monkeypatch):
     app._toggle_mobile()
     summary = app.summary_var.get()
     assert "켜짐" in summary and app.pin_store.pin in summary
+
+
+# ──────────────────────────────────────────────────────────────
+# 오른쪽 카드 버튼 잘림 수정 (v1.6.2)
+# ──────────────────────────────────────────────────────────────
+
+
+def _fire_bind(widget: object, sequence: str, *, width: int = 0):
+    """fake_tk 에 기록된 <Configure> 처리기를 가짜 이벤트로 직접 불러 본다."""
+    handler = getattr(widget, "bound", {}).get(sequence)
+    assert handler is not None, f"{sequence} 처리기가 붙어 있지 않습니다"
+    return handler(types.SimpleNamespace(width=width))
+
+
+def _walk(widget: object) -> Iterable[object]:
+    """위젯과 그 아래 모든 자식을 훑는다."""
+    yield widget
+    for child in getattr(widget, "children", []):
+        yield from _walk(child)
+
+
+def _estimate_button_px(text: str, *, glyph: int = 18, ascii_width: int = 9, chrome: int = 12) -> int:
+    """글자 폭을 넉넉하게(보수적으로) 잡은 버튼 폭 어림값.
+
+    rhythm: 한글·이모지는 `glyph` px, 띄어쓰기·기호는 `ascii_width` px 로 본다.
+    9pt 글씨가 150% 배율에서 커져도 이보다 좁으므로, 이 값으로도 들어오면 안전하다.
+    """
+    total = 0
+    for char in str(text):
+        if char == " ":
+            total += ascii_width - 4
+        elif ord(char) < 128:
+            total += ascii_width
+        else:
+            total += glyph
+    return total + chrome  # Card.TButton 좌우 여백(4+4) + 테두리
+
+
+def test_right_panel_width_leaves_room_for_the_card_button_row():
+    # v1.6.2 — ✕ 가 오른쪽으로 밀려 잘리지 않도록 오른쪽 칸을 380px 로 넓혔다
+    assert pl.RIGHT_PANEL_MIN_WIDTH == 380
+    assert pl.WINDOW_DEFAULT_WIDTH - pl.RIGHT_PANEL_MIN_WIDTH >= 740  # 왼쪽 몫도 그대로 남는다
+    assert pl.CARD_BUTTON_TEXTS[-1] == "✕"
+    assert pl.CARD_DELETE_BUTTON_WIDTH >= 3
+    # 탭 안 글자 줄바꿈 폭은 패널 폭 안쪽이어야 한다 (넘치면 오른쪽 글자가 잘린다)
+    assert pl.RIGHT_INNER_WRAP <= pl.RIGHT_PANEL_MIN_WIDTH - 70
+
+
+def test_project_card_button_row_stays_inside_the_card_width():
+    """4개 버튼이 카드 안 폭 안에 넉넉히 들어온다 (글자 폭을 크게 잡아도)."""
+    # 스크롤바·탭 여백·카드 여백을 뺀 실제 카드 폭
+    card_width = pl.RIGHT_PANEL_MIN_WIDTH - 72
+    needed = sum(_estimate_button_px(text) for text in pl.CARD_BUTTON_TEXTS)
+    needed += 4 * (len(pl.CARD_BUTTON_TEXTS) - 1)  # 버튼 사이 간격
+    assert needed <= card_width, f"버튼 {needed}px > 카드 {card_width}px — 오른쪽이 잘린다"
+    # 현실적인 글자 폭(9pt · 100~125%)으로는 20% 이상 여유가 있다
+    realistic = sum(_estimate_button_px(text, glyph=14, ascii_width=8) for text in pl.CARD_BUTTON_TEXTS)
+    realistic += 4 * (len(pl.CARD_BUTTON_TEXTS) - 1)
+    assert realistic <= card_width * 0.8, f"여유가 부족합니다: {realistic}px / {card_width}px"
+
+
+def test_gui_project_card_buttons_share_the_width_and_delete_button_is_fixed(tmp_path, monkeypatch):
+    app, projects = _gui_with_projects(tmp_path, monkeypatch)
+    row = app._project_rows[app._entry_key(projects[0])]
+    buttons = row["buttons"]
+
+    # 1) 버튼은 4개 — 업데이트 · 실행 · 열기 · ✕
+    assert [button.cget("text") for button in buttons] == list(pl.CARD_BUTTON_TEXTS)
+    assert [button.grid_info.get("column") for button in buttons] == [0, 1, 2, 3]
+    assert all(button.kwargs.get("style") == "Card.TButton" for button in buttons)  # 좌우 여백을 줄인 스타일
+
+    # 2) 앞 3개는 남는 폭을 똑같이 나눠 쓰고(sticky ew + weight 1 + uniform),
+    #    ✕ 는 고정 폭이라 오른쪽으로 밀리지 않는다
+    buttons_frame = buttons[0].master
+    for column in (0, 1, 2):
+        config = buttons_frame.column_config[column]
+        assert config.get("weight") == 1
+        assert config.get("uniform") == "card-action"
+    assert buttons_frame.column_config[3].get("weight", 0) == 0
+    for button in buttons[:3]:
+        assert button.grid_info.get("sticky") == "ew"
+    assert buttons[3].kwargs.get("width") == pl.CARD_DELETE_BUTTON_WIDTH
+    assert buttons[3].grid_info.get("sticky") == "e"
+
+    # 3) [■ 중지]는 버튼줄 밖(상태줄 오른쪽)으로 빠져 버튼줄이 4개로 줄었다
+    stop = row["stop"]
+    assert stop.master is not buttons_frame
+    assert stop.cget("text") == "■ 중지"
+    assert stop.master.grid_info.get("row") == 3
+    assert row["status"].master is stop.master  # 상태 글자와 같은 줄
+
+    # 4) 버튼 상태는 처음에 누를 수 있고, 중지는 작업 중일 때만 살아난다
+    assert all(button.cget("state") == "normal" for button in buttons)
+    assert stop.cget("state") == "disabled"
+
+
+def test_gui_scroll_canvases_keep_the_inner_frame_as_wide_as_the_viewport(tmp_path, monkeypatch):
+    app, _projects = _gui_with_projects(tmp_path, monkeypatch)
+
+    # 오른쪽 [내 프로젝트] 캔버스 — 폭이 바뀌면 안쪽 프레임 폭을 그 값에 맞춘다
+    canvas = app.projects_canvas
+    window_id = app._projects_window
+    _fire_bind(canvas, "<Configure>", width=318)
+    assert canvas.item_configs[-1] == ((window_id,), {"width": 318})
+    assert "scrollregion" in canvas.kwargs
+
+    # 0 이하(아직 그리기 전) 폭은 무시한다
+    before = len(canvas.item_configs)
+    _fire_bind(canvas, "<Configure>", width=0)
+    assert len(canvas.item_configs) == before
+
+    # [실행 중인 서버] 캔버스도 같은 규칙
+    servers = app.servers_canvas
+    _fire_bind(servers, "<Configure>", width=300)
+    assert servers.item_configs[-1] == ((app._servers_window,), {"width": 300})
+
+
+def test_gui_right_tab_text_never_wraps_wider_than_the_panel(tmp_path, monkeypatch):
+    """세 탭 안의 모든 글자 줄바꿈 폭이 패널 안쪽 폭을 넘지 않는다."""
+    app, _projects = _gui_with_projects(tmp_path, monkeypatch)
+    for tab in (app.projects_tab, app.office_tab, app.mobile_tab):
+        for widget in _walk(tab):
+            wraplength = widget.kwargs.get("wraplength")
+            if wraplength is None:
+                continue
+            assert int(wraplength) <= pl.RIGHT_INNER_WRAP, f"{wraplength}px 는 오른쪽 폭을 넘칩니다"
+
+
+def test_gui_office_and_mobile_buttons_do_not_overrun_the_tab(tmp_path, monkeypatch):
+    """사무실·모바일 탭의 버튼 줄도 한 줄에 너무 많이 붙이지 않는다 (가로 잘림 방지)."""
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    tab_width = pl.RIGHT_PANEL_MIN_WIDTH - 72
+    # 같은 줄에 놓인 버튼 폭 합계가 탭 폭을 넘지 않는지 계산한다
+    for tab in (app.office_tab, app.mobile_tab):
+        rows: dict[tuple[int, object], int] = {}
+        for widget in _walk(tab):
+            if widget.kwargs.get("style") != "Small.TButton":
+                continue
+            info = widget.grid_info
+            row_key = (id(widget.master), info.get("row", 0))
+            rows[row_key] = rows.get(row_key, 0) + _estimate_button_px(widget.cget("text"), chrome=20)
+        for row_key, width in rows.items():
+            assert width <= tab_width, f"버튼 줄 폭 {width}px > 탭 {tab_width}px — 오른쪽이 잘린다"
+

@@ -82,7 +82,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 
@@ -5455,7 +5455,11 @@ WINDOW_SCREEN_MARGIN_X = 80  # 창 좌우로 남겨 둘 여백 (화면 폭 기�
 WINDOW_SCREEN_MARGIN_Y = 96  # 제목 줄·작업 표시줄 자리
 WINDOW_LOWEST_HEIGHT = 560  # 아주 작은 화면에서도 이 아래론 줄이지 않는다
 WINDOW_LOWEST_WIDTH = 860
-RIGHT_PANEL_MIN_WIDTH = 352  # 오른쪽 탭 패널 폭
+RIGHT_PANEL_MIN_WIDTH = 380  # 오른쪽 탭 패널 폭 — 카드 버튼 4개가 잘리지 않는 최소 폭 (v1.6.2)
+RIGHT_INNER_WRAP = 300  # 오른쪽 탭 안 글자의 줄바꿈 폭 (스크롤바·여백을 뺀 값)
+RIGHT_CANVAS_WIDTH = 300  # 스크롤 캔버스 기본 폭 (실제 폭은 창 크기에 맞춰 늘어난다)
+CARD_BUTTON_TEXTS = ("🔄 업데이트", "▶ 실행", "📂 열기", "✕")
+CARD_DELETE_BUTTON_WIDTH = 3  # ✕ 삭제 버튼은 글자 3개 폭 고정 — 좁은 폭에서도 밀려 잘리지 않는다
 LOG_MIN_LINES = 10  # 로그 글자 줄 수 (요청 최소)
 LOG_MIN_HEIGHT = 168  # 로그 영역 최소 높이(px)
 LOG_MIN_PIXELS = 150  # 실제로 그려진 로그가 이보다 낮으면 창을 늘린다
@@ -5694,6 +5698,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         style.configure("Section.TLabelframe.Label", font=(family, 10, "bold"), foreground="#1f3a5f")
         style.configure("Action.TButton", font=(family, 10, "bold"), padding=(10, 7))
         style.configure("Small.TButton", font=(family, 9), padding=(8, 4))
+        # 프로젝트 카드 안 버튼 — 한 줄에 여러 개가 들어가야 해서 좌우 여백을 줄인다 (v1.6.2)
+        style.configure("Card.TButton", font=(family, 9), padding=(4, 3))
         style.configure("Status.TLabel", font=(family, 9), foreground="#3d4450")
         style.configure("Summary.TLabel", font=(family, 9, "bold"), foreground="#1f3a5f")
 
@@ -5939,7 +5945,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             font=(self.family, 9, "bold"),
             anchor="w",
             justify="left",
-            wraplength=RIGHT_PANEL_MIN_WIDTH - 24,
+            wraplength=RIGHT_PANEL_MIN_WIDTH - 40,
             padx=8,
             pady=4,
         )
@@ -6026,65 +6032,94 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.summary_var.set(f"{office_text}   |   {mobile_text}")
 
     # ── 실행 중인 서버 (여러 개 동시 실행) ──
+    def _make_scroll_area(
+        self, holder, *, height: Optional[int] = None, row: int = 0, sticky: str = "nsew"
+    ) -> tuple["tk.Canvas", "tk.Frame", object]:
+        """세로 스크롤 목록(캔버스 + 내부 프레임)을 만들고 폭을 캔버스에 맞춘다.
+
+        안쪽 프레임을 캔버스 가시 영역(스크롤바 제외) 폭에 그대로 묶어 두지 않으면
+        카드 안 버튼이 오른쪽 경계 밖으로 밀려 잘린다 (v1.6.2).
+        """
+        options = dict(bg=self._panel_bg(), highlightthickness=0, width=RIGHT_CANVAS_WIDTH)
+        if height is not None:
+            options["height"] = height
+        canvas = tk.Canvas(holder, **options)
+        canvas.grid(row=row, column=0, sticky=sticky)
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+        scroll.grid(row=row, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=scroll.set)
+        inner = tk.Frame(canvas, bg=self._panel_bg())
+        window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e, c=canvas: c.configure(scrollregion=c.bbox("all")))
+        canvas.bind("<Configure>", lambda e, c=canvas, w=window_id: self._sync_canvas_width(c, w, e))
+        return canvas, inner, window_id
+
+    def _sync_canvas_width(self, canvas, window_id, event) -> None:
+        """캔버스 폭이 바뀌면 안쪽 프레임 폭을 꼭 같이 맞춘다 (가로 잘림 방지)."""
+        try:
+            width = int(getattr(event, "width", 0))
+        except (TypeError, ValueError):  # pragma: no cover - 방어용
+            return
+        if width <= 0:
+            return
+        canvas.itemconfigure(window_id, width=width)
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
     def _build_servers_panel(self, parent) -> None:
         panel = ttk.LabelFrame(parent, text=" 🌐 실행 중인 서버 ", padding=(8, 5))
         panel.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         panel.columnconfigure(0, weight=1)
 
-        head = ttk.Frame(panel)
-        head.grid(row=0, column=0, sticky="ew", pady=(0, 3))
-        head.columnconfigure(0, weight=1)
         self.servers_hint_var = tk.StringVar(value="")
-        ttk.Label(head, textvariable=self.servers_hint_var, style="Sub.TLabel", wraplength=228).grid(
+        ttk.Label(panel, textvariable=self.servers_hint_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
             row=0, column=0, sticky="w"
         )
+        # [■ 전체 중지]는 안내줄과 같은 줄에 두면 좁은 폭에서 잘리므로 아래 줄 오른쪽에 둔다 (v1.6.2)
         self.servers_stop_all_button = ttk.Button(
-            head, text="■ 전체 중지", style="Small.TButton", command=self._stop_all_servers, state="disabled"
+            panel, text="■ 전체 중지", style="Small.TButton", command=self._stop_all_servers, state="disabled"
         )
-        self.servers_stop_all_button.grid(row=0, column=1, sticky="e")
+        self.servers_stop_all_button.grid(row=1, column=0, sticky="e", pady=(3, 3))
 
         # 서버가 여러 개 쌓여도 탭 높이를 밀어내지 않도록 이 목록만 안에서 스크롤한다.
         holder = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
-        holder.grid(row=1, column=0, sticky="ew")
+        holder.grid(row=2, column=0, sticky="ew")
         holder.columnconfigure(0, weight=1)
-        self.servers_canvas = tk.Canvas(
-            holder, bg=self._panel_bg(), highlightthickness=0, height=SERVER_LIST_HEIGHT, width=280
-        )
-        self.servers_canvas.grid(row=0, column=0, sticky="ew")
-        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.servers_canvas.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.servers_canvas.configure(yscrollcommand=scroll.set)
-        self.servers_inner = tk.Frame(self.servers_canvas, bg=self._panel_bg())
-        self._servers_window = self.servers_canvas.create_window((0, 0), window=self.servers_inner, anchor="nw")
-        self.servers_inner.bind(
-            "<Configure>",
-            lambda _e: self.servers_canvas.configure(scrollregion=self.servers_canvas.bbox("all")),
-        )
-        self.servers_canvas.bind(
-            "<Configure>",
-            lambda e: self.servers_canvas.itemconfigure(self._servers_window, width=e.width),
+        self.servers_canvas, self.servers_inner, self._servers_window = self._make_scroll_area(
+            holder, height=SERVER_LIST_HEIGHT, sticky="ew"
         )
 
     # ── 사무실 서버 모니터링 (v1.6.0) ──
     def _build_office_panel(self, parent) -> None:
         panel = ttk.Frame(parent)
         panel.grid(row=0, column=0, sticky="nsew")
-        panel.columnconfigure(1, weight=1)
+        panel.columnconfigure(0, weight=1)
 
+        head = ttk.Frame(panel)
+        head.grid(row=0, column=0, sticky="ew")
+        head.columnconfigure(1, weight=1)
         self.office_badge = tk.Label(
-            panel, text="⚪", bg=self._panel_bg(), fg=OFFICE_STATE_COLORS[OFFICE_STATE_UNSET], font=(self.family, 16)
+            head, text="⚪", bg=self._panel_bg(), fg=OFFICE_STATE_COLORS[OFFICE_STATE_UNSET], font=(self.family, 16)
         )
         self.office_badge.grid(row=0, column=0, sticky="w")
         self.office_state_var = tk.StringVar(value="미연결 · 주소를 넣어 주세요")
-        ttk.Label(panel, textvariable=self.office_state_var, style="Sub.TLabel", wraplength=250).grid(
+        ttk.Label(head, textvariable=self.office_state_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP - 30).grid(
             row=0, column=1, sticky="w", padx=(4, 0)
         )
-        ttk.Button(panel, text="🔍 지금 점검", style="Small.TButton", command=self._office_poll_now).grid(
-            row=0, column=2, sticky="e"
+
+        # [🔍 지금 점검] · [🔄 사무실 업데이트 지시]는 오른쪽 폭을 반씩 나눠 쓴다 — 넘치면 잘리므로 (v1.6.2)
+        top_row = ttk.Frame(panel)
+        top_row.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        top_row.columnconfigure(0, weight=1, uniform="office-top")
+        top_row.columnconfigure(1, weight=1, uniform="office-top")
+        ttk.Button(top_row, text="🔍 지금 점검", style="Small.TButton", command=self._office_poll_now).grid(
+            row=0, column=0, sticky="ew"
         )
+        ttk.Button(
+            top_row, text="🔄 업데이트 지시", style="Small.TButton", command=self._office_update_now
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         fields = ttk.Frame(panel)
-        fields.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+        fields.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         fields.columnconfigure(1, weight=1)
         ttk.Label(fields, text="주소", style="Sub.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.office_url_var = tk.StringVar(value=str(self.config.get("office_server_url") or ""))
@@ -6102,7 +6137,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ).grid(row=1, column=2, padx=(6, 0), pady=(4, 0))
 
         link_row = ttk.Frame(panel)
-        link_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+        link_row.grid(row=3, column=0, sticky="ew", pady=(7, 0))
         link_row.columnconfigure(0, weight=1)
         self.office_link_var = tk.StringVar(value="주소를 저장하면 대시보드 링크가 나옵니다")
         self.office_link = tk.Label(
@@ -6113,31 +6148,29 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             cursor="hand2",
             anchor="w",
             justify="left",
-            wraplength=248,
+            wraplength=RIGHT_INNER_WRAP,
             font=(self._mono_family(), 8),
         )
         self.office_link.grid(row=0, column=0, sticky="w")
         self.office_link.bind("<Button-1>", lambda _e: self._open_office_dashboard())
         ttk.Button(link_row, text="🏢 대시보드 열기", style="Small.TButton", command=self._open_office_dashboard).grid(
-            row=0, column=1, padx=(6, 0)
+            row=1, column=0, sticky="ew", pady=(3, 0)
         )
 
         tools_row = ttk.Frame(panel)
-        tools_row.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        ttk.Button(
-            tools_row, text="🔄 사무실 업데이트 지시", style="Small.TButton", command=self._office_update_now
-        ).grid(row=0, column=0)
+        tools_row.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+        tools_row.columnconfigure(0, weight=1)
         ttk.Button(
             tools_row, text="📋 하트비트 주소", style="Small.TButton", command=self._copy_office_heartbeat
-        ).grid(row=0, column=1, padx=(4, 0))
+        ).grid(row=0, column=0, sticky="ew")
 
         self.office_render_var = tk.StringVar(value="Render 예비: 확인 전")
-        ttk.Label(panel, textvariable=self.office_render_var, style="Status.TLabel", wraplength=310).grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0)
+        ttk.Label(panel, textvariable=self.office_render_var, style="Status.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
+            row=5, column=0, sticky="w", pady=(6, 0)
         )
         self.office_detail_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.office_detail_var, style="Sub.TLabel", wraplength=310).grid(
-            row=5, column=0, columnspan=3, sticky="w", pady=(2, 0)
+        ttk.Label(panel, textvariable=self.office_detail_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
+            row=6, column=0, sticky="w", pady=(2, 0)
         )
 
     def _start_office_monitor(self) -> None:
@@ -6276,7 +6309,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         head.grid(row=0, column=0, sticky="ew")
         head.columnconfigure(0, weight=1)
         self.mobile_state_var = tk.StringVar(value="확인 중…")
-        ttk.Label(head, textvariable=self.mobile_state_var, style="Sub.TLabel", wraplength=250).grid(
+        ttk.Label(head, textvariable=self.mobile_state_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
             row=0, column=0, sticky="w"
         )
         self.mobile_button = ttk.Button(
@@ -6296,17 +6329,22 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             font=(self._mono_family(), 9, "bold"),
             anchor="w",
             justify="left",
-            wraplength=300,
+            wraplength=RIGHT_INNER_WRAP,
         ).grid(row=2, column=0, sticky="w")
 
+        # 버튼은 두 줄로 나눠 폭이 좁아도 오른쪽이 잘리지 않게 한다 (v1.6.2)
         url_row = ttk.Frame(panel)
-        url_row.grid(row=3, column=0, sticky="w", pady=(3, 0))
-        ttk.Button(url_row, text="📋 주소 복사", style="Small.TButton", command=self._copy_mobile_url).grid(row=0, column=0)
+        url_row.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        url_row.columnconfigure(0, weight=1, uniform="mobile-url")
+        url_row.columnconfigure(1, weight=1, uniform="mobile-url")
+        ttk.Button(url_row, text="📋 주소 복사", style="Small.TButton", command=self._copy_mobile_url).grid(
+            row=0, column=0, sticky="ew"
+        )
         ttk.Button(url_row, text="🔄 주소 새로고침", style="Small.TButton", command=self._detect_mobile_addresses).grid(
-            row=0, column=1, padx=(4, 0)
+            row=0, column=1, sticky="ew", padx=(4, 0)
         )
         ttk.Button(url_row, text="📖 연결 안내", style="Small.TButton", command=self._mobile_help).grid(
-            row=0, column=2, padx=(4, 0)
+            row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0)
         )
 
         ttk.Label(panel, text="현재 PIN", style="Sub.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
@@ -6321,17 +6359,21 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ).grid(row=5, column=0, sticky="w")
 
         pin_row = ttk.Frame(panel)
-        pin_row.grid(row=6, column=0, sticky="w", pady=(3, 0))
-        ttk.Button(pin_row, text="📋 PIN 복사", style="Small.TButton", command=self._copy_mobile_pin).grid(row=0, column=0)
+        pin_row.grid(row=6, column=0, sticky="ew", pady=(3, 0))
+        pin_row.columnconfigure(0, weight=1, uniform="mobile-pin")
+        pin_row.columnconfigure(1, weight=1, uniform="mobile-pin")
+        ttk.Button(pin_row, text="📋 PIN 복사", style="Small.TButton", command=self._copy_mobile_pin).grid(
+            row=0, column=0, sticky="ew"
+        )
         ttk.Button(pin_row, text="🎲 새 PIN", style="Small.TButton", command=self._regenerate_pin).grid(
-            row=0, column=1, padx=(4, 0)
+            row=0, column=1, sticky="ew", padx=(4, 0)
         )
         ttk.Button(pin_row, text="✏ PIN 변경", style="Small.TButton", command=self._change_pin).grid(
-            row=0, column=2, padx=(4, 0)
+            row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0)
         )
 
         self.mobile_hint_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.mobile_hint_var, style="Sub.TLabel", wraplength=300).grid(
+        ttk.Label(panel, textvariable=self.mobile_hint_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
             row=7, column=0, sticky="w", pady=(6, 0)
         )
 
@@ -6668,7 +6710,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             font=(self.family, 8),
             anchor="w",
             justify="left",
-            wraplength=270,
+            wraplength=RIGHT_INNER_WRAP,
         ).grid(row=1, column=0, columnspan=2, sticky="w")
 
         buttons = tk.Frame(card, bg=self._panel_bg())
@@ -6727,7 +6769,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         panel.rowconfigure(1, weight=1)
 
         self.projects_hint_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.projects_hint_var, style="Sub.TLabel", wraplength=300).grid(
+        ttk.Label(panel, textvariable=self.projects_hint_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
             row=0, column=0, sticky="w", pady=(0, 6)
         )
 
@@ -6735,22 +6777,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         holder.grid(row=1, column=0, sticky="nsew")
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(0, weight=1)
-        self.projects_canvas = tk.Canvas(holder, bg=self._panel_bg(), highlightthickness=0, width=296)
-        self.projects_canvas.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.projects_canvas.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.projects_canvas.configure(yscrollcommand=scroll.set)
-
-        self.projects_inner = tk.Frame(self.projects_canvas, bg=self._panel_bg())
-        self._projects_window = self.projects_canvas.create_window((0, 0), window=self.projects_inner, anchor="nw")
-        self.projects_inner.bind(
-            "<Configure>",
-            lambda _e: self.projects_canvas.configure(scrollregion=self.projects_canvas.bbox("all")),
-        )
-        self.projects_canvas.bind(
-            "<Configure>",
-            lambda e: self.projects_canvas.itemconfigure(self._projects_window, width=e.width),
-        )
+        self.projects_canvas, self.projects_inner, self._projects_window = self._make_scroll_area(holder)
         self._refresh_projects()
 
     def _refresh_projects(self) -> None:
@@ -6798,7 +6825,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             font=(self.family, 8),
             anchor="w",
             justify="left",
-            wraplength=270,
+            wraplength=RIGHT_INNER_WRAP,
         ).grid(row=1, column=0, columnspan=2, sticky="w")
         tk.Label(
             card,
@@ -6810,44 +6837,59 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ).grid(row=2, column=0, columnspan=2, sticky="w")
 
         key = self._entry_key(entry)
+        status_row = tk.Frame(card, bg=self._panel_bg())
+        status_row.grid(row=3, column=0, columnspan=2, sticky="ew")
+        status_row.columnconfigure(0, weight=1)
         status = tk.Label(
-            card,
+            status_row,
             text="",
             bg=self._panel_bg(),
             fg="#2f6f4f",
             font=(self.family, 8),
             anchor="w",
+            justify="left",
+            wraplength=RIGHT_INNER_WRAP - 70,
         )
-        status.grid(row=3, column=0, columnspan=2, sticky="w")
+        status.grid(row=0, column=0, sticky="w")
+        # [■ 중지]는 상태줄 오른쪽 끝 — 버튼줄에서 빼 두어 4개 버튼이 폭 안에 들어온다 (v1.6.2)
+        stop_button = ttk.Button(
+            status_row, text="■ 중지", style="Card.TButton", command=lambda k=key: self._stop(k), state="disabled"
+        )
+        stop_button.grid(row=0, column=1, sticky="e")
 
+        # 버튼 4개: 업데이트·실행·열기는 남는 폭을 똑같이 나눠 쓰고,
+        # ✕ 는 글자 3개 폭으로 고정해 어떤 창 폭에서도 오른쪽으로 밀려 잘리지 않는다.
         buttons = tk.Frame(card, bg=self._panel_bg())
-        buttons.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        for column in (0, 1, 2):
+            buttons.columnconfigure(column, weight=1, uniform="card-action")
+        buttons.columnconfigure(3, weight=0)
         row_buttons: list["ttk.Button"] = []
         update_button = ttk.Button(
-            buttons, text="🔄 업데이트", style="Small.TButton", command=lambda e=entry: self._run_saved_project(e)
+            buttons, text=CARD_BUTTON_TEXTS[0], style="Card.TButton", command=lambda e=entry: self._run_saved_project(e)
         )
-        update_button.grid(row=0, column=0)
+        update_button.grid(row=0, column=0, sticky="ew")
         row_buttons.append(update_button)
         self._project_buttons.append(update_button)
         run_button = ttk.Button(
-            buttons, text="▶ 실행", style="Small.TButton", command=lambda e=entry: self._run_saved_project(e, mode="web")
+            buttons, text=CARD_BUTTON_TEXTS[1], style="Card.TButton", command=lambda e=entry: self._run_saved_project(e, mode="web")
         )
-        run_button.grid(row=0, column=1, padx=(4, 0))
+        run_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
         row_buttons.append(run_button)
         open_button = ttk.Button(
-            buttons, text="📂 열기", style="Small.TButton", command=lambda e=entry: self._open_saved_folder(e)
+            buttons, text=CARD_BUTTON_TEXTS[2], style="Card.TButton", command=lambda e=entry: self._open_saved_folder(e)
         )
-        open_button.grid(row=0, column=2, padx=(4, 0))
+        open_button.grid(row=0, column=2, sticky="ew", padx=(4, 0))
         row_buttons.append(open_button)
         forget_button = ttk.Button(
-            buttons, text="✕", style="Small.TButton", command=lambda e=entry: self._forget_project(e)
+            buttons,
+            text=CARD_BUTTON_TEXTS[3],
+            style="Card.TButton",
+            width=CARD_DELETE_BUTTON_WIDTH,
+            command=lambda e=entry: self._forget_project(e),
         )
-        forget_button.grid(row=0, column=3, padx=(4, 0))
+        forget_button.grid(row=0, column=3, sticky="e", padx=(4, 0))
         row_buttons.append(forget_button)
-        stop_button = ttk.Button(
-            buttons, text="■ 중지", style="Small.TButton", command=lambda k=key: self._stop(k), state="disabled"
-        )
-        stop_button.grid(row=0, column=4, padx=(4, 0))
         self._project_rows[key] = {
             "buttons": row_buttons,
             "status": status,
