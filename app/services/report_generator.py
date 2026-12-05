@@ -77,6 +77,7 @@ KR_MARKET_HOLIDAYS_2026 = (
 
 REPORT_EDITIONS: dict[str, dict[str, Any]] = {
     "pre_open": {
+        "key": "pre_open",
         "label": "장 시작 전 브리핑",
         "title_prefix": "[장시작 전]",
         "mission": (
@@ -100,6 +101,7 @@ REPORT_EDITIONS: dict[str, dict[str, Any]] = {
         ),
     },
     "intraday": {
+        "key": "intraday",
         "label": "장중 브리핑",
         "title_prefix": "[장중]",
         "mission": (
@@ -122,6 +124,7 @@ REPORT_EDITIONS: dict[str, dict[str, Any]] = {
         ),
     },
     "closing_next_day": {
+        "key": "closing_next_day",
         "label": "장마감·내일장 대비 브리핑",
         "title_prefix": "[장마감]",
         "mission": (
@@ -144,8 +147,13 @@ REPORT_EDITIONS: dict[str, dict[str, Any]] = {
         ),
     },
     "closed_day": {
+        "key": "closed_day",
         "label": "휴장일·다음 거래일 준비 브리핑",
+        # 휴장일은 연휴가 이어지면 같은 제목·같은 내용의 브리핑이 반복될 수 있어
+        # 발행할 때 제목에 날짜를 붙입니다(`[휴장일·12/6] …`). 아래 값은 기본형입니다.
         "title_prefix": "[휴장일]",
+        # 조회는 닫는 대괄호 없이 넓게 잡아 `[휴장일]`·`[휴장일·12/6]` 모두 찾습니다.
+        "match_prefix": "[휴장일",
         "mission": (
             "오늘은 국내 증시 휴장일이다. 직전 거래일과 이번 주 흐름을 입력 수치로 복기하고, "
             "다음 거래일 개장 전에 점검할 3가지와 휴장 기간 해외 변수를 정리한다."
@@ -172,6 +180,13 @@ EDITION_WINDOWS = {
     "intraday": ((9, 25), (15, 29)),
     "closing_next_day": ((15, 30), (23, 59)),
 }
+# 같은 회차는 이 시간 안에 두 번 발행하지 않습니다. 예약 실행이 자정을 넘겨
+# 도착하면(예: 15:40 실행이 00:55에 도착) '오늘 날짜'만 보던 예전 판정이 같은
+# 제목의 휴장일 브리핑을 한 번 더 올렸습니다(2026-12-06 확인). 정규 회차는
+# 24시간 간격이므로 이 창에 걸리지 않고, 날짜가 바뀐 휴장일 브리핑만 막습니다.
+EDITION_DEDUPE_HOURS = 20
+# 같은 제목(회차 접두사 제외)의 브리핑은 이 시간 안에 다시 발행하지 않습니다.
+DUPLICATE_TITLE_WINDOW_HOURS = 48
 
 load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"))
 # --- 레포트 생성 폴백 체인 설정 -------------------------------------------------
@@ -689,7 +704,7 @@ def _report_candidates(client: Client) -> list[dict[str, Any]]:
             .select("id,title,preview,content,published_at")
             .eq("is_published", True)
             .eq("category", REPORT_CATEGORY)
-            .order("published_at", desc=True)
+            .order("published_at", desc=True, nullsfirst=False)
             .limit(8)
             .execute()
         )
@@ -707,23 +722,38 @@ def _latest_quality_report(client: Client) -> dict[str, Any] | None:
 def _edition_report_exists(
     client: Client, edition_info: dict[str, str], now: datetime
 ) -> bool:
-    """같은 한국 날짜·회차 레포트가 이미 공개됐는지 확인해 백업 실행의 중복 발행을 막습니다."""
+    """같은 날짜·같은 회차 레포트가 이미 공개됐는지 확인해 중복 발행을 막습니다.
+
+    - 같은 한국 날짜에 같은 회차가 있으면 중복입니다.
+    - 날짜가 달라도 `EDITION_DEDUPE_HOURS` 안에 같은 회차가 있으면 중복입니다.
+      예약 실행이 자정을 넘겨 도착한 경우(예: 토요일 10:37 휴장일 브리핑 뒤
+      일요일 00:55 실행)를 막기 위한 것으로, 정규 회차는 24시간 간격이라
+      이 창에 걸리지 않습니다.
+    """
+    prefix = _edition_match_prefix(edition_info)
     try:
         response = (
             client.table("analysis_posts")
             .select("title,created_at,published_at")
             .eq("is_published", True)
             .eq("category", REPORT_CATEGORY)
-            .ilike("title", f"{edition_info['title_prefix']}%")
-            .order("published_at", desc=True)
-            .limit(8)
+            .ilike("title", f"{prefix}%")
+            .order("published_at", desc=True, nullsfirst=False)
+            .limit(12)
             .execute()
         )
     except Exception:
         return False
+    local_now = now.astimezone(KST)
+    window = timedelta(hours=EDITION_DEDUPE_HOURS)
     for item in response.data or []:
         published = _to_datetime(item.get("published_at") or item.get("created_at"))
-        if published and published.astimezone(KST).date() == now.date():
+        if not published:
+            continue
+        published = published.astimezone(KST)
+        if published.date() == local_now.date():
+            return True
+        if timedelta(0) <= local_now - published < window:
             return True
     return False
 
@@ -870,6 +900,26 @@ def _edition_for_clock(now: datetime) -> str | None:
     return None
 
 
+def _edition_match_prefix(edition_info: dict[str, Any]) -> str:
+    """회차 브리핑을 찾을 때 쓰는 제목 접두사(닫는 대괄호 없이 넓게)."""
+    return str(edition_info.get("match_prefix") or edition_info.get("title_prefix") or "")
+
+
+def _dated_closed_day_edition(now: datetime) -> dict[str, Any]:
+    """휴장일 브리핑에 발행 날짜를 붙인 회차 정보를 만듭니다.
+
+    연휴가 이어지면 휴장일 브리핑의 제목과 내용이 사실상 같아져 피드에 같은
+    제목이 두 번 보입니다. 그래서 `[휴장일·12/6] …`처럼 날짜를 넣어 구분하고,
+    조회는 `[휴장일` 접두사로 두 형식을 모두 찾습니다.
+    """
+    local = now.astimezone(KST)
+    return {
+        **REPORT_EDITIONS["closed_day"],
+        "title_prefix": f"[휴장일·{local.month}/{local.day}]",
+        "match_prefix": "[휴장일",
+    }
+
+
 def _resolve_report_edition(edition: str | None, now: datetime) -> dict[str, Any]:
     """시각과 시장 상태에 맞는 브리핑 회차를 고릅니다.
 
@@ -879,7 +929,7 @@ def _resolve_report_edition(edition: str | None, now: datetime) -> dict[str, Any
     """
     local = now.astimezone(KST)
     if not _is_trading_day(local):
-        return REPORT_EDITIONS["closed_day"]
+        return _dated_closed_day_edition(local)
     clock_edition = _edition_for_clock(local) or "closing_next_day"
     if edition in EDITION_WINDOWS and edition == clock_edition:
         return REPORT_EDITIONS[edition]
@@ -976,22 +1026,23 @@ def _previous_same_edition(
     client: Client, edition_info: dict[str, Any], now: datetime
 ) -> dict[str, Any] | None:
     """같은 회차의 지난 브리핑(보통 전 거래일)을 찾아 비교 기준으로 씁니다."""
+    prefix = _edition_match_prefix(edition_info)
     try:
         response = (
             client.table("analysis_posts")
             .select("title,preview,content,created_at,published_at")
             .eq("is_published", True)
             .eq("category", REPORT_CATEGORY)
-            .ilike("title", f"{edition_info['title_prefix']}%")
+            .ilike("title", f"{prefix}%")
             .order("created_at", desc=True)
-            .limit(8)
+            .limit(12)
             .execute()
         )
     except Exception:
         return None
     for item in response.data or []:
         published = _to_datetime(item.get("published_at") or item.get("created_at"))
-        if published and published.astimezone(KST).date() < now.date():
+        if published and published.astimezone(KST).date() < now.astimezone(KST).date():
             return item
     return None
 
@@ -1208,13 +1259,14 @@ def _same_day_edition_reports(
     exclude_id: Any = None,
 ) -> list[dict[str, Any]]:
     """같은 날 같은 회차로 이미 공개된 브리핑을 찾습니다(정정 발행 시 숨길 대상)."""
+    prefix = _edition_match_prefix(edition_info)
     try:
         response = (
             client.table("analysis_posts")
             .select("id,title,published_at,created_at")
             .eq("is_published", True)
             .eq("category", REPORT_CATEGORY)
-            .ilike("title", f"{edition_info['title_prefix']}%")
+            .ilike("title", f"{prefix}%")
             .order("created_at", desc=True)
             .limit(10)
             .execute()
@@ -1229,6 +1281,50 @@ def _same_day_edition_reports(
         if published and published.astimezone(KST).date() == now.astimezone(KST).date():
             stale.append(item)
     return stale
+
+
+def _report_title_fingerprint(title: Any) -> str:
+    """회차 접두사·꼬리표를 뺀 제목 지문. 같은 내용의 브리핑을 같은 제목으로 봅니다."""
+    return title_key(normalize_title(str(title or "")))
+
+
+def _recent_duplicate_report(
+    client: Client, title: str, now: datetime
+) -> dict[str, Any] | None:
+    """최근 `DUPLICATE_TITLE_WINDOW_HOURS` 안에 사실상 같은 제목으로 발행된 브리핑을 찾습니다.
+
+    회차 키가 달라도(예: 늦게 도착한 장마감 실행이 휴장일 회차로 바뀐 경우) 내용이
+    같은 브리핑이 두 번 올라가는 일을 막는 마지막 안전망입니다.
+    """
+    candidate = _report_title_fingerprint(title)
+    if not candidate:
+        return None
+    try:
+        response = (
+            client.table("analysis_posts")
+            .select("id,title,published_at,created_at")
+            .eq("is_published", True)
+            .eq("category", REPORT_CATEGORY)
+            .order("published_at", desc=True, nullsfirst=False)
+            .limit(24)
+            .execute()
+        )
+    except Exception:
+        return None
+    local_now = now.astimezone(KST)
+    window = timedelta(hours=DUPLICATE_TITLE_WINDOW_HOURS)
+    for item in response.data or []:
+        published = _to_datetime(item.get("published_at") or item.get("created_at"))
+        if not published:
+            continue
+        if not (timedelta(0) <= local_now - published.astimezone(KST) <= window):
+            continue
+        seen = _report_title_fingerprint(item.get("title"))
+        if not seen:
+            continue
+        if seen == candidate or is_same_story(seen, candidate, threshold=0.95):
+            return item
+    return None
 
 
 def _hide_reports(client: Client, report_ids: list[Any]) -> int:
@@ -1289,7 +1385,7 @@ def generate_and_upload_report(
     try:
         client = _supabase_client()
         edition_info = _resolve_report_edition(edition, now)
-        used_edition = next(
+        used_edition = edition_info.get("key") or next(
             (key for key, value in REPORT_EDITIONS.items() if value is edition_info),
             None,
         )
@@ -1351,6 +1447,22 @@ def generate_and_upload_report(
         title_prefix = edition_info["title_prefix"]
         if not report["title"].startswith(title_prefix):
             report["title"] = f"{title_prefix} {report['title']}"[:120]
+
+        # 회차 키를 피해 가는 중복(날짜 경계·회차 변경)은 제목으로 한 번 더 막습니다.
+        if not allow_republish:
+            duplicate = _recent_duplicate_report(client, report["title"], now)
+            if duplicate is not None:
+                _log(
+                    "같은 제목의 브리핑이 최근에 있어 발행을 건너뜁니다: "
+                    f"{duplicate.get('id')} {duplicate.get('title')}"
+                )
+                return {
+                    "status": "skipped",
+                    "reason": "duplicate_title_recent",
+                    "duplicate_of": duplicate.get("id"),
+                    "duplicate_title": duplicate.get("title"),
+                    **edition_note,
+                }
 
         # 일일 브리핑은 리워드 포인트로 여는 유료 글로 발행합니다.
         from app.services import post_access

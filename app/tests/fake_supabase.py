@@ -85,7 +85,7 @@ class FakeQuery:
         self.columns: str | None = None
         self.insert_payload: dict[str, Any] | None = None
         self.update_payload: dict[str, Any] | None = None
-        self.order_by: tuple[str, bool] | None = None
+        self.order_by: list[tuple[str, bool, bool | None]] = []
         self.limit_value: int | None = None
         self.range_values: tuple[int, int] | None = None
         self.delete_mode = False
@@ -142,8 +142,11 @@ class FakeQuery:
         self.filters.append(("lt", column, value))
         return self
 
-    def order(self, column: str, desc: bool = False) -> "FakeQuery":
-        self.order_by = (column, desc)
+    def order(
+        self, column: str, desc: bool = False, nullsfirst: bool | None = None
+    ) -> "FakeQuery":
+        """PostgREST처럼 여러 컬럼 정렬을 순서대로 쌓습니다(뒤 호출이 뒤 기준)."""
+        self.order_by.append((column, desc, nullsfirst))
         return self
 
     def limit(self, value: int) -> "FakeQuery":
@@ -263,9 +266,15 @@ class FakeQuery:
             return FakeResponse(updated)
 
         selected = [dict(row) for row in rows if _matches(row, self.filters)]
-        if self.order_by:
-            column, desc = self.order_by
-            selected.sort(key=lambda item: str(item.get(column) or ""), reverse=desc)
+        # 나중에 지정한 컬럼부터 차례로 정렬합니다(파이썬 정렬은 안정 정렬).
+        # PostgreSQL 기본값은 DESC에서 NULL 먼저이므로 `nullsfirst`도 그대로 흉내 냅니다.
+        for column, desc, nullsfirst in reversed(self.order_by):
+            if nullsfirst is None:
+                nullsfirst = desc
+            present = [item for item in selected if item.get(column) is not None]
+            missing = [item for item in selected if item.get(column) is None]
+            present.sort(key=lambda item: str(item.get(column) or ""), reverse=desc)
+            selected = (missing + present) if nullsfirst else (present + missing)
         if self.limit_value is not None:
             if self.range_values is not None:
                 start, end = self.range_values

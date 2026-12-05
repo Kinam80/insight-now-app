@@ -396,10 +396,11 @@ def update_ledger_account_status(
 @router.get("/automation/status")
 def get_automation_status(_: dict = Depends(require_admin)):
     from app.main import automation_status
+    from app.services import automation_status as automation_status_service
 
     return {
         "status": "success",
-        "jobs": automation_status,
+        "jobs": automation_status_service.snapshot(automation_status, supabase),
         "gemini": {
             "configured": bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")),
             "mode": "Gemini 전용 · 이전 레포트 연속성 분석",

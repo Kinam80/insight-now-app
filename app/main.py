@@ -36,6 +36,7 @@ from app.services.gov_report_service import (
 from app.routers import auth, news, posts, payments, admin, chat
 from app.news_service import fetch_and_save_news
 from app.services.report_generator import generate_and_upload_report
+from app.services.briefing_repair import repair_duplicate_closed_day_titles
 
 load_dotenv()
 
@@ -187,6 +188,23 @@ async def refresh_daily_reports_in_background(
         print(f"⚠️ 일일 레포트 자동 갱신 실패: {type(exc).__name__}")
 
 
+async def repair_duplicate_briefing_titles() -> None:
+    """이미 발행된 중복 휴장일 브리핑의 제목을 날짜로 구분합니다(멱등·제목만 수정).
+
+    같은 제목의 글이 피드에 나란히 남으면 '중복은 절대 안 된다'는 원칙에 어긋나므로
+    서버가 깨어날 때 한 번씩 확인합니다. 삭제·비공개 전환은 하지 않으므로 포인트로
+    연 사용자의 열람 권한은 그대로 유지됩니다.
+    """
+    from app.database import supabase_admin
+
+    try:
+        result = await asyncio.to_thread(repair_duplicate_closed_day_titles, supabase_admin)
+        if result.get("updated"):
+            print(f"🧹 중복 브리핑 제목 정리: {result}")
+    except Exception as exc:  # noqa: BLE001 - 정리 작업이 서버 동작을 막지 않습니다.
+        print(f"⚠️ 중복 브리핑 제목 정리 실패: {type(exc).__name__}")
+
+
 async def refresh_etfs_in_background():
     """Yahoo Finance 상위 ETF와 기존 수동 등록 ETF의 시세를 자동 동기화합니다."""
     _set_automation_status("etfs", "running")
@@ -320,8 +338,16 @@ def fetch_crypto_data():
 
 @app.get("/api/automation/status")
 async def get_automation_status():
-    """자동 수집 작업의 최근 상태를 비밀정보 없이 반환합니다."""
-    return automation_status
+    """자동 수집 작업의 최근 상태를 비밀정보 없이 반환합니다.
+
+    GitHub Actions처럼 이 프로세스 밖에서 발행된 브리핑도 보이도록, 메모리 상태가
+    DB의 마지막 발행보다 오래됐으면 발행 기록으로 상태를 채웁니다.
+    """
+    from app.database import supabase_admin
+    from app.services import automation_status as automation_status_service
+
+    return automation_status_service.snapshot(automation_status, supabase_admin)
+
 
 
 @app.get("/api/market/indices")
@@ -505,6 +531,8 @@ async def startup_event():
     # 서버 재시작 시 임의 시각의 레포트가 생기지 않도록 레포트는 위의 3회 정시 작업만 발행합니다.
     asyncio.create_task(refresh_etfs_in_background())
     asyncio.create_task(refresh_gov_reports_in_background())
+    # 이미 발행된 중복 휴장일 브리핑 제목을 날짜로 구분합니다(멱등, 제목만).
+    asyncio.create_task(repair_duplicate_briefing_titles())
     
     # 3. 경로 출력
     print("--- 📋 현재 등록된 API 경로 목록 ---")
