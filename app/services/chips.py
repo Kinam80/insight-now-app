@@ -330,8 +330,8 @@ def action_events(
                 query = query.gte("created_at", since.isoformat())
             rows = query.order("created_at", desc=True).limit(int(limit)).execute().data or []
             return [dict(row) for row in rows]
-        except Exception:  # noqa: BLE001 - 일시 오류는 메모리 기록으로 보완
-            pass
+        except Exception as exc:  # noqa: BLE001 - 일시 오류는 메모리 기록으로 보완
+            print(f"WARNING: chip action_events 조회 실패({','.join(wanted)}): {type(exc).__name__}: {exc}")
     rows = []
     for row in _mem(account.key).rows:
         if row.get("action") not in wanted:
