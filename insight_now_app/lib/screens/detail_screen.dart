@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../constants/api_constants.dart';
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../widgets/briefing_lock_card.dart';
 
 class DetailScreen extends StatefulWidget {
   final Map<String, dynamic>? etfData;
@@ -21,7 +22,6 @@ class DetailScreen extends StatefulWidget {
 }
 
 class _DetailScreenState extends State<DetailScreen> {
-  static const Color _gold = Color(0xFFFFD166);
   static const Color _mint = Color(0xFF7DECE2);
 
   Map<String, dynamic>? _data;
@@ -334,138 +334,21 @@ class _DetailScreenState extends State<DetailScreen> {
 > 상세 설명은 다음 자동 갱신에서 최신 ETF 정보와 함께 보강됩니다.''';
   }
 
-  /// 잠긴 일일 브리핑: 제목·미리보기·30초 요약 맛보기 + 포인트 가격 + 원터치 열람.
+  /// 잠긴 일일 브리핑: 맛보기 카드 + 포인트 가격 + 원터치 열람.
   Widget _buildLockedContent(Map<String, dynamic> data) {
     final isBriefing = data['access_type'] == 'points';
-    final cost = _pointCost;
-    final title = (data['title'] ?? '구독 전용 콘텐츠').toString();
     final teaser = (data['teaser'] ?? data['preview'] ?? '').toString().trim();
     final message = (data['message'] ?? '이 콘텐츠는 권한 확인 후 볼 수 있습니다.')
         .toString();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const Icon(Icons.lock_outline_rounded, color: _gold, size: 20),
-            const SizedBox(width: 8),
-            Text(
-              isBriefing ? '리워드 포인트 브리핑' : '잠긴 콘텐츠',
-              style: const TextStyle(
-                color: _gold,
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        Text(
-          title,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 21,
-            height: 1.35,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 16),
-        if (teaser.isNotEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: const Color(0xFF172A45),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: _gold.withValues(alpha: 0.22)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '미리보기 · 30초 요약',
-                  style: TextStyle(
-                    color: _mint,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  teaser,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 14,
-                    height: 1.55,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        const SizedBox(height: 18),
-        Text(
-          message,
-          style: const TextStyle(color: Colors.white60, fontSize: 13),
-        ),
-        const SizedBox(height: 20),
-        if (isBriefing)
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: FilledButton.icon(
-              onPressed: _isUnlocking ? null : _unlockBriefing,
-              style: FilledButton.styleFrom(
-                backgroundColor: _gold,
-                disabledBackgroundColor: _gold.withValues(alpha: 0.4),
-                foregroundColor: const Color(0xFF0A192F),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              icon: _isUnlocking
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Color(0xFF0A192F),
-                      ),
-                    )
-                  : const Icon(Icons.bolt_rounded, size: 20),
-              label: Text(
-                _isUnlocking
-                    ? '포인트로 여는 중…'
-                    : (cost > 0 ? '${cost}P로 지금 열기' : '포인트로 지금 열기'),
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-              ),
-            ),
-          ),
-        if (isBriefing) ...[
-          const SizedBox(height: 10),
-          const Text(
-            '한 번 연 브리핑은 다시 볼 때 포인트가 차감되지 않습니다.',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
-          ),
-        ],
-        if (_unlockError != null) ...[
-          const SizedBox(height: 14),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.redAccent.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.35)),
-            ),
-            child: Text(
-              _unlockError!,
-              style: const TextStyle(color: Color(0xFFFFB4AB), fontSize: 12),
-            ),
-          ),
-        ],
-      ],
+    return BriefingLockCard(
+      title: (data['title'] ?? '구독 전용 콘텐츠').toString(),
+      teaser: teaser,
+      message: message,
+      pointCost: _pointCost,
+      isUnlocking: _isUnlocking,
+      errorMessage: _unlockError,
+      onUnlock: isBriefing ? _unlockBriefing : null,
     );
   }
 }
