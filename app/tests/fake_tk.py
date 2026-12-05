@@ -37,6 +37,21 @@ class FakeWidget:
     def winfo_children(self):
         return list(self.children)
 
+    def winfo_screenwidth(self):
+        return getattr(self, "screen_width", 1920)
+
+    def winfo_screenheight(self):
+        return getattr(self, "screen_height", 1080)
+
+    def winfo_height(self):
+        return getattr(self, "drawn_height", 0)
+
+    def winfo_width(self):
+        return getattr(self, "drawn_width", 0)
+
+    def update_idletasks(self):
+        pass
+
     def winfo_toplevel(self):
         return self.master.winfo_toplevel() if hasattr(self.master, "winfo_toplevel") else self
 
@@ -69,11 +84,13 @@ class FakeWidget:
     def bind(self, *args, **kwargs):
         pass
 
-    def columnconfigure(self, *args, **kwargs):
-        pass
+    def columnconfigure(self, index, cnf=None, **kwargs):
+        self.column_config = getattr(self, "column_config", {})
+        self.column_config[index] = dict(cnf or {}, **kwargs)
 
-    def rowconfigure(self, *args, **kwargs):
-        pass
+    def rowconfigure(self, index, cnf=None, **kwargs):
+        self.row_config = getattr(self, "row_config", {})
+        self.row_config[index] = dict(cnf or {}, **kwargs)
 
     def yview(self, *args):
         return (0.0, 1.0)
@@ -107,11 +124,17 @@ class FakeWidget:
     def title(self, *args):
         pass
 
-    def minsize(self, *args):
-        pass
-
     def geometry(self, *args):
-        return "1000x780+0+0" if not args else None
+        if args:
+            self.geometry_value = args[0]
+            return None
+        return getattr(self, "geometry_value", "1000x780+0+0")
+
+    def minsize(self, *args):
+        if args:
+            self.minsize_value = tuple(args)
+            return None
+        return getattr(self, "minsize_value", (1, 1))
 
     def protocol(self, *args, **kwargs):
         pass
@@ -134,6 +157,31 @@ class FakeWidget:
 
 class FakeRoot(FakeWidget):
     pass
+
+
+class FakeNotebook(FakeWidget):
+    """ttk.Notebook 스텁 — 탭을 실제로 담고, 어떤 탭이 붙었는지 검사할 수 있게 한다."""
+
+    def __init__(self, master=None, **kwargs):
+        super().__init__(master, **kwargs)
+        self.tab_list = []
+        self.selected_tab = None
+
+    def add(self, child, **kwargs):
+        self.tab_list.append((child, kwargs.get("text", "")))
+        self.children.append(child) if child not in self.children else None
+
+    def select(self, child=None):
+        self.selected_tab = child
+
+    def index(self, child):
+        for position, (item, _text) in enumerate(self.tab_list):
+            if item is child:
+                return position
+        return None
+
+    def tabs(self):
+        return tuple(f"tab-{position}" for position, _item in enumerate(self.tab_list))
 
 
 class FakeStyle:
@@ -199,6 +247,7 @@ def install(monkeypatch, module):
         Scrollbar=FakeWidget,
         Progressbar=FakeWidget,
         Separator=FakeWidget,
+        Notebook=FakeNotebook,
         Style=FakeStyle,
     )
     popups = Popups()

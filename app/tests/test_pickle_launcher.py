@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -3814,3 +3815,176 @@ def test_cli_mobile_info_prints_pin_and_addresses(tmp_path, monkeypatch, capsys)
     assert "135790" in output
     assert "100.4.3.2:8765" in output
     assert "192.168.0.9" in output
+
+
+# ──────────────────────────────────────────────────────────────
+# 화면 레이아웃 · 창 크기 (v1.6.1) — 화면 잘림·로그 가림 방지
+# ──────────────────────────────────────────────────────────────
+
+
+def _ancestors(widget: object) -> list[object]:
+    """위젯이 어느 부모 밑에 붙었는지 (탭 안인지 확인할 때 쓴다)."""
+
+    chain: list[object] = []
+    current = widget
+    while current is not None:
+        chain.append(current)
+        current = getattr(current, "master", None)
+    return chain
+
+
+def _parse_geometry(text: str) -> tuple[int, int, int, int]:
+    match = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", str(text))
+    assert match, f"창 크기 문자열이 이상합니다: {text!r}"
+    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+
+
+def test_default_window_size_and_minimums_are_sane():
+    # 기본 창은 1080p(100%·125%) 모니터에 여유 있게 들어오는 크기
+    assert (pl.WINDOW_DEFAULT_WIDTH, pl.WINDOW_DEFAULT_HEIGHT) == (1160, 760)
+    assert pl.LOG_MIN_LINES >= 10
+    assert pl.LOG_MIN_HEIGHT >= 150
+    assert pl.RIGHT_PANEL_MIN_WIDTH >= 320
+
+
+def test_window_size_fits_inside_the_screen():
+    assert pl.fit_window_size(1160, 760, 1920, 1080) == (1160, 760)
+    # 1080p·125% 배율(논리 1536x864)에서도 화면 안에 들어온다
+    assert pl.fit_window_size(1160, 760, 1536, 864) == (1160, 760)
+    # 예전 버전이 저장한 1240x820 같은 큰 창은 화면에 맞춰 줄인다
+    assert pl.fit_window_size(1240, 820, 1366, 768) == (1240, 672)
+    assert pl.fit_window_size(1240, 820, 1920, 1080) == (1240, 820)
+    # 화면이 아주 작아도 최소한의 크기는 지킨다
+    assert pl.fit_window_size(1000, 700, 800, 600) == (860, 560)
+
+
+def test_saved_window_geometry_is_pulled_back_on_screen():
+    # 화면 밖으로 나간 위치·넘치는 높이를 같이 잡는다
+    assert pl.fit_window_geometry("1240x820+300+200", 1366, 768) == "1240x672+126+96"
+    # 이미 들어오는 크기·위치는 그대로 둔다
+    assert pl.fit_window_geometry("1160x760+40+30", 1920, 1080) == "1160x760+40+30"
+    # 화면 크기를 모르면 저장한 크기를 그대로 쓴다 (모서리만 다듬는다)
+    assert pl.fit_window_geometry("1160x760+-20+30", 0, 0) == "1160x760-20+30"
+    assert pl.fit_window_geometry("", 1920, 1080) == ""
+    assert pl.fit_window_geometry("이상한 값", 1920, 1080) == ""
+
+
+def test_summary_badges_show_office_and_mobile_state():
+    assert (
+        pl.office_summary_badge({"state": pl.OFFICE_STATE_UP, "version": "v1.2.3"})
+        == "🏢 사무실: 🟢 정상 v1.2.3"
+    )
+    assert pl.office_summary_badge({}) == "🏢 사무실: ⚪ 미연결"
+    assert pl.office_summary_badge({"state": pl.OFFICE_STATE_DOWN}) == "🏢 사무실: 🔴 끊김"
+    assert pl.mobile_summary_badge(True, True, "715783") == "📱 리모콘: 🟢 켜짐 (PIN 715783)"
+    assert pl.mobile_summary_badge(False, True, "715783") == "📱 리모콘: 🟡 켜는 중"
+    assert pl.mobile_summary_badge(False, False, "715783") == "📱 리모콘: ⚪ 꺼짐"
+
+
+def test_gui_right_panel_is_three_tabs_under_a_one_line_summary(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    root = fake_tk.FakeRoot()
+    app = pl.LauncherApp(root, config, tmp_path / "config.json")
+
+    # 1) 탭 3개 — 이름과 내용이 요청대로다
+    titles = [text for _tab, text in app.right_tabs.tab_list]
+    assert titles == ["📁 내 프로젝트", "🏢 사무실 서버", "📱 모바일 리모콘"]
+    assert app.right_tabs.tab_list[0][0] is app.projects_tab
+    assert app.right_tabs.tab_list[1][0] is app.office_tab
+    assert app.right_tabs.tab_list[2][0] is app.mobile_tab
+
+    # 2) 예전처럼 오른쪽에 카드를 세로로 쌓지 않는다 — 탭 안으로 들어갔다
+    assert app.projects_tab in _ancestors(app.projects_canvas)
+    assert app.projects_tab in _ancestors(app.servers_inner)
+    assert app.office_tab in _ancestors(app.office_badge)
+    assert app.office_tab in _ancestors(app.office_key_entry)
+    assert app.mobile_tab in _ancestors(app.mobile_button)
+    assert app.right_tabs in _ancestors(app.mobile_button)
+
+    # 3) 오른쪽 열에는 탭 패널 하나만 놓인다 (세로로 넘칠 것이 없다)
+    right_children = [child for child in root.children if child.grid_info.get("column") == 1]
+    assert len(right_children) == 1
+    assert right_children[0] is app.right_panel
+    assert app.right_panel.grid_info.get("rowspan") == 6
+    assert app.right_panel.row_config[1].get("weight") == 1  # 탭 영역이 남는 높이를 다 쓴다
+
+    # 4) 1줄 요약 배지는 탭 위에 늘 붙어 있다
+    assert app.summary_label.master is app.right_panel or app.summary_label.master.master is app.right_panel
+    summary = app.summary_var.get()
+    assert "사무실" in summary and "리모콘" in summary and "|" in summary
+
+
+def test_gui_log_console_always_keeps_a_minimum_height(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    root = fake_tk.FakeRoot()
+    app = pl.LauncherApp(root, config, tmp_path / "config.json")
+
+    # 왼쪽 로그 줄(5)이 남는 세로 공간을 가져가고, 최소 높이가 잡혀 있다
+    assert root.row_config[5].get("weight") == 1
+    assert root.row_config[5].get("minsize") >= pl.LOG_MIN_HEIGHT
+    assert app.log_frame.grid_info.get("sticky") == "nsew"
+    assert app.log_frame.row_config [1].get("weight") == 1
+
+    # 까만 로그창은 10줄 이상, 검정 계열 배경
+    assert int(app.log.kwargs["height"]) >= 10
+    assert app.log.kwargs["bg"] == "#111827"
+    assert app.log.grid_info.get("row") == 1
+    assert app.log.grid_info.get("sticky") == "nsew"
+
+
+def test_gui_clamps_a_saved_oversized_window(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config["window_geometry"] = "1240x1000+200+200"
+    root = fake_tk.FakeRoot()
+    root.screen_width, root.screen_height = 1366, 768
+    pl.LauncherApp(root, config, tmp_path / "config.json")
+
+    width, height, x, y = _parse_geometry(root.geometry_value)
+    assert width <= 1366 - pl.WINDOW_SCREEN_MARGIN_X
+    assert height <= 768 - pl.WINDOW_SCREEN_MARGIN_Y
+    assert x + width <= 1366 and y + height <= 768
+
+
+def test_gui_grows_the_window_when_the_log_is_squeezed(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    root = fake_tk.FakeRoot()
+    root.drawn_width, root.drawn_height = 1160, 700
+    app = pl.LauncherApp(root, config, tmp_path / "config.json")
+
+    # 글꼴·배율 때문에 로그가 40px 로 눌린 상황 — 창을 그만큼 늘린다
+    app.log.drawn_height = 40
+    app._ensure_log_visible()
+    assert app.log_pixels == 40
+    assert root.geometry_value == "1160x822"  # 700 + (150-40) + 12
+
+    # 이미 충분히 보이면 창을 건드리지 않는다
+    app.log.drawn_height = 220
+    root.geometry_value = "unchanged"
+    app._ensure_log_visible()
+    assert app.log_pixels == 220
+    assert root.geometry_value == "unchanged"
+
+
+def test_gui_summary_badge_follows_state(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    monkeypatch.setattr(pl, "MobileRemoteServer", FakeMobileServer)
+    FakeMobileServer.instances = []
+    app = pl.LauncherApp(fake_tk.FakeRoot(), _mobile_config(tmp_path, mobile_enabled=False), tmp_path / "config.json")
+
+    assert "사무실" in app.summary_var.get() and "⚪ 미연결" in app.summary_var.get()
+    assert "꺼짐" in app.summary_var.get()
+
+    app._refresh_office_panel({"state": pl.OFFICE_STATE_UP, "label": "정상", "badge": "🟢"})
+    assert "🟢 정상" in app.summary_var.get()
+
+    app._toggle_mobile()
+    summary = app.summary_var.get()
+    assert "켜짐" in summary and app.pin_store.pin in summary
