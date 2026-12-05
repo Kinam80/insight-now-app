@@ -137,12 +137,15 @@ class _MarketIndexTabState extends State<MarketIndexTab>
   }
 
   void _openReportDetail(String postId) {
-    _adService.showInterstitialAd(() {
+    _adService.showInterstitialAd(() async {
       if (!mounted) return;
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(builder: (context) => DetailScreen(postId: postId)),
       );
+      if (!mounted) return;
+      // 포인트로 연 브리핑은 돌아왔을 때 '열람 완료' 배지로 바로 바뀌어야 합니다.
+      _reloadPosts();
     });
     _adService.loadInterstitialAd(AdConfig.interstitialAdUnitId);
   }
