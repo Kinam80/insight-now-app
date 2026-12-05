@@ -285,22 +285,28 @@ def create_post(post: PostCreate, authorization: Optional[str] = Header(default=
         "preview": post.preview,
         "content": post.content,
         "category": post.category,
-        "access_type": post.access_type,
+        # 관리자 콘솔의 '포인트 열람'은 enum(post_access)에 없는 값이라
+        # 저장은 paid_single로 하고, 화면·API는 카테고리 기준으로 points를 돌려줍니다.
+        "access_type": (
+            post_access.STORED_POINTS_ACCESS
+            if post.access_type == post_access.ACCESS_POINTS
+            else post.access_type
+        ),
         "single_price": post.single_price,
         "tags": post.tags,
         "thumbnail_url": post.thumbnail_url,
         "is_published": True,
         "published_at": datetime.utcnow().isoformat(),
     }
-    if post.point_cost is not None:
+    if post.access_type == post_access.ACCESS_POINTS:
+        payload["point_cost"] = post.point_cost or post_access.point_cost()
+    elif post.point_cost is not None:
         payload["point_cost"] = post.point_cost
 
-    try:
-        result = supabase.table("analysis_posts").insert(payload).execute()
-    except Exception:
-        # point_cost 컬럼이 아직 없는 운영 DB 호환
-        payload.pop("point_cost", None)
-        result = supabase.table("analysis_posts").insert(payload).execute()
+    if "point_cost" in payload and not post_access.supports_point_cost(supabase):
+        payload.pop("point_cost")
+
+    result = supabase.table("analysis_posts").insert(payload).execute()
 
     return {"message": "글 발행 완료!", "post": result.data[0]}
 

@@ -228,12 +228,12 @@ def test_new_briefing_is_published_as_points_paid(monkeypatch):
         for row in DB.tables["analysis_posts"]
         if row.get("id") != "old-free"
     ][0]
-    assert published["access_type"] == post_access.ACCESS_POINTS
+    assert published["access_type"] == post_access.STORED_POINTS_ACCESS
     assert published["point_cost"] == 10
     # 기존 무료 브리핑도 같은 정책으로 정리됩니다.
     assert result["briefing_policy"]["updated"] == 1
     old = next(row for row in DB.tables["analysis_posts"] if row["id"] == "old-free")
-    assert old["access_type"] == post_access.ACCESS_POINTS
+    assert old["access_type"] == post_access.STORED_POINTS_ACCESS
     assert old["point_cost"] == 10
 
 
@@ -255,10 +255,10 @@ def test_publish_survives_missing_point_cost_column(monkeypatch):
     assert result["status"] == "published"
     assert result["briefing_policy"]["point_cost_column"] is False
     published = [row for row in DB.tables["analysis_posts"] if row.get("id") != "old-free"][0]
-    assert published["access_type"] == post_access.ACCESS_POINTS
+    assert published["access_type"] == post_access.STORED_POINTS_ACCESS
     assert "point_cost" not in published
     old = next(row for row in DB.tables["analysis_posts"] if row["id"] == "old-free")
-    assert old["access_type"] == post_access.ACCESS_POINTS
+    assert old["access_type"] == post_access.STORED_POINTS_ACCESS
 
 
 def test_briefing_policy_does_not_touch_normal_posts():
@@ -430,7 +430,7 @@ def test_admin_and_premium_read_for_free():
 
 def test_stored_point_cost_wins_over_env(monkeypatch):
     monkeypatch.setenv("BRIEFING_POINT_COST", "10")
-    seed_briefing(access_type="points", point_cost=7)
+    seed_briefing(access_type="paid_single", point_cost=7)
 
     response = client.get("/api/posts/feed/latest")
 
