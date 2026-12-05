@@ -69,7 +69,8 @@ gh workflow run daily_report.yml -f edition=pre_open     # 수동 발행
 
 | 항목 | 값 |
 | --- | --- |
-| 접근 유형 | `access_type = "points"` (신규 발행분) |
+| 접근 유형(API) | `access_type = "points"` (읽을 때 카테고리 기준으로 계산) |
+| 접근 유형(저장) | `access_type = "paid_single"` — 운영 enum `post_access`에 `points`가 없어서 |
 | 가격 | `point_cost` 컬럼, 없으면 환경변수 `BRIEFING_POINT_COST` (기본 **10P**) |
 | 차감 기록 | `point_ledger` 1건(`action="post_unlock"`, 음수 델타) |
 | 중복 차감 방지 | `dedupe_key = post_unlock:<account_key>:<post_id>` 유니크 인덱스 |
@@ -80,12 +81,12 @@ gh workflow run daily_report.yml -f edition=pre_open     # 수동 발행
 - **기존 발행분도 잠깁니다.** 잠금 판정은 저장된 `access_type`이 아니라 레포트
   카테고리(`레포트`)·회차 접두사(`[장시작 전]`·`[장중]`·`[장마감]`·`[휴장일]`)로 하므로
   배포 즉시 최신 `[휴장일]` 브리핑까지 같은 정책이 적용됩니다. 저장값은 발행 때마다
-  `apply_paid_policy()`가 `access_type="free"`인 레포트를 `points`로 정리합니다.
+  `apply_paid_policy()`가 `access_type="free"`인 레포트를 `paid_single`로 정리합니다.
 - 가격 근거: 보상형 광고 1편 5P·하루 25P, 출석 10P, 글 20P인 앱 보상 구조에서
   하루 3회 브리핑(장전·장중·장마감)을 모두 열어도 30P로 하루 적립 한도 안에서
   감당됩니다. 그래서 5P(광고 1편)보다 10P가 적정하다고 판단했습니다.
-- `analysis_posts.point_cost` 컬럼이 아직 없어도 동작합니다(컬럼 누락 시 환경변수
-  기본값 사용). 컬럼을 만들려면 `supabase_phase6_briefing_points.sql`을 실행하세요.
+- `analysis_posts.point_cost` 컬럼이 아직 없어도 동작합니다(컬럼 존재를 한 번 확인해 10분 캐시하고,
+  없으면 환경변수 기본값 사용). 컬럼을 만들려면 `supabase_phase6_briefing_points.sql`을 실행하세요.
 - 앱: 홈 카드에 자물쇠·`NP` 배지, 상세 잠금 화면에서 `NP로 지금 열기`(원터치).
   402(포인트 부족)면 필요한 포인트·현재 잔액을 안내합니다.
 

@@ -42,7 +42,13 @@ from app.services.points import Account
 ACCESS_FREE = "free"
 ACCESS_PREMIUM_ONLY = "premium_only"
 ACCESS_SINGLE = "paid_single"  # 토스 단건 결제
-ACCESS_POINTS = "points"  # 리워드 포인트 차감 열람
+ACCESS_POINTS = "points"  # API가 돌려주는 논리적 접근 유형(포인트 차감 열람)
+
+# 운영 DB의 `analysis_posts.access_type`은 postgres enum `post_access`이며
+# 값이 free/premium_only/paid_single 세 개뿐입니다(2026-12-05 확인).
+# enum에 `points`를 추가하려면 DDL이 필요하므로, 브리핑은 **저장할 때는**
+# 기존 값인 `paid_single`을 쓰고 **읽을 때**는 카테고리 기준으로 `points`를 돌려줍니다.
+STORED_POINTS_ACCESS = ACCESS_SINGLE
 
 BRIEFING_CATEGORY = "레포트"
 BRIEFING_TITLE_PREFIXES: tuple[str, ...] = (
@@ -432,7 +438,7 @@ def unlock(account: Account, post: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def apply_paid_policy(client: Any = None, *, access_type: str = ACCESS_POINTS) -> dict[str, Any]:
+def apply_paid_policy(client: Any = None, *, access_type: str = STORED_POINTS_ACCESS) -> dict[str, Any]:
     """이미 무료로 발행된 브리핑을 유료 정책으로 정리합니다(멱등).
 
     `point_cost` 컬럼이 없는 DB에서는 접근 유형만 바꾸고, 가격은 환경변수

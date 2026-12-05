@@ -1361,7 +1361,7 @@ def generate_and_upload_report(
             "content": report["content"],
             "category": REPORT_CATEGORY,
             "is_published": True,
-            "access_type": post_access.ACCESS_POINTS,
+            "access_type": post_access.STORED_POINTS_ACCESS,
             "author_id": os.getenv("SYSTEM_AUTHOR_ID", DEFAULT_AUTHOR_ID),
             "published_at": datetime.now(timezone.utc).isoformat(),
         }

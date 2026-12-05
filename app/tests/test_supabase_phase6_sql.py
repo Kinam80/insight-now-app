@@ -39,7 +39,8 @@ def test_phase6_adds_point_cost_idempotently() -> None:
 def test_phase6_converts_existing_free_briefings() -> None:
     sql = normalized("supabase_phase6_briefing_points.sql")
     assert "update public.analysis_posts" in sql
-    assert "set access_type = 'points'" in sql
+    # enum post_access에는 'points'가 없어 저장값은 paid_single을 씁니다.
+    assert "set access_type = 'paid_single'" in sql
     assert "where category = '레포트'" in sql
     assert "access_type = 'free'" in sql
 
