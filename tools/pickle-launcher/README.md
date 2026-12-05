@@ -6,11 +6,13 @@ GitHub 프로젝트를 최신으로 받아 → **안드로이드 폰에 설치**
 **[🔄 런처 업데이트]** 로 이 실행기 자체도 새 버전으로 바꿀 수 있고, 한 번 실행한 프로젝트는
 **[내 프로젝트]** 목록에 남아 폴더를 다시 고르지 않고 **[🔄 업데이트]** 한 번으로 갱신됩니다.
 v1.4.0 부터는 **여러 프로젝트를 동시에** 받고 실행할 수 있고, **PC 웹 서버도 여러 개를 동시에** 띄워 둘 수 있습니다.
-v1.5.0 부터는 **집 밖에서 폰으로** 이 실행기를 조작할 수 있습니다 → [9. 모바일 리모콘](#9-모바일-리모콘--집-밖에서-폰으로-v150)
+v1.5.0 부터는 **집 밖에서 폰으로** 이 실행기를 조작할 수 있습니다 → [7. 모바일 리모콘](#7-모바일-리모콘--집-밖에서-폰으로-v150)
+v1.6.0 부터는 **사무실 PC 의 24시간 서버(`office-server-v2`) 상태**를 한눈에 보고 **원격으로 업데이트를 지시**할 수 있습니다 → [8. 사무실 서버 상태 보기](#8-사무실-서버-상태-보기--원격-업데이트-v160)
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.5.0**
+- 현재 버전: **v1.6.0**
+  - v1.6.0: **사무실 서버 모니터링** — `office-server-v2` 의 `/health`(30초 주기)와 Render 예비 서버를 확인해 **🟢 정상 · 🟡 시작 중 · 🔴 끊김(사유 포함) · ⚪ 미연결** 로 보여 줍니다. 사무실 서버가 보내는 **하트비트**(`POST /api/office-heartbeat`)로 Quick Tunnel 주소가 바뀌어도 대시보드 링크를 자동으로 갱신하고, API 키가 있으면 **서버 재시작 수·터널 사유·업데이트 상태**까지 보고 **[🔄 사무실 업데이트 지시]** 로 원격 업데이트를 요청할 수 있습니다. PC 화면과 폰 리모콘 양쪽에 있습니다.
   - v1.5.0: **모바일 웹 리모콘** — PC 안에 작은 웹 서버를 띄워(표준 라이브러리, 추가 설치 없음) **폰 브라우저에서 PIN 로그인 후** 프로젝트 실행·서버 열기·로그 보기·작업 중지·런처 업데이트를 할 수 있습니다. 개발 서버(Vite·Flutter web)는 `0.0.0.0` 에 바인딩돼 **5G/LTE 폰에서도 실제로 열리고**, Tailscale 주소(`100.x.x.x`)와 PIN 을 PC 화면에서 한눈에 보고 복사할 수 있습니다.
   - v1.4.0: **멀티 서버 · 병렬 작업** — 전역 '작업 중' 잠금을 없애 프로젝트마다 따로 실행합니다. A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있고, 서버는 백그라운드로 넘어가 **[실행 중인 서버]** 목록에 쌓입니다. 포트가 겹치면 자동으로 다음 빈 포트(5173 → 5174 → 5175 …)로 뜨고, 서버 하나만 골라 멈출 수 있습니다.
   - v1.3.1: **PC 웹 실행**이 개발 서버 로그에 찍힌 실제 주소(예: `http://127.0.0.1:5173/`)를 그대로 엽니다. 설정된 기본 포트(5174 등)와 달라도 열린 주소를 쓰고, 상단 **[🌐 브라우저 열기]** 버튼으로도 다시 열 수 있습니다.
@@ -56,6 +58,7 @@ v1.5.0 부터는 **집 밖에서 폰으로** 이 실행기를 조작할 수 있�
 | 🛠️ **환경 점검** | `git`·`python`·`flutter`·`adb`·`node` 설치 여부를 ✅/❌ 로 보여 주고, 없으면 설치 주소를 알려 줍니다 |
 | 🔄 **런처 업데이트** (오른쪽 위) | 이 실행기 자체를 GitHub의 최신 버전으로 바꿉니다 |
 | 📱 **모바일 리모콘** (오른쪽) | 폰에서 조작할 수 있게 작은 웹 서버를 켭니다(기본 켜짐). **접속 주소 · PIN · 복사 버튼**이 여기에 있습니다 → [7. 모바일 리모콘](#7-모바일-리모콘--집-밖에서-폰으로-v150) |
+| 🏢 **사무실 서버** (오른쪽) | 사무실 PC 의 `office-server-v2` 상태(🟢/🟡/🔴/⚪) · Render 예비 · **[🔍 지금 점검]** · **[🔄 사무실 업데이트 지시]** → [8. 사무실 서버 상태 보기](#8-사무실-서버-상태-보기--원격-업데이트-v160) |
 
 그 밖에
 
@@ -121,7 +124,7 @@ v1.4.0 부터는 **프로젝트마다 따로** 실행합니다.
 
 1. GitHub(`Kinam80/insight-now-app` 의 `main` → `tools/pickle-launcher/`)에서 최신 실행기 파일을 받습니다.
    - 먼저 `git` 으로 필요한 폴더만 받고(`sparse clone`), 안 되면 GitHub 원본 파일을 직접 내려받습니다.
-2. 지금 버전(`v1.4.0`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
+2. 지금 버전(`v1.6.0`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
 3. 확인을 누르면 `pickle_launcher.py` · `실행하기.bat` · `run.bat` · `README.md` 를 이 실행기가 놓인 폴더에서 바꿉니다.
    - 새 `pickle_launcher.py` 가 문법에 맞는지 먼저 검사하고, 바꾸던 파일은 `%TEMP%` 에 백업합니다.
    - 중간에 실패하면 **모두 원래대로 되돌립니다.**
@@ -299,6 +302,7 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 | **실행 중인 서버** → 📱 **폰에서 열기** | 그 서버를 폰 브라우저 새 탭으로 엽니다 (Tailscale 주소 + 서버 포트) |
 | ■ **서버 중지** | 그 서버 하나만 멈춥니다 |
 | **자동 감시 켜기/끄기** | GitHub 새 커밋 자동 배포 on/off |
+| 🏢 **사무실 서버** 카드 | 사무실 서버 상태 · 🔍 지금 점검 · 🔄 업데이트 지시 (v1.6.0) |
 | **작업 모두 중지** / **런처 업데이트** | 진행 중인 작업 중지 / 실행기 자체 업데이트 |
 | **실행 로그** | PC 화면과 같은 로그를 2.5초마다 자동 갱신 |
 
@@ -321,7 +325,7 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
   - 세션은 **HttpOnly · SameSite=Lax 쿠키** 12시간 (또는 `Authorization: Bearer` 토큰).
   - **[🎲 새 PIN]** 을 누르면 PIN 이 바뀌고 **이미 로그인한 폰은 모두 로그아웃**됩니다.
 - **브루트포스 방어** — 같은 주소에서 5번 틀리면 60초 동안 잠깁니다(HTTP 429 + `Retry-After`).
-- **허용된 동작만** — 폰이 보낼 수 있는 명령은 `최신 받기 · PC 웹 · 폰 설치 · 자동 감시 on/off · 작업 중지 · 런처 업데이트 · 서버 중지` 뿐입니다.
+- **허용된 동작만** — 폰이 보낼 수 있는 명령은 `최신 받기 · PC 웹 · 폰 설치 · 자동 감시 on/off · 작업 중지 · 런처 업데이트 · 서버 중지 · 사무실 점검 · 사무실 업데이트 지시` 뿐입니다.
   임의의 셸 명령은 **목록에 없으면 400 으로 거절**하고 실행기에 전달조차 하지 않습니다.
 - **CSRF 방지** — 쿠키가 있어도 `X-Pickle-Remote: 1` 헤더가 없으면 거절합니다(403).
 - PIN 은 `config.json` 에 저장됩니다(윈도우 외 환경에서는 파일 권한 `600`). **이 파일을 남에게 보내지 마세요.**
@@ -337,7 +341,74 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 
 ---
 
-## 8. 설정이 저장되는 곳
+## 8. 사무실 서버 상태 보기 · 원격 업데이트 (v1.6.0)
+
+사무실 PC 에서 도는 **`office-server-v2`**(Render 대용 24시간 서버)의 상태를 집 PC 실행기와 폰 리모콘에서 한눈에 봅니다.
+
+### 준비 (처음 한 번)
+
+1. 사무실 PC 에서 `office-server-v2` 의 `실행하기.bat` 을 켜 둡니다. (그 창을 닫으면 서버도 꺼집니다)
+2. 사무실 PC 의 `/dashboard` 나 실행기 로그에 보이는 **터널 주소**(`https://....trycloudflare.com`)를
+   집 PC 실행기 **[🏢 사무실 서버]** 카드의 **주소** 칸에 넣고 **[저장]**.
+3. 사무실 PC `office_config.json` 의 `auth.api_key` 값을 **API 키** 칸에 넣고 **[저장]**.
+   (상세 상태 · 원격 업데이트 지시에 필요합니다. **보기** 를 누르면 입력한 키가 보입니다)
+4. (권장) 사무실 PC `office_config.json` 의 `heartbeat.url` 에 실행기의 **하트비트 주소**를 넣습니다.
+   - 실행기 카드의 **[📋 하트비트 주소]** 를 누르면 복사됩니다. 예) `http://100.x.x.x:8765/api/office-heartbeat`
+   - 이렇게 해 두면 **Quick Tunnel 주소가 바뀌어도** 집 PC 실행기가 새 주소를 자동으로 따라갑니다.
+   - `heartbeat.interval_sec` 은 15초 이상, `heartbeat.token` 은 비워 두어도 됩니다(API 키로 검증).
+
+```json
+"auth":    { "api_key": "osk_..." },
+"heartbeat": { "url": "http://100.x.x.x:8765/api/office-heartbeat", "interval_sec": 60 }
+```
+
+### 표시되는 것
+
+| 표시 | 뜻 |
+|---|---|
+| 🟢 **정상** | `/health` 응답 + 터널 `up` — 밖에서도 접속됩니다 |
+| 🟡 **시작 중** | 터널을 여는 중이거나 꺼져 있음(로컬만) — 잠시 뒤 다시 확인합니다 |
+| 🔴 **끊김** | 터널 `blocked`/`error`, 서버 오류, 또는 응답 없음 (사유를 함께 표시) |
+| ⚪ **미연결** | 사무실 서버 주소를 아직 넣지 않음 |
+
+- **버전 · 가동 시간 · 마지막 확인/성공 시각**을 보여 주고, API 키가 있으면 **서버 재시작 수 · 터널 모드/사유 · 업데이트 상태(마지막 확인 · 커밋 · 바뀐 파일)** 까지 보여 줍니다.
+- **Render 예비 서버**(`office_render_url`, 기본 `https://insight-now-app.onrender.com`)의 `/health` 도 한 줄로 확인합니다. 무료 플랜이 잠들어 있으면 🔴 로 나옵니다.
+- **[🏢 대시보드 열기]** — 지금 활성 주소의 `/dashboard` 를 엽니다. 하트비트로 주소가 바뀌면 링크도 자동으로 바뀝니다.
+- **[🔍 지금 점검]** — 기다리지 않고 바로 한 번 확인합니다. 확인은 **백그라운드**에서 하므로 화면이 멈추지 않습니다.
+- **[🔄 사무실 업데이트 지시]** — 사무실 서버에 `POST /api/office/update-check` 를 보내 **지금 GitHub 최신 코드를 확인·반영**하게 합니다. (API 키 필요)
+- 확인 주기는 기본 **30초** (`office_poll_interval_sec`, 5초~1시간).
+
+### 폰 리모콘에서도
+
+PIN 으로 로그인한 폰 화면 맨 위에 **🏢 사무실 서버** 카드가 있습니다.
+상태 배지 · 대시보드 열기 · **[🔍 지금 점검]** · **[🔄 업데이트 지시]** 가 그대로 있고,
+허용 동작 목록(`office_check` · `office_update`)에 들어 있어 **임의 명령은 여전히 실행되지 않습니다**.
+
+### 하트비트가 오는 구조
+
+```
+사무실 PC office-server-v2 ──(60초마다, X-API-Key)──▶ 집 PC 실행기 POST /api/office-heartbeat
+        │                                                     │
+        └─ /health · /api/office/status ◀──(30초마다 확인)────┘
+```
+
+- 하트비트에는 `source · event · status · version · tunnel_url · tunnel_status · tunnel_blocked · host_mode · uptime_sec · timestamp · pid` 가 담깁니다.
+- 실행기는 하트비트로 받은 **최신 `tunnel_url`** 을 대시보드 주소로 쓰고, 그 주소가 응답하지 않으면 설정한 주소로 되돌아가 확인합니다.
+- 실행기의 API 키가 비어 있으면(처음 설정 전) 하트비트를 그대로 받고, 키를 넣은 뒤에는
+  `X-API-Key` 또는 `Authorization: Bearer` 가 같아야만 받습니다. **PIN 로그인 없이** 서버끼리 부르는 주소입니다.
+
+### 안 될 때
+
+- 🔴 **응답 없음** — 사무실 PC 가 켜져 있는지, `office-server-v2` 창이 살아 있는지, 터널 주소가 바뀌지 않았는지 확인하세요.
+  (주소가 바뀌었다면 `heartbeat.url` 을 설정해 두면 자동으로 따라갑니다)
+- 🔴 **터널이 막혔습니다** — 사내 방화벽이 `cloudflared` 를 막은 경우입니다. 사무실 PC 의 `/dashboard` 에 사유가 나옵니다.
+- **API 키가 맞지 않습니다** — `office_config.json` 의 `auth.api_key` 와 실행기의 API 키가 같은지 확인하세요.
+- **하트비트가 안 옵니다** — 실행기의 모바일 리모콘이 켜져 있어야 하고(같은 카드의 접속 주소·PIN),
+  사무실 PC 에서 그 주소로 접속되는지 확인하세요. 같은 Tailscale 계정이면 `100.x` 주소로 연결됩니다.
+
+---
+
+## 9. 설정이 저장되는 곳
 
 | 상황 | 위치 |
 |---|---|
@@ -345,12 +416,14 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 | 실행기 옆에 `config.json` 이 있으면 | 그 파일 (USB에 담아 쓰는 portable 모드) |
 | 직접 지정 | 환경변수 `PICKLE_LAUNCHER_CONFIG` 에 파일 경로 |
 
-저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)** · **모바일 리모콘(`mobile_enabled` · `mobile_port` · `mobile_pin`)**.
+저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)** · **모바일 리모콘(`mobile_enabled` · `mobile_port` · `mobile_pin`)** · **사무실 서버(`office_server_url` · `office_api_key` · `office_render_url` · `office_poll_interval_sec`)**.
+
+> `office_api_key` 는 사무실 서버의 관리자 키입니다. `config.json` 을 남에게 보내지 마세요.
 화면 아래 로그 첫 줄에 실제 설정 파일 경로가 표시됩니다.
 
 ---
 
-## 9. 개발자용
+## 10. 개발자용
 
 ```bash
 # 화면 없이 환경만 점검 (모바일 접속 주소·PIN 포함)
@@ -359,8 +432,8 @@ python pickle_launcher.py --self-test
 python pickle_launcher.py --mobile-info
 python pickle_launcher.py --version
 
-# 로직 테스트 (화면 불필요)
-python3 -m pytest app/tests/test_pickle_launcher.py -q
+# 로직 테스트 (화면 불필요) — 기존 + 사무실 서버 모니터링
+python3 -m pytest app/tests/test_pickle_launcher.py tools/pickle-launcher/tests/test_pickle_launcher_office.py -q
 ```
 
 코드 구조는 `pickle_launcher.py` 한 파일 안에서
@@ -374,7 +447,8 @@ python3 -m pytest app/tests/test_pickle_launcher.py -q
 7. **실행기 자체 업데이트** — `check_launcher_update`, `install_launcher_update`, `relaunch_args`
 8. **내 프로젝트 목록** — `record_project`, `load_projects`, `project_steps`
 9. **모바일 리모콘** — `MobilePinStore`(PIN) · `MobileRemoteServer`/`RemoteRouter`(http.server) · `PinGuard`(브루트포스 잠금) · `RemoteSessions`(세션 토큰) · `LogBuffer` · `detect_access_addresses`/`phone_url`(Tailscale·LAN 주소) · `mobile_html`(폰 화면 한 장) · `LauncherRemoteBridge`(HTTP 스레드 ↔ Tk 스레드)
-10. **화면** — `LauncherApp` (tkinter)
+10. **사무실 서버 모니터링 (v1.6.0)** — `OfficeMonitor`(주기 확인·백그라운드 스레드·상태 스냅샷) · `office_state_from_health`(🟢/🟡/🔴 판정) · `http_json_request` · `OfficeHeartbeatReceiver`(하트비트 수신) · `normalize_office_url`/`office_heartbeat_url`
+11. **화면** — `LauncherApp` (tkinter)
 
 윈도우 명령줄 인용은 `windows_command_line` / `wrap_batch_command` 가 한 곳에서 맡습니다.
 `.cmd`·`.bat` 은 `cmd.exe /d /s /c` 에 **명령줄 문자열**로 넘기고(리스트로 넘기면 따옴표가 이스케이프됩니다),
