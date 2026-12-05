@@ -28,6 +28,12 @@
 - 실행 중인 서버는 폰에서 바로 열 수 있는 주소로 보여 줍니다. 개발 서버는 0.0.0.0 에 바인딩해
   같은 네트워크의 폰에서도 열립니다.
 
+사무실 서버 모니터링 (v1.6.0)
+- 사무실 PC 에서 도는 office-server-v2 의 /health 를 주기적으로(기본 30초) 확인해
+  🟢 정상 · 🟡 시작 중 · 🔴 끊김 · ⚪ 미연결 로 보여 줍니다. Render 예비 서버 상태도 한 줄로 확인합니다.
+- 사무실 서버가 보내는 하트비트(POST /api/office-heartbeat)로 Quick Tunnel 주소가 바뀌어도
+  대시보드 주소를 자동으로 갱신합니다. API 키가 있으면 상세 상태·원격 업데이트 지시도 됩니다.
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -66,6 +72,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
@@ -74,7 +82,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 
@@ -222,6 +230,11 @@ DEFAULT_CONFIG: dict[str, object] = {
     "mobile_enabled": True,
     "mobile_port": 8765,  # 아래 MOBILE_DEFAULT_PORT 와 같은 기본값
     "mobile_pin": "",  # 처음 켜질 때 자동으로 만들어 저장된다 (4~8자리 숫자)
+    # 사무실 서버 모니터링 (v1.6.0) — office-server-v2 상태 확인·원격 업데이트
+    "office_server_url": "",  # 예) https://quiet-river.trycloudflare.com (비우면 ⚪ 미연결)
+    "office_api_key": "",  # 사무실 PC office_config.json 의 auth.api_key 와 같은 값
+    "office_render_url": "https://insight-now-app.onrender.com",  # Render 예비 서버
+    "office_poll_interval_sec": 30,  # 확인 주기 (초)
 }
 
 
@@ -3424,6 +3437,8 @@ MOBILE_ACTIONS: tuple[str, ...] = (
     "stop",  # 작업 중지
     "update",  # 런처 자체 업데이트
     "stop_server",  # 실행 중인 서버 하나 중지
+    "office_check",  # 사무실 서버 상태 지금 점검 (v1.6.0)
+    "office_update",  # 사무실 서버에 업데이트 확인 지시 (v1.6.0)
 )
 
 MOBILE_ACTION_LABELS: dict[str, str] = {
@@ -3435,6 +3450,8 @@ MOBILE_ACTION_LABELS: dict[str, str] = {
     "stop": "작업 중지",
     "update": "런처 업데이트",
     "stop_server": "서버 중지",
+    "office_check": "사무실 서버 점검",
+    "office_update": "사무실 업데이트 지시",
 }
 
 _TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # Tailscale CGNAT 대역
@@ -3997,12 +4014,14 @@ class RemoteRouter:
         sessions: Optional[RemoteSessions] = None,
         guard: Optional[PinGuard] = None,
         version: str = APP_VERSION,
+        office_receiver: Optional["OfficeHeartbeatReceiver"] = None,
     ):
         self.controller = controller
         self.pins = pins
         self.sessions = sessions or RemoteSessions()
         self.guard = guard or PinGuard()
         self.version = version
+        self.office_receiver = office_receiver
 
     # ── 공개 진입점 ──
     def handle(
@@ -4074,6 +4093,12 @@ class RemoteRouter:
         if len(body or b"") > MOBILE_MAX_BODY:
             return json_response({"ok": False, "error": "요청이 너무 큽니다."}, 413)
         payload = self._payload(body)
+
+        # 사무실 서버(office-server-v2)의 하트비트 — PIN 세션·CSRF 없이 API 키로만 받는다.
+        if route == "/api/office-heartbeat":
+            if self.office_receiver is None:
+                return json_response({"ok": False, "error": "이 실행기는 사무실 하트비트를 받지 않습니다."}, 503)
+            return self.office_receiver.handle(payload, headers)
 
         if route == "/api/login":
             return self._login(payload, client)
@@ -4196,6 +4221,7 @@ class MobileRemoteServer:
         version: str = APP_VERSION,
         router: Optional[RemoteRouter] = None,
         httpd_factory: Optional[Callable[..., object]] = None,
+        office_receiver: Optional["OfficeHeartbeatReceiver"] = None,
     ):
         self.controller = controller
         self.pins = pins
@@ -4203,7 +4229,9 @@ class MobileRemoteServer:
         self.requested_port = normalize_mobile_port(port)
         self.port = 0
         self.version = version
-        self.router = router or RemoteRouter(controller, pins, version=version)
+        self.router = router or RemoteRouter(
+            controller, pins, version=version, office_receiver=office_receiver
+        )
         self._httpd_factory = httpd_factory or MobileHTTPServer
         self.httpd: Optional[object] = None
         self.thread: Optional[threading.Thread] = None
@@ -4437,6 +4465,15 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 
 <main id="main" class="hidden">
   <section class="card">
+    <h2>🏢 사무실 서버 <span class="badge" id="officeBadge">-</span></h2>
+    <div id="office"><p class="empty">불러오는 중…</p></div>
+    <div class="row">
+      <button id="officeCheckBtn">🔍 지금 점검</button>
+      <button id="officeUpdateBtn">🔄 업데이트 지시</button>
+    </div>
+  </section>
+
+  <section class="card">
     <h2>자동 감시 <span class="badge" id="watchBadge">-</span></h2>
     <div class="row">
       <button id="watchBtn">자동 감시</button>
@@ -4547,9 +4584,32 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     return box;
   }
 
+  function renderOffice(o){
+    o = o || {};
+    var box = $("office"); box.innerHTML = "";
+    $("officeBadge").textContent = (o.badge || "⚪") + " " + (o.label || "미연결");
+    var head = el("div","name");
+    head.appendChild(el("span", "", o.version_text || o.version || "사무실 PC"));
+    if(o.uptime_text) head.appendChild(el("span","chip","가동 " + o.uptime_text));
+    box.appendChild(head);
+    if(o.active_url){
+      var row = el("div","row"), a = el("a","link","🏢 대시보드 열기");
+      a.href = o.dashboard_url || o.active_url; a.target = "_blank"; a.rel = "noreferrer";
+      row.appendChild(a); box.appendChild(row);
+    }
+    if(o.detail) box.appendChild(el("div","meta", o.detail));
+    var lines = [];
+    if(o.heartbeat && o.heartbeat.text) lines.push(o.heartbeat.text);
+    if(o.render && o.render.text) lines.push(o.render.text);
+    if(o.checked_ago) lines.push("마지막 확인 " + o.checked_ago + (o.source ? " · " + o.source : ""));
+    if(!lines.length) lines.push("사무실 서버 주소를 PC 실행기에서 넣어 주세요.");
+    lines.forEach(function(line){ box.appendChild(el("div","meta", line)); });
+  }
+
   function render(data){
     state = data;
     setDot(true);
+    renderOffice(data.office);
     var watch = data.watch || {};
     $("watchBadge").textContent = watch.on ? ("켜짐 · " + (watch.interval || 3) + "분") : "꺼짐";
     $("watchBtn").textContent = watch.on ? "■ 자동 감시 끄기" : "▶ 자동 감시 켜기";
@@ -4595,6 +4655,9 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     }).catch(function(){});
   }
 
+  $("officeCheckBtn").onclick = function(){ act("office_check", "", "", "사무실 점검"); };
+  $("officeUpdateBtn").onclick = function(){ act("office_update", "", "", "사무실 업데이트"); };
+
   $("loginBtn").onclick = login;
   $("pin").addEventListener("keydown", function(e){ if(e.key === "Enter") login(); });
   $("logout").onclick = function(){ api("/api/logout",{method:"POST"}).then(function(){ loggedOut(); }); };
@@ -4613,6 +4676,763 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 def mobile_html(version: str = APP_VERSION) -> str:
     """폰 화면(360~430px)용 HTML 한 장."""
     return MOBILE_HTML_TEMPLATE.replace("__VERSION__", str(version))
+
+
+# ──────────────────────────────────────────────────────────────
+# 8-C. 사무실 서버 모니터링 · 원격 업데이트 지시 (v1.6.0)
+#
+#   사무실 PC 에서 도는 office-server-v2(Render 대용)의 상태를
+#   집 PC 실행기와 폰 리모콘에서 한눈에 본다.
+#   - GET  {office_server_url}/health                 (공개)
+#   - GET  {office_server_url}/api/office/status      (X-API-Key, 상세)
+#   - POST {office_server_url}/api/office/update-check (X-API-Key)
+#   - POST {이 실행기}/api/office-heartbeat           (사무실 서버 → 실행기)
+#   - GET  {office_render_url}/health                 (Render 예비 서버)
+#
+#   확인은 항상 백그라운드 스레드에서 하므로 화면(Tk)이 멈추지 않는다.
+# ──────────────────────────────────────────────────────────────
+
+OFFICE_DEFAULT_RENDER_URL = "https://insight-now-app.onrender.com"
+OFFICE_POLL_DEFAULT_SEC = 30
+OFFICE_POLL_MIN_SEC = 5
+OFFICE_POLL_MAX_SEC = 3600
+OFFICE_HTTP_TIMEOUT = 6.0
+OFFICE_HEARTBEAT_STALE_SEC = 180  # 이보다 오래된 하트비트는 '오래됨'으로 본다
+
+OFFICE_STATE_UNSET = "unset"
+OFFICE_STATE_UP = "up"
+OFFICE_STATE_STARTING = "starting"
+OFFICE_STATE_DOWN = "down"
+
+OFFICE_BADGES: dict[str, str] = {
+    OFFICE_STATE_UNSET: "⚪",
+    OFFICE_STATE_UP: "🟢",
+    OFFICE_STATE_STARTING: "🟡",
+    OFFICE_STATE_DOWN: "🔴",
+}
+OFFICE_LABELS: dict[str, str] = {
+    OFFICE_STATE_UNSET: "미연결",
+    OFFICE_STATE_UP: "정상",
+    OFFICE_STATE_STARTING: "시작 중",
+    OFFICE_STATE_DOWN: "끊김",
+}
+OFFICE_STATE_COLORS: dict[str, str] = {
+    OFFICE_STATE_UNSET: "#5b6472",
+    OFFICE_STATE_UP: "#128a52",
+    OFFICE_STATE_STARTING: "#a06a00",
+    OFFICE_STATE_DOWN: "#b3261e",
+}
+OFFICE_TUNNEL_BLOCKED_STATUSES = ("blocked", "error")
+OFFICE_URL_SUFFIXES = ("/health", "/dashboard", "/api/office/status", "/api/office/update-check")
+
+
+def normalize_office_url(value: object) -> str:
+    """사무실 서버 주소를 'http(s)://호스트[:포트][/경로]' 로 정리한다.
+
+    scheme 이 없으면 https:// 를 붙이고, 끝에 붙은 /health·/dashboard 같은 경로는 잘라낸다.
+    알아볼 수 없으면 빈 문자열. (설정 파일에 무엇이 들어 있어도 여기서 한 번 거른다)
+    """
+    text = str(value or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    if not re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", text):
+        text = "https://" + text
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    if not re.match(r"^[A-Za-z0-9.\-_:\[\]]+$", parsed.netloc):
+        return ""
+    path = parsed.path.rstrip("/")
+    for suffix in OFFICE_URL_SUFFIXES:
+        if path.endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
+def normalize_office_poll_interval(value: object) -> int:
+    """확인 주기(초) — 5초~1시간 밖의 값은 기본 30초로 돌린다."""
+    try:
+        seconds = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return OFFICE_POLL_DEFAULT_SEC
+    if seconds < OFFICE_POLL_MIN_SEC or seconds > OFFICE_POLL_MAX_SEC:
+        return OFFICE_POLL_DEFAULT_SEC
+    return seconds
+
+
+def mask_secret_key(value: object) -> str:
+    """API 키를 화면에 보여 줄 때 쓰는 가림 문자열 (끝 4자리만 남긴다)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 6:
+        return "•" * len(text)
+    return "•" * 6 + text[-4:]
+
+
+def clock_text(moment: object) -> str:
+    """시각을 '12-05 13:48:02' 형태로 (비어 있으면 빈 문자열)."""
+    try:
+        value = float(moment)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    return time.strftime("%m-%d %H:%M:%S", time.localtime(value))
+
+
+def format_duration(seconds: object) -> str:
+    """초를 '3일 4시간 · 12분 30초 · 8초' 처럼 읽기 좋게."""
+    try:
+        total = int(float(seconds))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if total < 0:
+        total = 0
+    days, rest = divmod(total, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{days}일 {hours}시간"
+    if hours:
+        return f"{hours}시간 {minutes}분"
+    if minutes:
+        return f"{minutes}분 {secs}초"
+    return f"{secs}초"
+
+
+def format_ago(moment: object, now: Optional[float] = None) -> str:
+    """'12초 전' / '3분 전' (시각이 없으면 빈 문자열)."""
+    try:
+        value = float(moment)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    current = float(now) if now is not None else time.time()
+    return format_duration(max(0.0, current - value)) + " 전"
+
+
+def _float_or_none(value: object) -> Optional[float]:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_json(body: bytes) -> object:
+    if not body:
+        return None
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def http_json_request(
+    url: str,
+    headers: Optional[Mapping[str, str]] = None,
+    method: str = "GET",
+    timeout: float = OFFICE_HTTP_TIMEOUT,
+) -> tuple[int, object, str]:
+    """JSON 한 번 주고받기 → (HTTP 코드, 파싱한 값, 오류 문구).
+
+    코드 0 + 오류 문구는 '연결 자체를 못 했다'는 뜻이다 (응답 없음 · 시간 초과).
+    """
+    payload_headers = {
+        "User-Agent": f"PickleLauncher/{APP_VERSION}",
+        "Accept": "application/json",
+        "Cache-Control": "no-store",
+    }
+    for key, value in (headers or {}).items():
+        payload_headers[str(key)] = str(value)
+    verb = str(method or "GET").upper()
+    data = b"" if verb == "POST" else None
+    request = urllib.request.Request(str(url), data=data, method=verb, headers=payload_headers)
+    try:
+        with urllib.request.urlopen(request, timeout=float(timeout)) as response:  # noqa: S310 - 사용자가 지정한 주소
+            body = response.read(512 * 1024)
+            code = int(getattr(response, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:
+        body = b""
+        try:
+            body = exc.read(64 * 1024)
+        except Exception:  # pragma: no cover - 본문이 없는 오류
+            pass
+        return int(exc.code or 0), _parse_json(body), f"HTTP {exc.code}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return 0, None, str(reason) or type(exc).__name__
+    except Exception as exc:  # pragma: no cover - 방어용
+        return 0, None, f"{type(exc).__name__}: {exc}"
+    return code, _parse_json(body), ""
+
+
+def office_state_from_health(payload: object) -> dict[str, object]:
+    """/health 응답을 🟢/🟡/🔴 판정과 표시 값으로 바꾼다."""
+    result: dict[str, object] = {
+        "state": OFFICE_STATE_DOWN,
+        "detail": "",
+        "status": "",
+        "version": "",
+        "uptime_sec": None,
+        "tunnel_url": "",
+        "tunnel_status": "",
+        "tunnel_blocked": False,
+        "host_mode": "",
+        "local_url": "",
+        "timestamp": "",
+    }
+    if not isinstance(payload, Mapping):
+        result["detail"] = "응답을 읽지 못했습니다"
+        return result
+
+    tunnel_url = normalize_office_url(payload.get("tunnel_url"))
+    tunnel_status = str(payload.get("tunnel_status") or "").strip().lower()
+    status = str(payload.get("status") or "").strip().lower()
+    blocked = bool(payload.get("tunnel_blocked")) or tunnel_status in OFFICE_TUNNEL_BLOCKED_STATUSES
+    result.update(
+        {
+            "status": status,
+            "version": str(payload.get("version") or ""),
+            "uptime_sec": _float_or_none(payload.get("uptime_sec")),
+            "tunnel_url": tunnel_url,
+            "tunnel_status": tunnel_status,
+            "tunnel_blocked": blocked,
+            "host_mode": str(payload.get("host_mode") or ""),
+            "local_url": str(payload.get("local_url") or ""),
+            "timestamp": str(payload.get("timestamp") or ""),
+        }
+    )
+
+    if blocked:
+        result["state"] = OFFICE_STATE_DOWN
+        result["detail"] = "터널이 막혔습니다" + (f" ({tunnel_status})" if tunnel_status else "")
+    elif status in ("error", "failed", "down"):
+        result["state"] = OFFICE_STATE_DOWN
+        result["detail"] = f"서버가 오류를 보고했습니다 ({status})"
+    elif tunnel_status == "up":
+        result["state"] = OFFICE_STATE_UP
+    elif tunnel_status == "starting":
+        result["state"] = OFFICE_STATE_STARTING
+        result["detail"] = "터널 주소를 여는 중입니다"
+    elif tunnel_status == "disabled":
+        result["state"] = OFFICE_STATE_STARTING
+        result["detail"] = "터널이 꺼져 있어 사무실 PC 안에서만 열립니다"
+    elif status in ("ok", "healthy", "up"):
+        result["state"] = OFFICE_STATE_STARTING
+        result["detail"] = "터널 상태를 확인하는 중입니다"
+    else:
+        result["state"] = OFFICE_STATE_DOWN
+        result["detail"] = "상태를 알 수 없습니다" + (f" ({tunnel_status})" if tunnel_status else "")
+    return result
+
+
+def version_text(value: object) -> str:
+    """버전 표시 — 숫자로 시작하면 'v1.0.0', 'dev' 같은 값은 그대로."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return f"v{text}" if text[:1].isdigit() else text
+
+
+def office_summary_text(status: Mapping[str, object]) -> str:
+    """'🟢 정상 · v1.0.0 · 가동 3시간 12분' 한 줄."""
+    state = str(status.get("state") or OFFICE_STATE_UNSET)
+    parts = [f"{OFFICE_BADGES.get(state, '⚪')} {OFFICE_LABELS.get(state, '미연결')}"]
+    version = version_text(status.get("version"))
+    if version:
+        parts.append(version)
+    if status.get("uptime_sec") is not None:
+        parts.append("가동 " + format_duration(status.get("uptime_sec")))
+    return " · ".join(parts)
+
+
+def empty_office_status() -> dict[str, object]:
+    return {
+        "state": OFFICE_STATE_UNSET,
+        "badge": OFFICE_BADGES[OFFICE_STATE_UNSET],
+        "label": OFFICE_LABELS[OFFICE_STATE_UNSET],
+        "detail": "사무실 서버 주소를 넣어 주세요.",
+        "status": "",
+        "version": "",
+        "uptime_sec": None,
+        "tunnel_url": "",
+        "tunnel_status": "",
+        "tunnel_blocked": False,
+        "host_mode": "",
+        "local_url": "",
+        "source": "",
+        "url": "",
+        "checked_at": None,
+        "last_success": None,
+        "error": "",
+        "api_key_set": False,
+        "url_set": False,
+        "api_key_status": "",
+        "server": {},
+        "tunnel": {},
+        "update": {},
+    }
+
+
+def render_summary_text(render: Mapping[str, object]) -> str:
+    state = str(render.get("state") or OFFICE_STATE_UNSET)
+    if state == OFFICE_STATE_UNSET:
+        return "Render 예비: 주소 없음"
+    parts = [f"Render 예비 {OFFICE_BADGES.get(state, '⚪')} {OFFICE_LABELS.get(state, '')}".strip()]
+    version = version_text(render.get("version"))
+    if version:
+        parts.append(version)
+    if state == OFFICE_STATE_DOWN and render.get("error"):
+        parts.append(str(render["error"]))
+    return " · ".join(parts)
+
+
+def office_heartbeat_url(host: str, port: object = MOBILE_DEFAULT_PORT) -> str:
+    """사무실 서버가 POST 할 하트비트 주소 (이 실행기의 모바일 웹 서버)."""
+    text = str(host or "").strip()
+    if not text:
+        return ""
+    if ":" in text and not text.startswith("["):
+        text = f"[{text}]"
+    return f"http://{text}:{normalize_mobile_port(port)}/api/office-heartbeat"
+
+
+class OfficeMonitor:
+    """사무실 서버(office-server-v2) 상태를 주기적으로 확인한다.
+
+    화면과 분리돼 있어 테스트에서는 fetcher 만 바꿔 끼우면 된다.
+    check_once() 는 한 번 확인하고, start() 는 설정된 주기로 계속 확인한다.
+    """
+
+    def __init__(
+        self,
+        config: dict[str, object],
+        path: Optional[Path | str] = None,
+        *,
+        fetcher: Optional[Callable[..., tuple[int, object, str]]] = None,
+        clock: Callable[[], float] = time.time,
+    ):
+        self.config = config
+        self.path = Path(path) if path is not None else None
+        self._clock = clock
+        self._fetch = fetcher or http_json_request
+        self._lock = threading.RLock()
+        self._listeners: list[Callable[[dict], None]] = []
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._checking = False
+        self.status: dict[str, object] = empty_office_status()
+        self.render: dict[str, object] = {
+            "state": OFFICE_STATE_UNSET,
+            "version": "",
+            "checked_at": None,
+            "error": "",
+            "url": "",
+        }
+        self.heartbeat: Optional[dict[str, object]] = None
+
+    # ── 설정 ──
+    def settings(self) -> dict[str, object]:
+        with self._lock:
+            url = normalize_office_url(self.config.get("office_server_url"))
+            api_key = str(self.config.get("office_api_key") or "").strip()
+            render_url = normalize_office_url(self.config.get("office_render_url")) or OFFICE_DEFAULT_RENDER_URL
+            interval = normalize_office_poll_interval(self.config.get("office_poll_interval_sec"))
+        return {"url": url, "api_key": api_key, "render_url": render_url, "interval": interval}
+
+    def save_settings(self, url: object, api_key: object, path: Optional[Path | str] = None) -> dict[str, object]:
+        """화면에서 입력한 주소·API 키를 설정에 저장한다 (빈 주소는 ⚪ 미연결)."""
+        raw = str(url or "").strip()
+        clean_url = normalize_office_url(raw)
+        if raw and not clean_url:
+            raise LauncherError("사무실 서버 주소를 확인해 주세요. 예) https://quiet-river.trycloudflare.com")
+        key = str(api_key or "").strip()
+        with self._lock:
+            self.config["office_server_url"] = clean_url
+            self.config["office_api_key"] = key
+        target = Path(path) if path is not None else self.path
+        if target is not None:
+            try:
+                save_config(self.config, target)
+            except OSError:  # pragma: no cover - 읽기 전용 폴더
+                pass
+        return self.settings()
+
+    # ── 이벤트 ──
+    def add_listener(self, listener: Callable[[dict], None]) -> None:
+        with self._lock:
+            self._listeners.append(listener)
+
+    def _notify(self) -> None:
+        snapshot = self.snapshot()
+        for listener in list(self._listeners):
+            try:
+                listener(snapshot)
+            except Exception:  # pragma: no cover - 화면 큐가 닫힌 경우
+                pass
+
+    # ── 주소 ──
+    def heartbeat_tunnel_url(self) -> str:
+        with self._lock:
+            record = dict(self.heartbeat) if self.heartbeat else {}
+        return normalize_office_url(record.get("tunnel_url"))
+
+    def active_url(self) -> str:
+        """지금 열어야 할 주소 — 하트비트 > /health 가 알려 준 터널 주소 > 설정 주소."""
+        heartbeat = self.heartbeat_tunnel_url()
+        if heartbeat:
+            return heartbeat
+        with self._lock:
+            polled = normalize_office_url(self.status.get("tunnel_url"))
+        return polled or str(self.settings()["url"])
+
+    def command_url(self) -> str:
+        """명령(업데이트 지시)을 보낼 주소 — 하트비트로 확인된 주소 > 설정 주소.
+
+        /health 가 알려 준 터널 주소는 '보여 주는' 주소로만 쓴다(이 PC 에서 닿는지 확인되지 않았다).
+        """
+        return self.heartbeat_tunnel_url() or str(self.settings()["url"]) or self.active_url()
+
+    def dashboard_url(self) -> str:
+        active = self.active_url()
+        return active + "/dashboard" if active else ""
+
+    # ── 상태 보기 ──
+    def snapshot(self) -> dict[str, object]:
+        now = float(self._clock())
+        settings = self.settings()
+        with self._lock:
+            status = dict(self.status)
+            render = dict(self.render)
+            heartbeat = dict(self.heartbeat) if self.heartbeat else None
+
+        state = str(status.get("state") or OFFICE_STATE_UNSET)
+        status["state"] = state
+        status["badge"] = OFFICE_BADGES.get(state, "⚪")
+        status["label"] = OFFICE_LABELS.get(state, "미연결")
+        active = normalize_office_url((heartbeat or {}).get("tunnel_url"))
+        if not active:
+            active = normalize_office_url(status.get("tunnel_url")) or str(settings["url"])
+        status["active_url"] = active
+        status["dashboard_url"] = active + "/dashboard" if active else ""
+        status["url_set"] = bool(settings["url"] or active)
+        status["api_key_set"] = bool(settings["api_key"])
+        status["poll_interval"] = settings["interval"]
+        status["summary"] = office_summary_text(status)
+        status["checked_at_text"] = clock_text(status.get("checked_at"))
+        status["checked_ago"] = format_ago(status.get("checked_at"), now)
+        status["success_ago"] = format_ago(status.get("last_success"), now)
+        status["uptime_text"] = format_duration(status.get("uptime_sec"))
+        status["version_text"] = version_text(status.get("version"))
+
+        if heartbeat:
+            try:
+                age = max(0.0, now - float(heartbeat.get("received_at") or 0))
+            except (TypeError, ValueError):
+                age = 0.0
+            heartbeat["age_text"] = format_duration(age) + " 전"
+            heartbeat["fresh"] = age <= OFFICE_HEARTBEAT_STALE_SEC
+            parts = ["하트비트 " + heartbeat["age_text"]]
+            if heartbeat.get("tunnel_url"):
+                parts.append(str(heartbeat["tunnel_url"]))
+            elif heartbeat.get("tunnel_status"):
+                parts.append("터널 " + str(heartbeat["tunnel_status"]))
+            heartbeat["text"] = " · ".join(parts)
+
+        render["state"] = str(render.get("state") or OFFICE_STATE_UNSET)
+        render["checked_ago"] = format_ago(render.get("checked_at"), now)
+        render["version_text"] = version_text(render.get("version"))
+        render["text"] = render_summary_text(render)
+
+        return {
+            "ok": True,
+            **status,
+            "render": render,
+            "heartbeat": heartbeat,
+            "settings": {
+                "url": settings["url"],
+                "api_key_masked": mask_secret_key(settings["api_key"]),
+                "api_key_set": bool(settings["api_key"]),
+                "render_url": settings["render_url"],
+                "poll_interval": settings["interval"],
+            },
+        }
+
+    # ── 확인 ──
+    def check_once(self) -> dict[str, object]:
+        """지금 한 번 확인하고 결과를 돌려준다 (동시에 두 번 돌지 않는다)."""
+        with self._lock:
+            if self._checking:
+                return self.snapshot()
+            self._checking = True
+        try:
+            status, render = self._poll()
+        finally:
+            with self._lock:
+                self._checking = False
+        with self._lock:
+            self.status = status
+            self.render = render
+        self._notify()
+        return self.snapshot()
+
+    def _poll(self) -> tuple[dict[str, object], dict[str, object]]:
+        now = float(self._clock())
+        settings = self.settings()
+        with self._lock:
+            previous_success = self.status.get("last_success")
+        status = empty_office_status()
+        status["checked_at"] = now
+        status["last_success"] = previous_success
+        status["url_set"] = bool(settings["url"] or self.heartbeat_tunnel_url())
+        status["api_key_set"] = bool(settings["api_key"])
+        render = self._poll_render(str(settings["render_url"]), now)
+
+        if not status["url_set"]:
+            status["detail"] = "사무실 서버 주소를 넣어 주세요."
+            return status, render
+
+        candidates: list[str] = []
+        active = self.heartbeat_tunnel_url()
+        if active:
+            candidates.append(active)
+        configured = str(settings["url"])
+        if configured and configured not in candidates:
+            candidates.append(configured)
+
+        errors: list[str] = []
+        for base in candidates:
+            code, payload, error = self._fetch(base + "/health", None, "GET", OFFICE_HTTP_TIMEOUT)
+            if error or code != 200 or not isinstance(payload, Mapping):
+                host = urlsplit(base).netloc or base
+                reason = error or (f"HTTP {code}" if code else "응답 없음")
+                errors.append(f"{host}: {reason}")
+                continue
+            interpreted = office_state_from_health(payload)
+            status.update(interpreted)
+            status["source"] = "하트비트 주소" if base == active else "설정 주소"
+            status["url"] = base
+            status["error"] = ""
+            status["last_success"] = now
+            if settings["api_key"]:
+                self._enrich_status(status, base, str(settings["api_key"]))
+            if len(errors):  # 앞 후보가 실패하고 뒤 후보로 성공한 경우
+                status["detail"] = (str(status.get("detail") or "") + " · 앞 주소는 응답 없음").strip(" ·")
+            return status, render
+
+        status["state"] = OFFICE_STATE_DOWN
+        status["detail"] = "응답이 없습니다" + (f" ({errors[0]})" if errors else "")
+        status["error"] = "; ".join(errors)
+        status["url"] = candidates[0] if candidates else ""
+        return status, render
+
+    def _enrich_status(self, status: dict[str, object], base: str, api_key: str) -> None:
+        code, payload, error = self._fetch(
+            base + "/api/office/status", {"X-API-Key": api_key}, "GET", OFFICE_HTTP_TIMEOUT
+        )
+        if code in (401, 403):
+            status["api_key_status"] = "API 키가 맞지 않습니다"
+            return
+        if error or code != 200 or not isinstance(payload, Mapping):
+            status["api_key_status"] = "상세 상태를 읽지 못했습니다"
+            return
+        status["api_key_status"] = "상세 상태 확인됨"
+        server = payload.get("server") if isinstance(payload.get("server"), Mapping) else {}
+        tunnel = payload.get("tunnel") if isinstance(payload.get("tunnel"), Mapping) else {}
+        update = payload.get("update") if isinstance(payload.get("update"), Mapping) else {}
+        status["server"] = dict(server)  # type: ignore[arg-type]
+        status["tunnel"] = dict(tunnel)  # type: ignore[arg-type]
+        status["update"] = dict(update)  # type: ignore[arg-type]
+        status["version_label"] = str(payload.get("version_label") or "")
+        detail = str(tunnel.get("detail") or "").strip()
+        if detail and status.get("state") != OFFICE_STATE_UP:
+            status["detail"] = detail[:300]
+        elif tunnel.get("status") and not status.get("tunnel_status"):
+            status["tunnel_status"] = str(tunnel.get("status"))
+
+    def _poll_render(self, render_url: str, now: float) -> dict[str, object]:
+        render: dict[str, object] = {
+            "state": OFFICE_STATE_UNSET,
+            "version": "",
+            "checked_at": None,
+            "error": "",
+            "url": render_url,
+        }
+        if not render_url:
+            return render
+        code, payload, error = self._fetch(render_url + "/health", None, "GET", OFFICE_HTTP_TIMEOUT)
+        render["checked_at"] = now
+        if error or code != 200 or not isinstance(payload, Mapping):
+            render["state"] = OFFICE_STATE_DOWN
+            render["error"] = error or (f"HTTP {code}" if code else "응답 없음")
+            return render
+        reported = str(payload.get("status") or "").strip().lower()
+        if reported in ("error", "failed", "down"):
+            render["state"] = OFFICE_STATE_DOWN
+            render["error"] = f"서버가 {reported} 를 보고했습니다"
+            return render
+        render["state"] = OFFICE_STATE_UP
+        render["version"] = str(payload.get("version") or "")
+        return render
+
+    # ── 백그라운드 확인 ──
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="pickle-office-monitor", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def poll_now(self) -> None:
+        """'지금 점검' — 돌고 있으면 바로 한 번, 아니면 한 번만 도는 스레드를 띄운다."""
+        if self.running:
+            self._wake.set()
+            return
+        threading.Thread(target=self._safe_check, name="pickle-office-check", daemon=True).start()
+
+    def _safe_check(self) -> None:
+        try:
+            self.check_once()
+        except Exception:  # pragma: no cover - 확인 실패가 화면을 죽이면 안 됨
+            pass
+
+    def _loop(self) -> None:  # pragma: no cover - 스레드 루프
+        while not self._stop.is_set():
+            self._safe_check()
+            interval = float(self.settings()["interval"])  # type: ignore[arg-type]
+            self._wake.wait(interval)
+            self._wake.clear()
+
+    # ── 하트비트 수신 ──
+    def note_heartbeat(self, payload: object) -> dict[str, object]:
+        """사무실 서버가 보낸 하트비트로 최신 tunnel_url·상태를 갱신한다."""
+        if not isinstance(payload, Mapping):
+            raise LauncherError("하트비트 내용이 올바르지 않습니다.")
+        now = float(self._clock())
+        interpreted = office_state_from_health(payload)
+        tunnel_url = normalize_office_url(payload.get("tunnel_url"))
+        record: dict[str, object] = {
+            "received_at": now,
+            "source": str(payload.get("source") or ""),
+            "event": str(payload.get("event") or ""),
+            "status": str(payload.get("status") or ""),
+            "version": str(payload.get("version") or ""),
+            "uptime_sec": interpreted.get("uptime_sec"),
+            "tunnel_url": tunnel_url,
+            "tunnel_status": interpreted.get("tunnel_status"),
+            "tunnel_blocked": interpreted.get("tunnel_blocked"),
+            "host_mode": interpreted.get("host_mode"),
+            "pid": payload.get("pid"),
+            "timestamp": str(payload.get("timestamp") or ""),
+        }
+        state = str(interpreted.get("state"))
+        with self._lock:
+            self.heartbeat = record
+            self.status.update(
+                {
+                    "state": state,
+                    "detail": str(interpreted.get("detail") or ""),
+                    "status": record["status"],
+                    "version": record["version"] or str(self.status.get("version") or ""),
+                    "uptime_sec": record["uptime_sec"],
+                    "tunnel_url": tunnel_url,
+                    "tunnel_status": record["tunnel_status"],
+                    "tunnel_blocked": record["tunnel_blocked"],
+                    "host_mode": record["host_mode"],
+                    "source": "하트비트",
+                    "url_set": True,
+                    "checked_at": now,
+                    "error": "" if state != OFFICE_STATE_DOWN else self.status.get("error", ""),
+                    "last_success": now if state != OFFICE_STATE_DOWN else self.status.get("last_success"),
+                }
+            )
+        if self.running:
+            self._wake.set()
+        return record
+
+    # ── 원격 업데이트 지시 ──
+    def request_update(self) -> tuple[bool, str]:
+        """사무실 서버에 '지금 업데이트 확인'을 지시한다 (API 키 필요)."""
+        settings = self.settings()
+        base = self.command_url()
+        api_key = str(settings["api_key"])
+        if not base:
+            return False, "사무실 서버 주소를 먼저 넣어 주세요."
+        if not api_key:
+            return False, "API 키를 넣어야 원격 업데이트를 지시할 수 있습니다. (사무실 PC office_config.json 의 auth.api_key)"
+        code, payload, error = self._fetch(
+            base + "/api/office/update-check", {"X-API-Key": api_key}, "POST", OFFICE_HTTP_TIMEOUT
+        )
+        if code in (401, 403):
+            return False, "API 키가 맞지 않습니다 — 사무실 PC office_config.json 의 auth.api_key 와 같아야 합니다."
+        if code == 0 or (error and not code):
+            return False, f"사무실 서버에 연결하지 못했습니다 — {error or '응답 없음'}"
+        if code != 200:
+            return False, f"사무실 서버가 거절했습니다 (HTTP {code})"
+        detail = ""
+        if isinstance(payload, Mapping):
+            detail = str(payload.get("detail") or payload.get("message") or "")
+        return True, detail or "사무실 서버에 업데이트 확인을 지시했습니다."
+
+
+class OfficeHeartbeatReceiver:
+    """사무실 서버(office-server-v2)가 보내는 하트비트를 받는다.
+
+    서버끼리 부르는 요청이라 PIN 로그인 세션을 요구하지 않는다.
+    office_api_key 가 설정돼 있으면 X-API-Key 또는 Authorization: Bearer 가 그 키와 같아야 하고,
+    키를 비워 두면(처음 설정 전) 같은 네트워크의 하트비트를 그대로 받는다.
+    """
+
+    def __init__(self, monitor: OfficeMonitor, config: Mapping[str, object]):
+        self.monitor = monitor
+        self.config = config
+
+    def supplied_key(self, headers: Mapping[str, str]) -> str:
+        text = _header(headers, "X-API-Key").strip()
+        if text:
+            return text
+        auth = _header(headers, "Authorization").strip()
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def handle(self, payload: object, headers: Optional[Mapping[str, str]] = None) -> RemoteResponse:
+        headers = headers or {}
+        expected = str(self.config.get("office_api_key") or "").strip()
+        if expected:
+            supplied = self.supplied_key(headers)
+            if not supplied or not hmac.compare_digest(supplied, expected):
+                return json_response({"ok": False, "error": "API 키가 맞지 않습니다."}, 401)
+        if not isinstance(payload, Mapping) or not payload:
+            return json_response({"ok": False, "error": "하트비트 내용이 비어 있거나 올바르지 않습니다."}, 400)
+        try:
+            record = self.monitor.note_heartbeat(payload)
+        except LauncherError as exc:
+            return json_response({"ok": False, "error": str(exc)}, 400)
+        return json_response(
+            {
+                "ok": True,
+                "message": "하트비트를 받았습니다.",
+                "received_at": clock_text(record.get("received_at")),
+                "tunnel_url": record.get("tunnel_url", ""),
+                "version": record.get("version", ""),
+            }
+        )
+
 
 # ──────────────────────────────────────────────────────────────
 # 9. 화면 (tkinter)
@@ -4710,6 +5530,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._watch_last_text = "아직 없음"
         self._watch_result_text = "아직 없음"
 
+        # 사무실 서버 모니터링 (v1.6.0)
+        self.office = OfficeMonitor(self.config, self.config_path)
+        self.office.add_listener(lambda snapshot: self.queue.put(("office", snapshot)))
+        self.office_receiver = OfficeHeartbeatReceiver(self.office, self.config)
+        self._office_update_busy = False
+
         self._build_style()
         self._build_ui()
         self._restore_state()
@@ -4720,6 +5546,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.after(500, self.refresh_devices)
         self.root.after(400, self._detect_mobile_addresses)
         self.root.after(1200, self._auto_start_mobile)
+        self.root.after(2500, self._start_office_monitor)
 
     @property
     def runner(self) -> Optional[TaskRunner]:
@@ -4974,6 +5801,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.bind("<Escape>", lambda _e: self._stop())
 
         self._build_projects_panel(root)
+        self._build_office_panel(root)
         self._build_mobile_panel(root)
         self._build_servers_panel(root)
 
@@ -4998,6 +5826,206 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         self.servers_inner = tk.Frame(panel, bg=self._panel_bg(), highlightthickness=0)
         self.servers_inner.grid(row=1, column=0, sticky="nsew")
+
+    # ── 사무실 서버 모니터링 (v1.6.0) ──
+    def _build_office_panel(self, parent) -> None:
+        panel = ttk.LabelFrame(parent, text=" 🏢 사무실 서버 · 24시간 상태 ", padding=(10, 8))
+        panel.grid(row=3, column=1, sticky="ew", padx=(0, 18), pady=(0, 6))
+        panel.columnconfigure(1, weight=1)
+
+        self.office_badge = tk.Label(
+            panel, text="⚪", bg=self._panel_bg(), fg=OFFICE_STATE_COLORS[OFFICE_STATE_UNSET], font=(self.family, 16)
+        )
+        self.office_badge.grid(row=0, column=0, sticky="w")
+        self.office_state_var = tk.StringVar(value="미연결 · 주소를 넣어 주세요")
+        ttk.Label(panel, textvariable=self.office_state_var, style="Sub.TLabel", wraplength=190).grid(
+            row=0, column=1, sticky="w", padx=(4, 0)
+        )
+        ttk.Button(panel, text="🔍 지금 점검", style="Small.TButton", command=self._office_poll_now).grid(
+            row=0, column=2, sticky="e"
+        )
+
+        fields = ttk.Frame(panel)
+        fields.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+        fields.columnconfigure(1, weight=1)
+        ttk.Label(fields, text="주소", style="Sub.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.office_url_var = tk.StringVar(value=str(self.config.get("office_server_url") or ""))
+        ttk.Entry(fields, textvariable=self.office_url_var).grid(row=0, column=1, sticky="ew")
+        ttk.Button(fields, text="저장", style="Small.TButton", command=self._save_office_settings).grid(
+            row=0, column=2, padx=(6, 0)
+        )
+        ttk.Label(fields, text="API 키", style="Sub.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=(4, 0))
+        self.office_key_var = tk.StringVar(value=str(self.config.get("office_api_key") or ""))
+        self.office_key_entry = ttk.Entry(fields, textvariable=self.office_key_var, show="•")
+        self.office_key_entry.grid(row=1, column=1, sticky="ew", pady=(4, 0))
+        self.office_show_key_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            fields, text="보기", variable=self.office_show_key_var, command=self._toggle_office_key
+        ).grid(row=1, column=2, padx=(6, 0), pady=(4, 0))
+
+        link_row = ttk.Frame(panel)
+        link_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+        link_row.columnconfigure(0, weight=1)
+        self.office_link_var = tk.StringVar(value="주소를 저장하면 대시보드 링크가 나옵니다")
+        self.office_link = tk.Label(
+            link_row,
+            textvariable=self.office_link_var,
+            bg=self._panel_bg(),
+            fg="#1f5fbf",
+            cursor="hand2",
+            anchor="w",
+            justify="left",
+            wraplength=225,
+            font=(self._mono_family(), 8),
+        )
+        self.office_link.grid(row=0, column=0, sticky="w")
+        self.office_link.bind("<Button-1>", lambda _e: self._open_office_dashboard())
+        ttk.Button(link_row, text="🏢 대시보드 열기", style="Small.TButton", command=self._open_office_dashboard).grid(
+            row=0, column=1, padx=(6, 0)
+        )
+
+        tools_row = ttk.Frame(panel)
+        tools_row.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        ttk.Button(
+            tools_row, text="🔄 사무실 업데이트 지시", style="Small.TButton", command=self._office_update_now
+        ).grid(row=0, column=0)
+        ttk.Button(
+            tools_row, text="📋 하트비트 주소", style="Small.TButton", command=self._copy_office_heartbeat
+        ).grid(row=0, column=1, padx=(4, 0))
+
+        self.office_render_var = tk.StringVar(value="Render 예비: 확인 전")
+        ttk.Label(panel, textvariable=self.office_render_var, style="Status.TLabel", wraplength=290).grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0)
+        )
+        self.office_detail_var = tk.StringVar(value="")
+        ttk.Label(panel, textvariable=self.office_detail_var, style="Sub.TLabel", wraplength=290).grid(
+            row=5, column=0, columnspan=3, sticky="w", pady=(2, 0)
+        )
+
+    def _start_office_monitor(self) -> None:
+        self.office.start()
+        self._refresh_office_panel(self.office.snapshot())
+
+    def _toggle_office_key(self) -> None:
+        self.office_key_entry.configure(show="" if self.office_show_key_var.get() else "•")
+
+    def _save_office_settings(self) -> None:
+        try:
+            settings = self.office.save_settings(self.office_url_var.get(), self.office_key_var.get())
+        except LauncherError as exc:
+            messagebox.showinfo(APP_NAME, str(exc), parent=self.root)
+            return
+        self.office_url_var.set(str(settings["url"]))
+        self.office_key_var.set(str(settings["api_key"]))
+        self._refresh_office_panel(self.office.snapshot())
+        self.office.poll_now()
+        self._append(
+            "🏢 사무실 서버 설정 저장 — "
+            + (str(settings["url"]) or "주소 없음")
+            + (" · API 키 있음" if settings["api_key"] else " · API 키 없음"),
+            "ok",
+        )
+
+    def _office_poll_now(self) -> None:
+        self.office_state_var.set("확인 중…")
+        self.office_badge.configure(text="⏳", fg=OFFICE_STATE_COLORS[OFFICE_STATE_STARTING])
+        self.office.poll_now()
+
+    def _apply_office_snapshot(self, snapshot: object) -> None:
+        """모니터가 보낸 상태를 화면에 입힌다 (화면 스레드에서만).
+
+        로그에는 상태가 바뀔 때만 한 줄 남긴다 (30초마다 쌓이지 않게).
+        """
+        if not isinstance(snapshot, Mapping):
+            return
+        state = str(snapshot.get("state") or OFFICE_STATE_UNSET)
+        previous = getattr(self, "_office_last_state", None)
+        self._office_last_state = state
+        self._refresh_office_panel(snapshot)
+        changed = previous != state
+        if changed and (previous is not None or state == OFFICE_STATE_DOWN):
+            tag = "ok" if state == OFFICE_STATE_UP else ("warn" if state == OFFICE_STATE_DOWN else "info")
+            detail = str(snapshot.get("detail") or "")
+            self._append(
+                "🏢 사무실 서버 — " + str(snapshot.get("summary") or "") + (" · " + detail if detail else ""),
+                tag,
+            )
+
+    def _refresh_office_panel(self, snapshot: object) -> None:
+        if not isinstance(snapshot, Mapping):
+            return
+        state = str(snapshot.get("state") or OFFICE_STATE_UNSET)
+        badge = str(snapshot.get("badge") or OFFICE_BADGES.get(state, "⚪"))
+        try:
+            self.office_badge.configure(text=badge, fg=OFFICE_STATE_COLORS.get(state, "#5b6472"))
+        except Exception:  # pragma: no cover - 화면을 만들기 전
+            pass
+        parts = [str(snapshot.get("label") or OFFICE_LABELS.get(state, "미연결"))]
+        if snapshot.get("version_text") or snapshot.get("version"):
+            parts.append(str(snapshot.get("version_text") or snapshot["version"]))
+        if snapshot.get("uptime_text"):
+            parts.append("가동 " + str(snapshot["uptime_text"]))
+        if snapshot.get("checked_ago"):
+            parts.append(str(snapshot["checked_ago"]) + " 확인")
+        self.office_state_var.set(" · ".join(parts))
+
+        active = str(snapshot.get("active_url") or "")
+        self.office_link_var.set(active or "주소를 저장하면 대시보드 링크가 나옵니다")
+
+        detail_parts: list[str] = []
+        if snapshot.get("detail"):
+            detail_parts.append(str(snapshot["detail"]))
+        if snapshot.get("api_key_status"):
+            detail_parts.append(str(snapshot["api_key_status"]))
+        heartbeat = snapshot.get("heartbeat")
+        if isinstance(heartbeat, Mapping) and heartbeat.get("age_text"):
+            detail_parts.append("하트비트 " + str(heartbeat["age_text"]))
+        self.office_detail_var.set(" · ".join(detail_parts))
+
+        render = snapshot.get("render")
+        if isinstance(render, Mapping):
+            text = str(render.get("text") or "")
+            if render.get("checked_ago"):
+                text += " · " + str(render["checked_ago"])
+            self.office_render_var.set(text)
+
+    def _open_office_dashboard(self) -> None:
+        url = str(self.office.snapshot().get("dashboard_url") or "")
+        if not url:
+            messagebox.showinfo(APP_NAME, "사무실 서버 주소를 먼저 저장해 주세요.", parent=self.root)
+            return
+        open_target(url)
+
+    def _office_update_now(self) -> None:
+        if self._office_update_busy:
+            return
+        self._office_update_busy = True
+        self.status_var.set("⏳ 사무실 서버에 업데이트 확인을 지시하는 중…")
+
+        def worker() -> None:
+            ok, message = self.office.request_update()
+            self.queue.put(("office_update_result", (ok, message)))
+
+        threading.Thread(target=worker, name="pickle-office-update", daemon=True).start()
+
+    def _copy_office_heartbeat(self) -> None:
+        host = self.mobile_access.best
+        url = office_heartbeat_url(host, self._mobile_active_port())
+        if not url:
+            messagebox.showinfo(
+                APP_NAME,
+                "PC 접속 주소를 찾지 못했습니다.\n[📱 모바일 리모콘]의 [🔄 주소 새로고침]을 먼저 눌러 주세요.",
+                parent=self.root,
+            )
+            return
+        if self.mobile_server is None or not self.mobile_server.running:
+            self._append("⚠ 모바일 리모콘이 꺼져 있어 사무실 서버가 하트비트를 보낼 수 없습니다.", "warn")
+        self._copy_text(url, "사무실 하트비트 주소")
+        self._append(
+            "  · 사무실 PC office_config.json 의 heartbeat.url 에 넣으세요. "
+            "auth.api_key 는 실행기의 API 키와 같게 두면 됩니다.",
+            "info",
+        )
 
     # ── 모바일 웹 리모콘 (폰에서 조작) ──
     def _build_mobile_panel(self, parent) -> None:
@@ -5086,6 +6114,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self.pin_store,
             host="0.0.0.0",
             port=self.mobile_port,
+            office_receiver=self.office_receiver,
         )
         ok, message = server.start()
         if ok:
@@ -5291,6 +6320,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             "projects": projects,
             "servers": servers,
             "jobs": jobs,
+            "office": self.office.snapshot(),
             "actions": list(MOBILE_ACTIONS),
         }
 
@@ -5327,6 +6357,28 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 return False, "그 서버는 이미 꺼져 있습니다."
             self._stop_server(record)
             return True, f"서버를 멈췄습니다: {record.label}"
+        if action == "office_check":
+            if not self.office.snapshot().get("url_set"):
+                return False, "사무실 서버 주소를 PC 실행기에서 먼저 저장해 주세요."
+            self.office.poll_now()
+            return True, "사무실 서버 상태를 확인합니다. 잠시 뒤 카드에 반영됩니다."
+        if action == "office_update":
+            settings = self.office.settings()
+            if not settings["url"] and not self.office.heartbeat_tunnel_url():
+                return False, "사무실 서버 주소를 PC 실행기에서 먼저 저장해 주세요."
+            if not settings["api_key"]:
+                return False, "PC 실행기에 사무실 API 키를 먼저 저장해 주세요."
+            if self._office_update_busy:
+                return False, "이미 사무실 업데이트를 지시하는 중입니다."
+            self._office_update_busy = True
+            self.status_var.set("⏳ 사무실 서버에 업데이트 확인을 지시하는 중…")
+
+            def worker() -> None:
+                ok, message = self.office.request_update()
+                self.queue.put(("office_update_result", (ok, message)))
+
+            threading.Thread(target=worker, name="pickle-office-update", daemon=True).start()
+            return True, "사무실 서버에 업데이트 확인을 지시했습니다. 잠시 뒤 상태 카드에 반영됩니다."
         return False, "알 수 없는 동작입니다."
 
     def _refresh_servers(self) -> None:
@@ -6298,6 +7350,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
+        self.office.stop()
         self._stop_mobile()
         self.servers.stop_all()
         self._save_state()
@@ -6359,6 +7412,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     self._handle_remote_request(payload)
                 elif kind == "remote_servers":
                     self._refresh_servers()
+                elif kind == "office":
+                    self._apply_office_snapshot(payload)
+                elif kind == "office_update_result":
+                    ok, message = payload  # type: ignore[misc]
+                    self._office_update_busy = False
+                    self._append(("✅ " if ok else "⚠ ") + str(message), "ok" if ok else "warn")
+                    self.status_var.set(("✅ " if ok else "⚠ ") + str(message))
+                    if ok:
+                        self.office.poll_now()
                 elif kind == "update":
                     event, data = payload  # type: ignore[misc]
                     self._apply_update_event(str(event), data)
@@ -6474,6 +7536,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
+        self.office.stop()
         self._stop_mobile()
         self._save_state()
         self.root.destroy()
@@ -6492,6 +7555,12 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     print(f"설정 파일  : {resolve_config_path()}")
     print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
     mobile_info_lines()
+    config = load_config()
+    office_url = normalize_office_url(config.get("office_server_url")) or "미설정 (⚪)"
+    office_key = "있음" if str(config.get("office_api_key") or "").strip() else "없음"
+    print(f"사무실 서버: {office_url} · API 키 {office_key}")
+    print(f"   주기    : {normalize_office_poll_interval(config.get('office_poll_interval_sec'))}초")
+    print(f"   Render  : {normalize_office_url(config.get('office_render_url')) or OFFICE_DEFAULT_RENDER_URL}")
     print("프로젝트   :")
     for spec in REPOS:
         print(f"   - {spec.key:18s} {spec.slug:32s} ({spec.kind})")

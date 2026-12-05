@@ -3595,12 +3595,24 @@ class FakeMobileServer:
 
     instances: list["FakeMobileServer"] = []
 
-    def __init__(self, controller, pins, *, host="0.0.0.0", port=8765, version=pl.APP_VERSION, router=None, httpd_factory=None):
+    def __init__(
+        self,
+        controller,
+        pins,
+        *,
+        host="0.0.0.0",
+        port=8765,
+        version=pl.APP_VERSION,
+        router=None,
+        httpd_factory=None,
+        office_receiver=None,  # v1.6.0 — 사무실 서버 하트비트 수신기
+    ):
         self.controller = controller
         self.pins = pins
         self.host = host
         self.port = int(port)
         self.running = False
+        self.office_receiver = office_receiver
         self.router = router or types.SimpleNamespace(sessions=pl.RemoteSessions())
         FakeMobileServer.instances.append(self)
 
