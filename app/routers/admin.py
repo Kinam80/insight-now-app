@@ -10,7 +10,14 @@ from pydantic import BaseModel, EmailStr, Field
 from app.core.auth import resolve_identity
 from app.core.security import hash_password
 from app.database import supabase_admin as supabase
-from app.routers.chat import _community_leaderboard, _community_snapshot, _live_history, admin_adjust_points
+from app.routers.chat import (
+    ADMIN_IDENTIFIER_MAX_LENGTH,
+    _clean_admin_identifier,
+    _community_leaderboard,
+    _community_snapshot,
+    _live_history,
+    admin_adjust_points,
+)
 from app.services import chips, ledger_audit, leaderboard, points, rewards
 from app.services.auth_service import is_admin_email, normalize_email
 
@@ -28,7 +35,8 @@ class PasswordResetRequest(BaseModel):
 
 
 class PointAdjustmentRequest(BaseModel):
-    nickname: str = Field(min_length=2, max_length=18)
+    # 대상은 표시 이름·이메일·사용자 UUID 모두 가능합니다(120자까지).
+    nickname: str = Field(min_length=2, max_length=ADMIN_IDENTIFIER_MAX_LENGTH)
     delta: int = Field(ge=-1000000, le=1000000)
     reason: str = Field(min_length=2, max_length=80)
 
@@ -36,7 +44,7 @@ class PointAdjustmentRequest(BaseModel):
 class ChipAdjustmentRequest(BaseModel):
     """게임 칩(chip_ledger) 수동 조정 요청 — 명예 포인트와는 별도 원장입니다."""
 
-    nickname: str = Field(min_length=2, max_length=18)
+    nickname: str = Field(min_length=2, max_length=ADMIN_IDENTIFIER_MAX_LENGTH)
     delta: int = Field(ge=-1000000, le=1000000)
     reason: str = Field(min_length=2, max_length=80)
 
@@ -242,11 +250,12 @@ def adjust_community_points(data: PointAdjustmentRequest, _: dict = Depends(requ
 
 
 def _clean_admin_nickname(value: str) -> str:
-    """관리자 조정 입력의 공백·제어문자를 정리합니다(2자 미만이면 422)."""
-    clean = " ".join(str(value or "").split())[:18]
-    if len(clean) < 2:
-        raise HTTPException(status_code=422, detail="표시 이름을 2자 이상 입력해 주세요.")
-    return clean
+    """관리자 조정 입력(표시 이름·이메일·사용자 UUID)을 정리합니다.
+
+    18자로 자르면 긴 이메일·36자 UUID가 잘려 다른 회원을 가리키거나 422가 나고,
+    커뮤니티 금칙어 필터가 관리자 식별자를 막을 수도 있어 전용 정제를 씁니다.
+    """
+    return _clean_admin_identifier(value)
 
 
 def _admin_target_account(nickname: str) -> points.Account:
@@ -288,12 +297,21 @@ def _chip_and_point_balances(account: points.Account) -> dict:
 
 @router.get("/community/balances")
 def get_community_balances(
-    nickname: str = Query(min_length=2, max_length=18, description="머니톡 표시 이름"),
+    nickname: str = Query(
+        min_length=2,
+        max_length=ADMIN_IDENTIFIER_MAX_LENGTH,
+        description="표시 이름·이메일 또는 사용자 ID",
+    ),
     _: dict = Depends(require_admin),
 ):
-    """닉네임의 명예 포인트 잔액과 게임 칩 잔액을 함께 돌려줍니다(조정 전후 확인용)."""
+    """대상 회원의 명예 포인트 잔액과 게임 칩 잔액을 함께 돌려줍니다(조정 전후 확인용).
+
+    조정 API와 같이 **실제 회원만** 대상입니다. 없는 닉네임을 레거시 별칭으로
+    읽으면 첫 조회에 500 시작 칩이 생기고 관리자 화면에만 보이는 가짜 잔액이
+    나타나므로, 실회원이 아니면 404로 동일하게 알립니다.
+    """
     clean_nickname = _clean_admin_nickname(nickname)
-    account = points.account_for_identifier(clean_nickname) or points.resolve_account(clean_nickname)
+    account = _admin_target_account(clean_nickname)
     return {
         "status": "success",
         **_chip_and_point_balances(account),

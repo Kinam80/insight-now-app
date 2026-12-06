@@ -28,6 +28,7 @@ v2(검증·모니터링)에서 추가된 것
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -35,6 +36,8 @@ from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Any, Iterable
 
 from app.database import supabase_admin as supabase
+
+logger = logging.getLogger(__name__)
 
 MAX_POSTS = 240
 DAILY_POINT_CAP = 60
@@ -1415,7 +1418,11 @@ def checkin(account: Account) -> dict[str, Any]:
 
 
 def account_for_nickname(nickname: str) -> Account | None:
-    """닉네임으로 인증 계정을 찾습니다(관리자 조정·프로필 조회용)."""
+    """표시 이름(닉네임)이 정확히 일치하는 인증 계정을 찾습니다.
+
+    공개 프로필처럼 인증 없이 호출되는 경로는 이 함수만 씁니다. 이메일·UUID를
+    받아 주는 `account_for_identifier()`는 관리자 전용입니다.
+    """
     clean = nickname.strip()
     if not clean:
         return None
@@ -1428,7 +1435,8 @@ def account_for_nickname(nickname: str) -> Account | None:
             .execute()
         )
         row = (response.data or [None])[0]
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 조회 실패는 미가입과 같이 다룹니다.
+        logger.warning("닉네임 계정 조회 실패(%s): %s", clean, exc)
         return None
     if not row or not row.get("id"):
         return None
@@ -1442,11 +1450,15 @@ def account_for_nickname(nickname: str) -> Account | None:
 
 
 def account_for_identifier(identifier: str) -> Account | None:
-    """관리자 입력값을 실제 인증 계정으로 해석합니다.
+    """관리자 입력값을 실제 인증 계정으로 해석합니다(관리자 전용).
 
     표시 이름 변경·대소문자·공백 차이로 조회가 빗나가면 기존 구현이
     legacy 원장에 기록해 로그인한 모바일 계정에서 보이지 않을 수 있습니다.
     정확한 닉네임 조회 후 이메일, UUID, 정규화한 닉네임을 확인합니다.
+
+    이 함수는 `users` 테이블을 훑으며 이메일·UUID로 회원을 찾아내므로
+    인증 없는 공개 엔드포인트에서는 절대 쓰지 않습니다(이메일 가입 여부·
+    닉네임·포인트 열거 방지). 공개 조회는 `account_for_nickname()`만 씁니다.
     """
     clean = " ".join(str(identifier or "").split()).strip()
     if not clean:
@@ -1477,15 +1489,20 @@ def account_for_identifier(identifier: str) -> Account | None:
                 email=row.get("email"),
                 role=str(row.get("role") or "free"),
             )
-    except Exception:  # noqa: BLE001 - 레거시 환경에서는 별칭으로 호환
-        pass
+    except Exception as exc:  # noqa: BLE001 - 레거시 환경에서는 별칭으로 호환
+        logger.warning("관리자 식별자 조회 실패(%s): %s", clean, exc)
+        return None
     return None
 
 
 def resolve_account(nickname: str) -> Account:
-    """닉네임에 해당하는 계정이 있으면 그 계정, 없으면 레거시 별칭 계정."""
+    """닉네임이 정확히 일치하는 계정, 없으면 레거시 별칭 계정.
+
+    이메일·UUID 해석(=`account_for_identifier`)은 관리자 전용이라 여기서는
+    쓰지 않습니다. 호출하는 쪽이 공개 경로여도 회원 정보가 새지 않습니다.
+    """
     clean = nickname.strip()
-    found = account_for_identifier(clean)
+    found = account_for_nickname(clean)
     if found is not None:
         return found
     return Account(key=f"legacy:{clean.lower()}", nickname=clean)

@@ -252,12 +252,103 @@ def test_point_adjustment_does_not_touch_chip_ledger():
     assert balance["chip_balance"] == chip_rows_before
 
 
-def test_balances_lookup_for_unknown_nickname_is_empty_but_readable():
+def test_balances_lookup_for_unknown_nickname_is_404():
+    """없는 대상은 조회·조정 모두 404입니다(예전엔 legacy 별칭에 500 시작 칩을 만들었음)."""
     headers = add_admin()
 
     response = client.get("/api/admin/community/balances?nickname=없는사람", headers=headers)
 
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["chip_balance"] == 500  # 첫 조회 시 시작 칩
-    assert body["point_balance"] == 0
+    assert response.status_code == 404, response.text
+    assert "실제 회원" in response.json()["detail"]
+    # 가짜 레거시 계정에 칩 원장이 생기지 않습니다.
+    assert DB.chip_rows() == []
+
+
+def test_admin_endpoints_return_404_for_unknown_target():
+    headers = add_admin()
+    unknown_email = "nobody.at.all@example.com"
+    unknown_uuid = "3f2a8c11-9b4d-4e57-8a1c-2d6f0e9b7c34"
+
+    for target in ("없는사람", unknown_email, unknown_uuid):
+        points_response = client.post(
+            "/api/admin/community/points",
+            json={"nickname": target, "delta": 10, "reason": "테스트"},
+            headers=headers,
+        )
+        chips_response = client.post(
+            "/api/admin/community/chips",
+            json={"nickname": target, "delta": 10, "reason": "테스트"},
+            headers=headers,
+        )
+        balances_response = client.get(
+            f"/api/admin/community/balances?nickname={target}", headers=headers
+        )
+        assert points_response.status_code == 404, (target, points_response.text)
+        assert chips_response.status_code == 404, (target, chips_response.text)
+        assert balances_response.status_code == 404, (target, balances_response.text)
+    assert DB.ledger_rows() == []
+    assert DB.chip_rows() == []
+
+
+LONG_EMAIL = "very.long.admin.target.member.2026@example.com"  # 44자
+LONG_UUID = "8a1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d"  # 36자
+
+
+def add_member_with_id(user_id: str, email: str, nickname: str) -> dict:
+    DB.add_user(user_id, email, nickname)
+    return {"id": user_id, "nickname": nickname, "account_key": f"user:{user_id}"}
+
+
+def test_admin_adjusts_by_long_email_and_uuid():
+    """긴 이메일(40자 이상)·36자 UUID도 422 없이 그 회원에게 적용됩니다."""
+    member = add_member_with_id("m-long", LONG_EMAIL, "긴메일개미")
+    uuid_member = add_member_with_id(LONG_UUID, "uuid-target@example.com", "유아이디개미")
+    headers = add_admin()
+
+    balance = client.get(
+        f"/api/admin/community/balances?nickname={LONG_EMAIL}", headers=headers
+    )
+    assert balance.status_code == 200, balance.text
+    assert balance.json()["nickname"] == member["nickname"]
+
+    points_response = client.post(
+        "/api/admin/community/points",
+        json={"nickname": LONG_EMAIL, "delta": 30, "reason": "긴 이메일 조정"},
+        headers=headers,
+    )
+    assert points_response.status_code == 200, points_response.text
+    assert points_response.json()["points"] == 30
+
+    chips_response = client.post(
+        "/api/admin/community/chips",
+        json={"nickname": LONG_EMAIL, "delta": 250, "reason": "긴 이메일 칩"},
+        headers=headers,
+    )
+    assert chips_response.status_code == 200, chips_response.text
+    assert chips_response.json()["chip_balance"] == 750
+
+    uuid_points = client.post(
+        "/api/admin/community/points",
+        json={"nickname": LONG_UUID, "delta": 40, "reason": "UUID 조정"},
+        headers=headers,
+    )
+    assert uuid_points.status_code == 200, uuid_points.text
+    assert uuid_points.json()["nickname"] == uuid_member["nickname"]
+    uuid_balance = client.get(
+        f"/api/admin/community/balances?nickname={LONG_UUID}", headers=headers
+    )
+    assert uuid_balance.status_code == 200, uuid_balance.text
+    assert uuid_balance.json()["point_balance"] == 40
+
+
+def test_admin_identifier_longer_than_120_is_422():
+    headers = add_admin()
+    too_long = "a" * 121
+
+    response = client.post(
+        "/api/admin/community/points",
+        json={"nickname": too_long, "delta": 1, "reason": "테스트"},
+        headers=headers,
+    )
+
+    assert response.status_code == 422

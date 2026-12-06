@@ -270,6 +270,29 @@ def _clean_text(value: str, limit: int) -> str:
     return clean[:limit]
 
 
+# 관리자 식별자(닉네임·이메일·사용자 UUID) 최대 길이.
+# 닉네임은 18자로 제한하지만 이메일과 36자 UUID가 들어올 수 있어 여유를 둡니다.
+ADMIN_IDENTIFIER_MAX_LENGTH = 120
+
+
+def _clean_admin_identifier(value: str) -> str:
+    """관리자 전용 대상 식별자(표시 이름·이메일·사용자 UUID)를 정리합니다.
+
+    공개 텍스트용 `_clean_text`를 쓰면 18자로 잘리고 금칙어 필터에 걸려 긴
+    이메일·UUID가 422로 막힙니다. 관리자 입력은 제어문자·앞뒤 공백만 정리해
+    최대 120자까지 그대로 해석하고, 잘라서 다른 회원을 가리키지 않게 합니다.
+    """
+    clean = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or ""))
+    clean = " ".join(clean.split()).strip()
+    if len(clean) < 2:
+        raise HTTPException(status_code=422, detail="표시 이름·이메일 또는 사용자 ID를 2자 이상 입력해 주세요.")
+    if len(clean) > ADMIN_IDENTIFIER_MAX_LENGTH:
+        raise HTTPException(
+            status_code=422, detail=f"대상 식별자는 {ADMIN_IDENTIFIER_MAX_LENGTH}자 이하로 입력해 주세요."
+        )
+    return clean
+
+
 def _read_rows(limit: int = MAX_POSTS) -> list[dict[str, Any]]:
     try:
         return points.read_rows(limit)
@@ -293,7 +316,7 @@ def _level_for(point_value: int) -> dict[str, Any]:
 
 
 def _reward_profile(nickname: str) -> dict[str, Any]:
-    """닉네임 기준 프로필(관리자·구버전 호환)."""
+    """닉네임 기준 프로필(구버전 호환). 인증 없이 부르므로 닉네임만 해석합니다."""
     return points.profile(points.resolve_account(_clean_text(nickname, 18)))
 
 
@@ -306,7 +329,7 @@ def admin_adjust_points(nickname: str, delta: int, reason: str) -> dict[str, Any
 
     관리자 조정은 이상 상한·차단 검사·쿨타임을 적용하지 않습니다(정정 목적).
     """
-    safe_nickname = _clean_text(nickname, 18)
+    safe_nickname = _clean_admin_identifier(nickname)
     safe_reason = _clean_text(reason, 80)
     if not delta:
         raise HTTPException(status_code=422, detail="조정할 포인트를 입력해 주세요.")
@@ -588,10 +611,22 @@ def update_my_community_profile(
 
 @router.get("/community/profile/{nickname}")
 def get_community_profile(nickname: str, account: Account | None = Depends(get_optional_account)):
-    """닉네임의 공개 포인트 프로필입니다. 로그인한 본인 닉네임이면 계정 프로필을 씁니다."""
+    """닉네임의 공개 포인트 프로필입니다. 로그인한 본인 닉네임이면 계정 프로필을 씁니다.
+
+    로그인 없이 부를 수 있는 경로라 **표시 이름이 정확히 일치하는 계정만**
+    찾습니다(`account_for_nickname`). 이메일·UUID를 해석하는
+    `account_for_identifier`는 관리자 전용이라 여기서 타지 않으므로,
+    외부인이 이메일로 가입 여부·닉네임·포인트를 열람할 수 없습니다.
+    """
     safe_nickname = _clean_text(nickname, 18)
     is_self = account is not None and account.nickname.lower() == safe_nickname.lower()
-    target = account if (account is not None and is_self) else points.resolve_account(safe_nickname)
+    if is_self:
+        target = account
+    else:
+        target = points.account_for_nickname(safe_nickname)
+        if target is None:
+            # 가입 계정이 없는 옛 별명은 레거시 별칭으로만 잔액을 보여 줍니다.
+            target = Account(key=f"legacy:{safe_nickname.lower()}", nickname=safe_nickname)
     # 남의 프로필을 보는 것만으로 상대 계정에 원장 행을 쓰지 않습니다.
     return {"status": "success", "profile": points.profile(target, allow_import=is_self)}
 

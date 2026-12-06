@@ -19,7 +19,7 @@ class MyPageScreen extends StatefulWidget {
   State<MyPageScreen> createState() => _MyPageScreenState();
 }
 
-class _MyPageScreenState extends State<MyPageScreen> {
+class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver {
   static const _background = Color(0xFF071221);
   static const _surface = Color(0xFF10233B);
   static const _gold = Color(0xFFF6C85F);
@@ -31,7 +31,22 @@ class _MyPageScreenState extends State<MyPageScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadProfile();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 관리자 콘솔에서 포인트·칩을 조정한 뒤 앱으로 돌아오면 바로 최신 잔액을 보여 줍니다.
+    if (state == AppLifecycleState.resumed && mounted) {
+      _loadProfile();
+    }
   }
 
   Future<void> _loadProfile() async {

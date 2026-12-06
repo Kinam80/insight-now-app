@@ -553,10 +553,9 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _reload({bool silent = false}) async {
-    if (mounted) {
-      await _loadIdentity();
-      if (!mounted) return;
-    }
+    if (!mounted) return;
+    await _loadIdentity();
+    if (!mounted) return;
     setState(() => _snapshot = _fetchFeed());
     try {
       await _snapshot;

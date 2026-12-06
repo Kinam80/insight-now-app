@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
 import pytest
 
@@ -25,7 +26,9 @@ from app import news_service  # noqa: E402
 from app.tests.fake_env import DB, reset  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
-PUBLISHED = "Wed, 02 Dec 2026 06:51:47 GMT"
+# 시한폭탄 방지: 고정 날짜를 쓰면 3일(MAX_ARTICLE_AGE_DAYS)이 지나는 순간 테스트가 깨집니다.
+# 실행 시점 기준 1시간 전 기사를 넣어 언제 돌려도 "최근 기사"가 되게 합니다.
+PUBLISHED = format_datetime(datetime.now(timezone.utc) - timedelta(hours=1))
 
 CATEGORY_TITLES = {
     "us_market": "미국 증시, 기술주 강세에 상승 마감",
