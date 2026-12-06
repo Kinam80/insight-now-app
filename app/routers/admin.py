@@ -11,7 +11,7 @@ from app.core.auth import resolve_identity
 from app.core.security import hash_password
 from app.database import supabase_admin as supabase
 from app.routers.chat import _community_leaderboard, _community_snapshot, _live_history, admin_adjust_points
-from app.services import ledger_audit, leaderboard, points, rewards
+from app.services import chips, ledger_audit, leaderboard, points, rewards
 from app.services.auth_service import is_admin_email, normalize_email
 
 router = APIRouter(prefix="/admin", tags=["관리자 콘솔"])
@@ -28,6 +28,14 @@ class PasswordResetRequest(BaseModel):
 
 
 class PointAdjustmentRequest(BaseModel):
+    nickname: str = Field(min_length=2, max_length=18)
+    delta: int = Field(ge=-1000000, le=1000000)
+    reason: str = Field(min_length=2, max_length=80)
+
+
+class ChipAdjustmentRequest(BaseModel):
+    """게임 칩(chip_ledger) 수동 조정 요청 — 명예 포인트와는 별도 원장입니다."""
+
     nickname: str = Field(min_length=2, max_length=18)
     delta: int = Field(ge=-1000000, le=1000000)
     reason: str = Field(min_length=2, max_length=80)
@@ -229,7 +237,109 @@ def get_community_leaderboard(limit: int = 20, _: dict = Depends(require_admin))
 @router.post("/community/points")
 def adjust_community_points(data: PointAdjustmentRequest, _: dict = Depends(require_admin)):
     profile = admin_adjust_points(data.nickname, data.delta, data.reason)
-    return {"status": "updated", "profile": profile}
+    # 관리자 콘솔이 바로 읽을 수 있도록 닉네임·적용값·현재 포인트를 최상위에도 둡니다.
+    return {"status": "updated", "profile": profile, **profile}
+
+
+def _clean_admin_nickname(value: str) -> str:
+    """관리자 조정 입력의 공백·제어문자를 정리합니다(2자 미만이면 422)."""
+    clean = " ".join(str(value or "").split())[:18]
+    if len(clean) < 2:
+        raise HTTPException(status_code=422, detail="표시 이름을 2자 이상 입력해 주세요.")
+    return clean
+
+
+def _chip_and_point_balances(account: points.Account) -> dict:
+    """한 계정의 게임 칩 잔액과 명예 포인트 잔액을 함께 읽습니다.
+
+    두 재화는 서로 다른 원장(`chip_ledger` / `point_ledger`)이라 읽기만 하며,
+    어느 쪽도 다른 쪽으로 옮기지 않습니다.
+    """
+    try:
+        chip_balance = chips.balance(account)
+    except Exception as exc:  # noqa: BLE001 - 저장소 장애는 503으로 알립니다.
+        raise HTTPException(status_code=503, detail="게임 칩 잔액을 확인할 수 없습니다.") from exc
+    try:
+        point_balance = max(0, points.balance(account))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="명예 포인트 잔액을 확인할 수 없습니다.") from exc
+    return {
+        "nickname": account.nickname,
+        "chip_balance": chip_balance,
+        "point_balance": point_balance,
+        **points.profile(account, point_balance),
+    }
+
+
+@router.get("/community/balances")
+def get_community_balances(
+    nickname: str = Query(min_length=2, max_length=18, description="머니톡 표시 이름"),
+    _: dict = Depends(require_admin),
+):
+    """닉네임의 명예 포인트 잔액과 게임 칩 잔액을 함께 돌려줍니다(조정 전후 확인용)."""
+    account = points.resolve_account(_clean_admin_nickname(nickname))
+    return {
+        "status": "success",
+        **_chip_and_point_balances(account),
+        "chip_storage": chips.storage_mode(),
+        "notice": "게임 칩은 명예 포인트·기프티콘과 환전되지 않는 별도 원장입니다.",
+    }
+
+
+@router.post("/community/chips")
+def adjust_community_chips(data: ChipAdjustmentRequest, admin: dict = Depends(require_admin)):
+    """관리자 전용 게임 칩 수동 조정.
+
+    명예 포인트 조정(`/community/points`)과 달리 `chip_ledger`에만 기록합니다.
+    차감은 현재 잔액을 넘지 않도록 제한하고, 실제 적용값과 두 잔액을 함께 돌려줍니다.
+    """
+    nickname = _clean_admin_nickname(data.nickname)
+    reason = " ".join(str(data.reason or "").split())[:80]
+    if not data.delta:
+        raise HTTPException(status_code=422, detail="조정할 게임 칩을 입력해 주세요.")
+    account = points.resolve_account(nickname)
+    try:
+        current = max(0, chips.balance(account))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="게임 칩 잔액을 확인할 수 없습니다.") from exc
+    applied_delta = max(-current, data.delta) if data.delta < 0 else data.delta
+    if not applied_delta:
+        raise HTTPException(
+            status_code=422, detail="현재 게임 칩보다 더 많이 차감할 수 없습니다."
+        )
+    try:
+        outcome = chips.append(
+            account,
+            applied_delta,
+            "admin_adjustment",
+            reason=f"관리자 조정: {reason}",
+            min_balance=0,
+            metadata={"actor": str(admin.get("sub") or admin.get("email") or "admin")},
+        )
+    except chips.InsufficientChips as exc:
+        raise HTTPException(
+            status_code=422, detail="현재 게임 칩보다 더 많이 차감할 수 없습니다."
+        ) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="게임 칩을 조정하지 못했습니다.") from exc
+    try:
+        point_balance = max(0, points.balance(account))
+    except Exception:  # noqa: BLE001 - 칩 조정은 이미 끝났으므로 포인트 잔액만 비웁니다.
+        point_balance = None
+    balances = {
+        "nickname": account.nickname,
+        "adjusted": applied_delta,
+        "reason": reason,
+        "chip_balance": outcome.balance,
+        "point_balance": point_balance,
+    }
+    if point_balance is not None:
+        balances.update(points.profile(account, point_balance))
+    return {
+        "status": "updated",
+        **balances,
+        "notice": "게임 칩은 명예 포인트·기프티콘과 환전되지 않는 별도 원장입니다.",
+    }
 
 
 @router.get("/rewards/redemptions")
