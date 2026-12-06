@@ -5841,3 +5841,12 @@ def test_gui_auto_firewall_checkbox_saves_the_setting(tmp_path, monkeypatch):
     assert app.auto_firewall_enabled() is False
     assert pl.load_config(tmp_path / "config.json")["auto_firewall"] is False
     assert app._firewall_for_server(8000).status == "disabled"
+
+
+def test_backend_steps_skip_phone_hints_when_bound_to_loopback(tmp_path):
+    """폰 접속을 끄면(127.0.0.1 바인딩) 방화벽·폰 주소 안내도 하지 않는다 (v1.6.5)."""
+    repo = tmp_path / "ai-novel-st"
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    steps = pl.build_backend_steps(pl.REPO_BY_KEY["ai-novel-st"], tmp_path, expose=False)
+    server = next(s for s in steps if s.kind == "serve")
+    assert server.phone_hint is False

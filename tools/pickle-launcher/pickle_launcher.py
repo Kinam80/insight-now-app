@@ -1566,7 +1566,8 @@ def build_backend_steps(
                 server_name=spec.label,
                 server_port=port,
                 server_key=project_key(spec, work_dir),
-                phone_hint=True,
+                # 폰 접속(0.0.0.0 바인딩)일 때만 폰 주소·방화벽 안내를 한다 (v1.6.5)
+                phone_hint=bool(expose),
                 hint=(
                     f"서버가 바로 종료되면 위 로그의 오류를 보세요. .venv 패키지가 빠졌으면 "
                     f"{Path(py).name} -m pip install -r {backend.requirements} 를 한 번 실행해 주세요."
@@ -2341,6 +2342,7 @@ class TaskRunner(threading.Thread):
         # 백엔드(폰 접속) 서버는 켜기 전에 방화벽 인바운드 규칙을 확인한다 (v1.6.5).
         # 규칙이 있으면 조용히 지나가고, 없을 때만 UAC 한 번이 뜨다.
         if step.phone_hint:
+            self.emit(("log", (f"🛡️ 방화벽: TCP {port} 인바운드 허용 규칙을 확인합니다…", "info")))
             for line, style in firewall_log_lines(self._ensure_firewall(port)):
                 self.emit(("log", (line, style)))
 
