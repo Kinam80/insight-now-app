@@ -82,7 +82,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.6.3"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 
@@ -124,6 +124,7 @@ class RepoSpec:
     package_id: str = ""  # 안드로이드 applicationId
     note: str = ""
     web_port: Optional[int] = None
+    has_web: bool = True  # PC 웹(flutter run -d chrome)으로도 열 수 있는지 (web/ 폴더 유무)
     branch: str = DEFAULT_SYNC_BRANCH  # 최신으로 맞출 브랜치
     dev_command: tuple[str, ...] = ()  # PC 웹 실행 시 마지막에 띄울 명령
 
@@ -133,7 +134,7 @@ class RepoSpec:
 
     @property
     def supports_web(self) -> bool:
-        return self.kind in ("flutter", "node", "python")
+        return self.kind in ("flutter", "node", "python") and self.has_web
 
     @property
     def display(self) -> str:
@@ -152,6 +153,16 @@ REPOS: tuple[RepoSpec, ...] = (
         package_id="com.example.insight_now_app",
         note="Flutter 앱 · 백엔드는 Render(https://insight-now-app.onrender.com)",
         web_port=8080,
+    ),
+    RepoSpec(
+        key="ai-novel-st",
+        label="AI 소설 스튜디오",
+        slug="Kinam80/ai-novel-st",
+        kind="flutter",
+        project_dir="mobile_app",  # 앱은 저장소 루트가 아니라 mobile_app/ 안에 있다 (v1.6.3)
+        package_id="kr.kwon.ai_novel_studio",
+        note="Flutter 앱(mobile_app) · 백엔드(backend)는 집 PC 서버 · 웹 화면 없음",
+        has_web=False,  # mobile_app 에 web/ 폴더가 없어 크롬 실행은 지원하지 않는다
     ),
     RepoSpec(
         key="behavior-mbti-game",
@@ -199,13 +210,17 @@ def repo_by_label(label: str) -> Optional[RepoSpec]:
 
 
 def custom_spec(slug: str) -> RepoSpec:
-    """'계정/저장소'로 만든 최소 사양(코드 받기만 지원)."""
+    """'계정/저장소'로 만든 최소 사양(코드 받기 + 안에 Flutter 앱이 있으면 폰 설치).
+
+    폴더 이름만으로는 웹앱인지 Flutter 앱인지 알 수 없으므로,
+    저장소를 받은 뒤 `find_flutter_project` 로 확인한다 (v1.6.3).
+    """
     return RepoSpec(
         key=slug.split("/")[-1],
         label=slug.split("/")[-1],
         slug=slug,
         kind="custom",
-        note="직접 입력한 저장소 · 최신 코드 받기만 지원",
+        note="직접 입력한 저장소 · 안에 Flutter 앱(mobile_app 등)이 있으면 폰 설치까지 지원",
     )
 
 
@@ -437,6 +452,85 @@ def project_path(spec: RepoSpec, work_dir: Path | str) -> Path:
     return root / spec.project_dir if spec.project_dir else root
 
 
+# ── Flutter 앱 폴더 찾기 (v1.6.3) ────────────────────────────
+#
+#  예전에는 `spec.project_dir`(예: insight_now_app) 한 곳만 보았기 때문에
+#  `mobile_app/` 처럼 한 단계 아래에 Flutter 앱이 있는 저장소
+#  (Kinam80/ai-novel-st)를 받으면 APK 를 만들 수 없었다.
+#  또 직접 입력한 저장소는 저장소 이름만 보고 "웹앱"으로 막았다.
+#  이제는 저장소 안을 직접 보아 `pubspec.yaml` + `android/` 가 있는 폴더를 찾는다.
+
+FLUTTER_DIR_HINTS = ("mobile_app", "app", "mobile", "client", "frontend")
+"""1단계 하위 폴더 탐색 순서 — 흔한 Flutter 앱 폴더 이름을 먼저 본다."""
+
+FLUTTER_NOT_FOUND_MESSAGE = (
+    "'{slug}' 저장소 안에서 Flutter 앱(pubspec.yaml + android/ 폴더)을 찾지 못했습니다.\n"
+    "안드로이드 APK 로 만들 수 없는 저장소(웹앱 등)일 수 있습니다.\n"
+    "[🔄 최신 코드만 받기]로 소스를 받아 두고 GitHub 에서 구조를 확인해 주세요."
+)
+
+
+def looks_like_flutter_app(folder: Path | str) -> bool:
+    """이 폴더가 안드로이드 APK 로 빌드할 수 있는 Flutter 앱인가."""
+    base = Path(folder)
+    return (base / "pubspec.yaml").is_file() and (base / "android").is_dir()
+
+
+def find_flutter_project(root: Path | str) -> Optional[Path]:
+    """저장소 안에서 APK 로 만들 수 있는 Flutter 앱 폴더를 찾는다.
+
+    저장소 루트(pubspec.yaml + android/)를 먼저 보고, 없으면 1단계 하위 폴더를 본다.
+    (예: Kinam80/ai-novel-st → mobile_app/)
+    """
+    base = Path(root)
+    if not base.is_dir():
+        return None
+    if looks_like_flutter_app(base):
+        return base
+    children = [child for child in base.iterdir() if child.is_dir() and not child.name.startswith(".")]
+    children.sort(
+        key=lambda child: (
+            FLUTTER_DIR_HINTS.index(child.name) if child.name in FLUTTER_DIR_HINTS else len(FLUTTER_DIR_HINTS),
+            child.name.lower(),
+        )
+    )
+    for child in children:
+        if looks_like_flutter_app(child):
+            return child
+    return None
+
+
+def flutter_project_in_repo(work_dir: Path | str, slug: str) -> Optional[Path]:
+    """받아 둔 저장소 안 Flutter 앱 폴더 (프리셋의 project_dir 를 먼저 보고, 없으면 탐색)."""
+    root = repo_dir(work_dir, slug)
+    if not root.is_dir():
+        return None
+    spec = next((s for s in REPOS if s.slug.lower() == (slug or "").strip().lower()), None)
+    if spec is not None and spec.project_dir:
+        fixed = root / spec.project_dir
+        if looks_like_flutter_app(fixed):
+            return fixed
+    return find_flutter_project(root)
+
+
+def can_try_android(spec: RepoSpec) -> bool:
+    """[안드로이드 폰에 최신 설치]를 눌러 볼 수 있는 종류인지.
+
+    직접 입력한 저장소(kind="custom")는 받은 뒤에 Flutter 앱인지 확인한다.
+    웹앱(node)·파이썬 프리셋은 APK 를 만들 수 없으므로 바로 막는다.
+    """
+    return spec.kind in ("flutter", "custom")
+
+
+def android_ready(spec: RepoSpec, work_dir: Path | str | None = None) -> bool:
+    """지금 이 자리에서 APK 를 만들 수 있는지 (폰 리모콘 버튼을 보여 줄지 결정)."""
+    if spec.kind == "flutter":
+        return bool(spec.package_id)
+    if spec.kind != "custom" or work_dir is None:
+        return False
+    return flutter_project_in_repo(work_dir, spec.slug) is not None
+
+
 def expand_path(text: str) -> Path:
     return Path(os.path.expandvars(str(text))).expanduser()
 
@@ -532,6 +626,20 @@ class Step:
     server_name: str = ""  # 목록에 보여 줄 프로젝트 이름
     server_port: Optional[int] = None  # 원하는 포트 (이미 쓰면 다음 빈 포트로)
     open_server: bool = True  # 주소가 확인되면 브라우저까지 열지 (flutter 는 직접 연다)
+    # 직접 입력한 저장소(kind="custom")는 저장소를 받은 뒤에 Flutter 폴더가 정해진다 (v1.6.3)
+    cwd_from_repo: str = ""  # 저장소 slug — 실행 시점에 그 안 Flutter 앱 폴더를 찾아 cwd 로 쓴다
+
+    def resolved_args(self, cwd: Optional[str] = None) -> list[str]:
+        """인자 목록의 `{apk}` 자리를 실제 APK 경로로 바꾼다 (실행 시점 cwd 기준)."""
+        base = cwd or self.cwd or ""
+        return resolve_step_args(self.args, base)
+
+    def resolved_require_file(self, cwd: Optional[str] = None) -> str:
+        """require_file 의 `{apk}` 자리를 실제 APK 경로로 바꾼다."""
+        if self.require_file != APK_PLACEHOLDER:
+            return self.require_file
+        base = cwd or self.cwd or ""
+        return str(apk_path(base)) if base else ""
 
 
 # ── 윈도우 명령줄 인용(따옴표 처리) ────────────────────────────
@@ -720,6 +828,22 @@ def apk_path(project: Path | str, build_name: str = "release") -> Path:
     return Path(project) / "build" / "app" / "outputs" / "flutter-apk" / f"app-{build_name}.apk"
 
 
+APK_PLACEHOLDER = "{apk}"
+"""Step 인자에 넣어 두면 실행 시점의 작업 폴더(build 결과)로 바뀐다.
+
+직접 입력한 저장소는 clone 전에는 어느 폴더가 Flutter 앱인지 몰라
+APK 경로를 미리 정할 수 없다 (v1.6.3).
+"""
+
+
+def resolve_step_args(args: Sequence[str], cwd: Path | str) -> list[str]:
+    """인자 목록의 `{apk}` 를 실제 APK 경로로 바꾼다."""
+    if not any(str(arg) == APK_PLACEHOLDER for arg in args):
+        return [str(arg) for arg in args]
+    target = str(apk_path(cwd)) if str(cwd or "") else APK_PLACEHOLDER
+    return [target if str(arg) == APK_PLACEHOLDER else str(arg) for arg in args]
+
+
 def sparse_path_for(slug: str) -> str:
     """큰 저장소에서 부분만 받을 때 쓸 폴더 (프로젝트 폴더가 저장소 루트면 빈 값)."""
     spec = next((s for s in REPOS if s.slug == slug), None)
@@ -874,13 +998,41 @@ def build_sync_steps(slug: str, work_dir: Path | str) -> list[Step]:
 
 
 def build_android_steps(spec: RepoSpec, work_dir: Path | str, device: Optional[str] = None) -> list[Step]:
-    if not spec.supports_android:
+    """[안드로이드 폰에 최신 설치] — 받기 → Flutter 폴더 찾기 → APK 빌드 → adb 설치.
+
+    v1.6.3: `mobile_app/` 처럼 한 단계 아래에 Flutter 앱이 있는 저장소와
+    '직접 입력 · 다른 GitHub 저장소'(저장소를 받은 뒤 폴더를 찾는다)를 지원한다.
+    """
+    if not can_try_android(spec):
         raise LauncherError(
             f"'{spec.label}' 은(는) 안드로이드 앱이 아니라 웹앱입니다.\n"
             "[PC 웹으로 바로 실행]을 사용해 주세요."
         )
-    project = project_path(spec, work_dir)
+
+    dynamic = not spec.supports_android  # 직접 입력한 저장소 — 받은 뒤에 폴더가 정해진다
+    found = flutter_project_in_repo(work_dir, spec.slug)
+    if found is None and repo_dir(work_dir, spec.slug).is_dir():
+        # 이미 받아 둔 폴더인데 Flutter 앱이 없다 → git 을 만지기 전에 안내만 한다
+        raise LauncherError(FLUTTER_NOT_FOUND_MESSAGE.format(slug=spec.slug))
+    # 이미 받아 둔 저장소면 실제 Flutter 폴더를 확인해 쓴다 (mobile_app 자동 감지)
+    project = found or project_path(spec, work_dir)
+
+    cwd = "" if dynamic else str(project)
+    cwd_from_repo = spec.slug if dynamic else ""
+    apk = APK_PLACEHOLDER if dynamic else str(apk_path(project))
+
     steps = build_sync_steps(spec.slug, work_dir)
+    if dynamic:
+        steps.append(
+            Step(
+                kind="note",
+                title="Flutter 앱 폴더 찾기",
+                note=(
+                    "받은 저장소 안에서 pubspec.yaml + android/ 가 있는 폴더를 찾아 "
+                    "그 폴더에서 APK 를 만듭니다 (예: mobile_app/)."
+                ),
+            )
+        )
     steps.extend(
         [
             Step(
@@ -888,13 +1040,27 @@ def build_android_steps(spec: RepoSpec, work_dir: Path | str, device: Optional[s
                 title="빌드 준비",
                 note="Flutter 빌드는 처음 한 번 5~10분 걸립니다. 창을 닫지 말고 기다려 주세요.",
             ),
-            Step(kind="cmd", title="빌드 캐시 정리 (flutter clean)", args=["flutter", "clean"], cwd=str(project), allow_failure=True),
-            Step(kind="cmd", title="패키지 받기 (flutter pub get)", args=["flutter", "pub", "get"], cwd=str(project)),
+            Step(
+                kind="cmd",
+                title="빌드 캐시 정리 (flutter clean)",
+                args=["flutter", "clean"],
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
+                allow_failure=True,
+            ),
+            Step(
+                kind="cmd",
+                title="패키지 받기 (flutter pub get)",
+                args=["flutter", "pub", "get"],
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
+            ),
             Step(
                 kind="cmd",
                 title="APK 만들기 (flutter build apk --release)",
                 args=["flutter", "build", "apk", "--release"],
-                cwd=str(project),
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
                 hint=(
                     "Android SDK·Java 가 필요합니다. 터미널에서 'flutter doctor' 를 실행해 "
                     "빨간 X 항목을 먼저 해결해 주세요."
@@ -902,13 +1068,14 @@ def build_android_steps(spec: RepoSpec, work_dir: Path | str, device: Optional[s
             ),
         ]
     )
-    apk = apk_path(project)
     steps.append(
         Step(
             kind="cmd",
             title="폰에 설치 (adb install -r)",
-            args=["adb", *serial_args(device), "install", "-r", str(apk)],
-            require_file=str(apk),
+            args=["adb", *serial_args(device), "install", "-r", apk],
+            require_file=apk,
+            cwd=cwd,
+            cwd_from_repo=cwd_from_repo,
             hint=(
                 "폰이 USB로 연결돼 있고 'USB 디버깅'이 켜져 있어야 합니다. "
                 "폰 화면에 뜨는 '허용'을 눌러 주세요."
@@ -934,7 +1101,15 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str, expose: bool = False) 
     같은 Wi-Fi·Tailscale 로 연결한 폰에서도 열리게 한다.
     """
     if not spec.supports_web:
-        raise LauncherError("직접 입력한 저장소는 [최신 코드만 받기]만 지원합니다.")
+        if spec.kind == "custom":
+            raise LauncherError(
+                "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
+                "(Flutter 앱이면 폰 설치까지 됩니다)"
+            )
+        raise LauncherError(
+            f"'{spec.label}' 은(는) PC 웹(web/ 폴더)으로 실행할 수 없는 프로젝트입니다.\n"
+            "[안드로이드 폰에 최신 설치]를 사용해 주세요."
+        )
 
     project = project_path(spec, work_dir)
     steps = build_sync_steps(spec.slug, work_dir)
@@ -1409,22 +1584,37 @@ class TaskRunner(threading.Thread):
         else:
             raise LauncherError(f"알 수 없는 작업 종류입니다: {step.kind}")
 
+    def _step_cwd(self, step: Step) -> str:
+        """이 작업을 실행할 폴더.
+
+        `cwd_from_repo`(저장소 slug)가 있으면 받아 둔 저장소 안에서 Flutter 앱 폴더를
+        실행 시점에 찾는다 — 직접 입력한 저장소는 clone 뒤에야 폴더가 정해지기 때문이다 (v1.6.3).
+        """
+        if not step.cwd_from_repo:
+            return step.cwd or str(self.base_dir)
+        found = flutter_project_in_repo(self.base_dir, step.cwd_from_repo)
+        if found is None:
+            raise LauncherError(FLUTTER_NOT_FOUND_MESSAGE.format(slug=step.cwd_from_repo))
+        return str(found)
+
     def _run_cmd(self, step: Step) -> None:
-        if step.require_file and not Path(step.require_file).exists():
+        cwd = self._step_cwd(step)
+        args = step.resolved_args(cwd)
+        require_file = step.resolved_require_file(cwd)
+        if require_file and not Path(require_file).exists():
             raise LauncherError(
-                "빌드 결과물을 찾을 수 없습니다:\n" + step.require_file + "\n"
+                "빌드 결과물을 찾을 수 없습니다:\n" + require_file + "\n"
                 "APK 빌드가 실패했는지 위쪽 로그를 확인해 주세요."
             )
 
-        prepared = prepare_command(step.args)
-        cwd = step.cwd or str(self.base_dir)
+        prepared = prepare_command(args)
         self.emit(("log", ("$ " + prepared.display, "cmd")))
 
         try:
             proc = prepared.spawn(cwd=cwd, **popen_kwargs())
         except FileNotFoundError:
             raise LauncherError(
-                f"'{step.args[0]}' 명령을 찾을 수 없습니다.\n"
+                f"'{args[0]}' 명령을 찾을 수 없습니다.\n"
                 "[환경 점검]을 눌러 무엇이 없는지 확인해 주세요."
             )
         except OSError as exc:
@@ -2173,14 +2363,20 @@ def watch_targets(scope: str, current: Optional[RepoSpec], work_dir: Path | str)
         repo = repo_dir(work_dir, spec.slug)
         if not is_git_repo(repo):
             continue
-        targets.append(WatchTarget(spec=spec, repo=repo, project=project_path(spec, work_dir)))
+        # mobile_app/ 처럼 한 단계 아래에 앱이 있는 저장소도 그 폴더에서 빌드한다 (v1.6.3)
+        project = flutter_project_in_repo(work_dir, spec.slug) or project_path(spec, work_dir)
+        targets.append(WatchTarget(spec=spec, repo=repo, project=project))
     return targets
 
 
 def project_kind(spec: RepoSpec, project: Path | str) -> str:
     """실제 폴더 내용까지 보고 'web' | 'flutter' | 'plain' 을 정한다."""
     folder = Path(project)
-    if spec.kind == "flutter" or (folder / "pubspec.yaml").exists():
+    if (
+        spec.kind == "flutter"
+        or (folder / "pubspec.yaml").exists()
+        or find_flutter_project(folder) is not None  # mobile_app 등 하위 폴더의 Flutter 앱
+    ):
         return "flutter"
     if spec.kind == "node" or (folder / "package.json").exists():
         return "web"
@@ -6558,7 +6754,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     "status": status,
                     "busy": bool(job is not None),
                     "supports_web": bool(spec.supports_web),
-                    "supports_android": bool(spec.supports_android),
+                    "supports_android": bool(android_ready(spec, entry.get("target_dir") or "")),
                 }
             )
         servers: list[dict[str, object]] = []
@@ -6951,7 +7147,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.custom_hint.configure(foreground="#5b6472" if is_custom else "#b9bfc8")
         spec = repo_by_label(self.repo_var.get())
         if is_custom:
-            self.repo_note.configure(text="다른 저장소는 [최신 코드만 받기]만 지원합니다.")
+            self.repo_note.configure(text="다른 저장소도 안에 Flutter 앱(mobile_app 등)이 있으면 [안드로이드 폰에 최신 설치]까지 됩니다.")
         elif spec is not None:
             self.repo_note.configure(text=spec.note)
         self._update_preview()
@@ -7058,7 +7254,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
             return
 
-        if action == "android" and not spec.supports_android:
+        if action == "android" and not can_try_android(spec):
             messagebox.showinfo(
                 APP_NAME,
                 f"'{spec.label}' 은(는) 안드로이드 앱(APK)이 아니라 웹앱입니다.\n[PC 웹으로 바로 실행]을 사용해 주세요.",
@@ -7066,7 +7262,20 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             )
             return
         if action == "web" and not spec.supports_web:
-            messagebox.showinfo(APP_NAME, "직접 입력한 저장소는 [최신 코드만 받기]만 지원합니다.", parent=self.root)
+            if spec.kind == "custom":
+                messagebox.showinfo(
+                    APP_NAME,
+                    "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
+                    "(안에 Flutter 앱이 있으면 폰 설치까지 됩니다)",
+                    parent=self.root,
+                )
+            else:
+                messagebox.showinfo(
+                    APP_NAME,
+                    f"'{spec.label}' 은(는) web/ 폴더가 없어 PC 웹으로는 실행할 수 없습니다.\n"
+                    "[안드로이드 폰에 최신 설치]를 사용해 주세요.",
+                    parent=self.root,
+                )
             return
 
         raw_work = self.workdir_var.get().strip()

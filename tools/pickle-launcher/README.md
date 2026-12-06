@@ -10,11 +10,12 @@ v1.5.0 부터는 **집 밖에서 폰으로** 이 실행기를 조작할 수 있�
 v1.6.0 부터는 **사무실 PC 의 24시간 서버(`office-server-v2`) 상태**를 한눈에 보고 **원격으로 업데이트를 지시**할 수 있습니다 → [8. 사무실 서버 상태 보기](#8-사무실-서버-상태-보기--원격-업데이트-v160)
 v1.6.1 부터는 **오른쪽 칸이 3개 탭**으로 접혀 어떤 해상도에서도 창이 잘리지 않고, **아래 검은 로그창**이 늘 보입니다.
 v1.6.2 부터는 **[📁 내 프로젝트] 카드의 [✕] 버튼이 오른쪽으로 잘리지 않고**, 카드 폭에 맞춰 4개 버튼이 나란히 들어옵니다.
+v1.6.3 부터는 **`mobile_app/` 처럼 저장소 안 하위 폴더에 Flutter 앱이 있어도 폰에 설치**되고, **직접 입력한 저장소도 안에 Flutter 앱이 있으면 APK 설치**까지 됩니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.6.2**
-  - v1.6.2: **카드 버튼 잘림 수정** — 오른쪽 [📁 내 프로젝트] 카드의 네 번째 **[✕]** 버튼이 창 오른쪽 경계 밖으로 밀려 잘리던 문제를 고쳤습니다. [🔄 업데이트] · [▶ 실행] · [📂 열기]는 카드 폭을 **똑같이 나누어 쓰고**(`sticky="ew"` + `weight=1`), **[✕]** 는 글자 3개 폭으로 **고정**해 어떤 창 폭에서도 오른쪽으로 밀리지 않습니다. 버튼 4개가 한 줄에 넉넉히 들어가도록 좌우 여백을 줄인 `Card.TButton` 스타일을 쓰고, **[■ 중지]** 는 상태줄 오른쪽으로 옮겼습니다. 오른쪽 칸 최소 폭은 `352 → 380px` 로 넓혀 왼쪽 `740px` + 오른쪽 `380px`(기본 `1160px`)가 됩니다. [🏢 사무실 서버]·[📱 모바일 리모콘] 탭의 버튼·안내 글자도 같은 폭 안에서 두 줄로 나눠 잘리지 않게 했고, 스크롤 목록은 캔버스 폭이 바뀔 때마다 안쪽 프레임 폭을 정확히 맞춥니다(`_sync_canvas_width`).
+- 현재 버전: **v1.6.3**
+  - v1.6.3: **`mobile_app/` 하위 Flutter 앱 설치 · 직접 입력 저장소 폰 설치** — Flutter 폴더를 `spec.project_dir` 한 곳만 보던 것을 **저장소 안 탐색**으로 바꿨습니다. 저장소 루트에 `pubspec.yaml` 이 없어도 **1단계 하위 폴더(예: `mobile_app/`)에 `pubspec.yaml` + `android/` 가 있으면 그 폴더에서 APK 를 빌드**합니다. **[AI 소설 스튜디오]** `Kinam80/ai-novel-st` 프리셋을 넣었고(앱 `mobile_app`, 패키지 `kr.kwon.ai_novel_studio`, 백엔드 `backend`), **[직접 입력 · 다른 GitHub 저장소]** 도 저장소 이름만 보고 "웹앱"으로 막지 않고 **clone/pull 뒤 Flutter 앱을 찾아 설치**합니다(없으면 이유를 안내). 이 프로젝트는 `web/` 폴더가 없어 [PC 웹] 대신 [폰 설치]만 안내합니다.
   - v1.6.0: **사무실 서버 모니터링** — `office-server-v2` 의 `/health`(30초 주기)와 Render 예비 서버를 확인해 **🟢 정상 · 🟡 시작 중 · 🔴 끊김(사유 포함) · ⚪ 미연결** 로 보여 줍니다. 사무실 서버가 보내는 **하트비트**(`POST /api/office-heartbeat`)로 Quick Tunnel 주소가 바뀌어도 대시보드 링크를 자동으로 갱신하고, API 키가 있으면 **서버 재시작 수·터널 사유·업데이트 상태**까지 보고 **[🔄 사무실 업데이트 지시]** 로 원격 업데이트를 요청할 수 있습니다. PC 화면과 폰 리모콘 양쪽에 있습니다.
   - v1.5.0: **모바일 웹 리모콘** — PC 안에 작은 웹 서버를 띄워(표준 라이브러리, 추가 설치 없음) **폰 브라우저에서 PIN 로그인 후** 프로젝트 실행·서버 열기·로그 보기·작업 중지·런처 업데이트를 할 수 있습니다. 개발 서버(Vite·Flutter web)는 `0.0.0.0` 에 바인딩돼 **5G/LTE 폰에서도 실제로 열리고**, Tailscale 주소(`100.x.x.x`)와 PIN 을 PC 화면에서 한눈에 보고 복사할 수 있습니다.
   - v1.4.0: **멀티 서버 · 병렬 작업** — 전역 '작업 중' 잠금을 없애 프로젝트마다 따로 실행합니다. A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있고, 서버는 백그라운드로 넘어가 **[실행 중인 서버]** 목록에 쌓입니다. 포트가 겹치면 자동으로 다음 빈 포트(5173 → 5174 → 5175 …)로 뜨고, 서버 하나만 골라 멈출 수 있습니다.
@@ -55,7 +56,7 @@ v1.6.2 부터는 **[📁 내 프로젝트] 카드의 [✕] 버튼이 오른쪽�
 
 | 버튼 | 하는 일 |
 |---|---|
-| 📱 **안드로이드 폰에 최신 설치** | 최신 코드 받기 → `flutter clean` → `flutter pub get` → `flutter build apk --release` → USB로 연결된 폰에 `adb install -r` → 앱 실행 |
+| 📱 **안드로이드 폰에 최신 설치** | 최신 코드 받기 → **Flutter 앱 폴더 찾기**(`mobile_app/` 등) → `flutter clean` → `flutter pub get` → `flutter build apk --release` → USB로 연결된 폰에 `adb install -r` → 앱 실행 |
 | 🌐 **PC 웹으로 바로 실행** | 안드로이드 앱이 안 돌아가는 PC에서도 바로 확인. 개발 서버를 **백그라운드로** 띄우고, **서버 로그에 찍힌 실제 주소**를 그대로 브라우저로 엽니다 |
 | 🔄 **최신 코드만 받기** | 처음이면 `git clone --depth 1`, 이미 받았으면 `git pull --ff-only` |
 | 🛠️ **환경 점검** | `git`·`python`·`flutter`·`adb`·`node` 설치 여부를 ✅/❌ 로 보여 주고, 없으면 설치 주소를 알려 줍니다 |
@@ -82,6 +83,8 @@ v1.6.2 부터는 **[📁 내 프로젝트] 카드의 [✕] 버튼이 오른쪽�
 ```
 C:\dev\insight-now-app\           ← 저장소
 C:\dev\insight-now-app\insight_now_app\   ← 실제 Flutter 앱 (APK 빌드 위치)
+C:\dev\ai-novel-st\mobile_app\     ← 실제 Flutter 앱 (APK 빌드 위치, v1.6.3)
+C:\dev\ai-novel-st\backend\        ← 백엔드 서버 코드
 C:\dev\behavior-mbti-game\
 C:\dev\quick-life-tools\
 C:\dev\webdrama-studio\
@@ -141,7 +144,7 @@ v1.4.0 부터는 **프로젝트마다 따로** 실행합니다.
 
 1. GitHub(`Kinam80/insight-now-app` 의 `main` → `tools/pickle-launcher/`)에서 최신 실행기 파일을 받습니다.
    - 먼저 `git` 으로 필요한 폴더만 받고(`sparse clone`), 안 되면 GitHub 원본 파일을 직접 내려받습니다.
-2. 지금 버전(`v1.6.2`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
+2. 지금 버전(`v1.6.3`)과 비교해 **이미 최신이면 그대로 두고**, 새 버전이면 확인을 받습니다.
 3. 확인을 누르면 `pickle_launcher.py` · `실행하기.bat` · `run.bat` · `README.md` 를 이 실행기가 놓인 폴더에서 바꿉니다.
    - 새 `pickle_launcher.py` 가 문법에 맞는지 먼저 검사하고, 바꾸던 파일은 `%TEMP%` 에 백업합니다.
    - 중간에 실패하면 **모두 원래대로 되돌립니다.**
@@ -159,7 +162,7 @@ v1.4.0 부터는 **프로젝트마다 따로** 실행합니다.
 
 1. **확인 주기** — `3분` 또는 `5분` 선택 (다음 실행 때도 그대로 기억합니다)
 2. **범위** — `현재 프로젝트만` 또는 `작업 폴더의 모든 프로젝트`
-   (모든 프로젝트 = 작업 폴더에 이미 받아 둔 인사이트 나우 앱 · MBTI 심리 게임 · 생활 유틸리티 6종 · 웹드라마 스튜디오)
+   (모든 프로젝트 = 작업 폴더에 이미 받아 둔 인사이트 나우 앱 · AI 소설 스튜디오 · MBTI 심리 게임 · 생활 유틸리티 6종 · 웹드라마 스튜디오)
 3. **▶ 자동 감시 켜기 (꺼짐)** 버튼 누르기 → 버튼이 **■ 자동 감시 끄기 (켜짐)** 로 바뀝니다.
    켜는 즉시 한 번 확인하고, 그다음부터는 고른 주기마다 확인합니다.
 
@@ -178,6 +181,7 @@ v1.4.0 부터는 **프로젝트마다 따로** 실행합니다.
 |---|---|
 | **생활 유틸리티 6종**, **MBTI 심리 게임** (웹) | `package.json`·`package-lock.json` 이 바뀌었거나 `node_modules` 가 없으면 `npm install` → **`npm run build` 먼저** → 성공하면 미리보기 서버를 새 빌드로 재시작 (`npm run preview -- --port 5173/5174`) |
 | **인사이트 나우 앱** (Flutter) | `pubspec.*` 이 바뀌었으면 `flutter pub get` → `flutter build apk --release` → **폰이 `device` 상태로 연결돼 있으면 `adb install -r`**, 없으면 APK만 만들어 두고 로그에 남김 |
+| **AI 소설 스튜디오** (Flutter, `mobile_app/`) | 앱이 `mobile_app/` 안에 있어도 그 폴더를 찾아 같은 순서로 빌드·설치합니다 (v1.6.3) |
 | **웹드라마 스튜디오** (파이썬) | 코드만 최신으로 받기 (빌드 없음) |
 
 ### 안전장치
@@ -207,11 +211,13 @@ v1.4.0 부터는 **프로젝트마다 따로** 실행합니다.
 | 프로젝트 | 안드로이드 설치 | PC 웹 실행 |
 |---|---|---|
 | **인사이트 나우 앱** `Kinam80/insight-now-app` | ✅ APK 빌드 후 설치, 앱 실행까지 | `flutter run -d chrome --web-port 8080` → <http://localhost:8080> |
+| **AI 소설 스튜디오** `Kinam80/ai-novel-st` | ✅ `mobile_app/` 에서 APK 빌드 후 설치, 앱 실행까지 (패키지 `kr.kwon.ai_novel_studio`) | ❌ (`mobile_app` 에 `web/` 폴더가 없음) |
 | **MBTI 심리 게임** `Kinam80/behavior-mbti-game` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev -- --port 5173` → **백그라운드 서버 + [실행 중인 서버] 목록** → 로그에 찍힌 실제 주소를 자동으로 엽니다 (포트가 쓰이면 5174·… 로 자동 변경) |
 | **생활 유틸리티 6종** `Kinam80/quick-life-tools` | ❌ (웹앱이라 APK 없음) | `npm install` → `npm run dev -- --port 5174` → **백그라운드 서버 + [실행 중인 서버] 목록** → 로그에 찍힌 실제 주소를 자동으로 엽니다 (포트가 쓰이면 5175·… 로 자동 변경) |
 | **웹드라마 스튜디오** `Kinam80/webdrama-studio` | ❌ (파이썬 파이프라인) | `venv` 생성 → `pip install -r requirements.txt` → 프로젝트 폴더 열기 |
 
-직접 입력한 다른 저장소는 **최신 코드만 받기**(자동 감시 시 코드 갱신)만 지원합니다.
+직접 입력한 다른 저장소는 **최신 코드만 받기**와, 저장소 안에 Flutter 앱(`pubspec.yaml` + `android/`)이 있으면 **안드로이드 폰에 최신 설치**까지 지원합니다 (v1.6.3).
+저장소 루트에 `pubspec.yaml` 이 없어도 **1단계 하위 폴더**(`mobile_app` · `app` · `mobile` · `client` · `frontend` 순으로 확인)에 있으면 그 폴더에서 빌드합니다.
 
 ---
 
@@ -221,8 +227,8 @@ v1.4.0 부터는 **프로젝트마다 따로** 실행합니다.
 |---|---|---|
 | Python 3.10+ | 실행기 자체 | <https://www.python.org/downloads/windows/> |
 | Git | 코드 받기 (모든 버튼 · 자동 감시) | <https://git-scm.com/download/win> |
-| Flutter SDK | 인사이트 나우 앱 (APK·웹) | <https://docs.flutter.dev/get-started/install/windows> |
-| Android platform-tools (adb) | 폰에 설치 | <https://developer.android.com/studio/releases/platform-tools> |
+| Flutter SDK | 인사이트 나우 앱 · AI 소설 스튜디오 (APK) | <https://docs.flutter.dev/get-started/install/windows> |
+| Android platform-tools (adb) | 폰에 설치 (인사이트 나우 앱 · AI 소설 스튜디오) | <https://developer.android.com/studio/releases/platform-tools> |
 | Node.js LTS | MBTI 심리 게임 · 생활 유틸리티 6종 | <https://nodejs.org/ko> |
 
 **폰 준비 (안드로이드 설치 시)**
@@ -255,11 +261,15 @@ USB 케이블이 데이터 전송용인지 확인하고(충전 전용 케이블�
 **APK 빌드가 실패합니다**
 터미널에서 `flutter doctor` 를 실행해 빨간 X 항목(Android SDK, Java, 라이선스 동의)을 먼저 해결해 주세요.
 
+**"저장소 안에서 Flutter 앱(pubspec.yaml + android/ 폴더)을 찾지 못했습니다" (v1.6.3)**
+저장소 안에 APK 로 만들 수 있는 Flutter 앱이 없다는 뜻입니다(웹앱·파이썬 저장소 등).
+[🔄 최신 코드만 받기]로 소스를 받아 두고 GitHub 에서 구조를 확인해 주세요. Flutter 앱이 저장소 안 **두 단계 아래**에 있으면(예: `apps/mobile/`) 자동으로 찾지 못합니다 — 그때는 앱 폴더를 작업 폴더로 직접 골라 **직접 입력**에 그 저장소를 넣거나, 저장소 루트로 옮기면 됩니다.
+
 **"RPC failed; HTTP 413" 처럼 저장소를 통째로 받지 못합니다**
 인사이트 나우 앱은 저장소가 커서(약 98MB) 네트워크에 따라 전체 받기가 막힐 수 있습니다.
 실행기가 이를 감지하면 **필요한 폴더(`insight_now_app`)만 받는 방식으로 자동 재시도**합니다. 로그에 그 안내가 나오면 정상입니다.
 
-**비공개 저장소(웹드라마 스튜디오)에서 인증을 물어봅니다**
+**비공개 저장소(웹드라마 스튜디오 · AI 소설 스튜디오)에서 인증을 물어봅니다**
 GitHub 로그인 창이 뜨면 로그인하면 됩니다. 창이 뜨지 않고 실패하면 GitHub 토큰이 필요합니다.
 
 **같은 프로젝트가 `insight-now-app-fresh`·`insight-now-app-20261204` 처럼 여러 폴더로 늘어났습니다 (v1.3.1 에서 고침)**
@@ -466,6 +476,7 @@ python3 -m pytest app/tests/test_pickle_launcher.py tools/pickle-launcher/tests/
 9. **모바일 리모콘** — `MobilePinStore`(PIN) · `MobileRemoteServer`/`RemoteRouter`(http.server) · `PinGuard`(브루트포스 잠금) · `RemoteSessions`(세션 토큰) · `LogBuffer` · `detect_access_addresses`/`phone_url`(Tailscale·LAN 주소) · `mobile_html`(폰 화면 한 장) · `LauncherRemoteBridge`(HTTP 스레드 ↔ Tk 스레드)
 10. **사무실 서버 모니터링 (v1.6.0)** — `OfficeMonitor`(주기 확인·백그라운드 스레드·상태 스냅샷) · `office_state_from_health`(🟢/🟡/🔴 판정) · `http_json_request` · `OfficeHeartbeatReceiver`(하트비트 수신) · `normalize_office_url`/`office_heartbeat_url`
 11. **화면** — `LauncherApp` (tkinter). 오른쪽은 `_build_right_panel`(1줄 요약 + `ttk.Notebook` 3탭), 창 크기는 `fit_window_size` / `fit_window_geometry`(화면 밖으로 나가지 않게) · `_ensure_log_visible`(뜨고 나서 로그 높이 확인) 가 맡습니다. 스크롤 목록은 `_make_scroll_area` / `_sync_canvas_width`(캔버스 폭에 안쪽 프레임 폭을 맞춤) · 카드 버튼은 `CARD_BUTTON_TEXTS` / `CARD_DELETE_BUTTON_WIDTH` + `Card.TButton` 스타일(v1.6.2) 이 맡습니다.
+12. **Flutter 앱 폴더 찾기 (v1.6.3)** — `looks_like_flutter_app`(pubspec.yaml + android/) · `find_flutter_project`(루트 → 1단계 하위 폴더) · `flutter_project_in_repo` · `can_try_android` / `android_ready`. 직접 입력 저장소는 `Step.cwd_from_repo` 로 **실행 시점에** 폴더를 찾고, APK 경로는 `APK_PLACEHOLDER`(`{apk}`) 로 두어 `TaskRunner._step_cwd` / `Step.resolved_args` 가 실제 경로로 바꿉니다.
 
 윈도우 명령줄 인용은 `windows_command_line` / `wrap_batch_command` 가 한 곳에서 맡습니다.
 `.cmd`·`.bat` 은 `cmd.exe /d /s /c` 에 **명령줄 문자열**로 넘기고(리스트로 넘기면 따옴표가 이스케이프됩니다),
