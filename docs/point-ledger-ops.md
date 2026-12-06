@@ -102,3 +102,28 @@ select id, account_key, delta, action, flag_reason, created_at
 - 보류가 생기면 계정 상태가 자동으로 `flagged`가 되고, 그 뒤 적립은 모두 보류됩니다. 검토 후 `active`로 돌려 주세요.
 - 10,000P 초과 적립은 계정을 `blocked`로 바꿉니다. 관리자 조정(`admin_adjustment`)과 레거시 이월(`legacy_import`)은 상한·차단 검사를 적용하지 않습니다.
 - 원장이 없는(legacy) 환경에서도 출석·쿨타임·차단은 동작하지만, 계정 상태는 서버 프로세스 메모리에만 남습니다(`health.enforcement = "memory"`). 운영에서는 SQL 적용을 권장합니다.
+
+## 5. 게임 칩은 별도 원장 (`chip_ledger`)
+
+명예 포인트(`point_ledger`)와 게임 칩(`chip_ledger`)은 **서로 환전되지 않는 두 원장**입니다.
+그래서 관리자 **"명예 포인트·계급 수동 조정"**으로 포인트를 아무리 올려도 **게임 칩은 그대로**입니다.
+(포인트만으로 칩을 채우면 앱테크 포인트가 게임 재화가 되어 재화 분리 원칙이 깨지기 때문입니다.)
+
+칩을 직접 지급·회수해야 할 때는 관리자 콘솔 `/admin` → **머니톡·계급** 탭의
+**"게임 칩 수동 조정"** 패널을 씁니다(표시 이름·조정 칩·사유 → [잔액 확인] → [칩 조정 적용]).
+
+```bash
+# 두 잔액 함께 보기 (관리자 JWT 필요)
+GET /api/admin/community/balances?nickname=기남
+
+# 게임 칩 조정 (delta 음수는 차감, 잔액을 넘는 차감은 잔액까지만 적용)
+POST /api/admin/community/chips
+{"nickname": "기남", "delta": 10000, "reason": "제보 보상 칩"}
+# → {"nickname": "기남", "adjusted": 10000, "chip_balance": 10500, "point_balance": 0, "level": …, "points": 0}
+```
+
+- 기록은 `chip_ledger`에 `action = 'admin_adjustment'`, `reason = '관리자 조정: …'`로 남습니다.
+- 잔액이 0인 계정을 더 차감하면 422(한국어 메시지)입니다.
+- 조정 결과는 앱의 게임 화면을 다시 열 때(칩 잔액 재조회) 표시됩니다.
+- 처음 잔액을 조회하는 계정은 시작 칩 500칩이 함께 지급됩니다(앱과 같은 규칙).
+- 없는 닉네임으로 조정하면 `legacy:<닉네임>` 계정에 기록되므로, 조정 전에 닉네임을 정확히 확인하세요.
