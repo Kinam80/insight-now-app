@@ -32,6 +32,32 @@
 - 뉴스: 앱의 `ai_news`에서 최근 36시간, 카테고리별 최대 4건, 중복 제거 후 최대 12건.
 - 이전 브리핑: 가장 최근 발행분 + 같은 회차의 지난 브리핑(보통 전 거래일).
 
+## 예약 경로 (2026-12-07~)
+
+GitHub Actions의 `schedule`은 부하가 몰리면 수십 분에서 수 시간 늦게 실행됩니다
+(2026-12-06 실측 지연: 장전 +4h34m, 장중 +8h26m, 장마감 +9h06m — 예약 08:07분이
+12:51에 실행). cron 시각을 고치는 것으로는 해결되지 않아, 브리핑은 여러 경로가
+같은 회차 가드를 지나며 하나만 발행하는 구조입니다.
+
+| 경로 | 시각(KST) | 역할 |
+| --- | --- | --- |
+| Render 내부 스케줄러(`app/main.py`) | 08:05·12:05·15:35 | 서버가 깨어 있을 때 1차 발행 |
+| **10분 틱** `.github/workflows/daily_report_tick.yml` | 08:08~08:48·12:08~13:58·15:42~16:22 (10분 간격) | 예약 지연을 견디는 주 경로(자기치유) |
+| 백업 `.github/workflows/daily_report.yml` | 08:07·08:17·12:07·12:17·15:40·15:50 | 틱까지 실패했을 때의 최후 수단 |
+
+- 틱은 `scripts/run_daily_report.py`를 실행합니다. 회차는 현재 KST 시각으로 판정하고
+  (`report_generator.resolve_tick_edition`, `TICK_PUBLISH_WINDOWS`), 시각 창을 벗어난
+  실행은 **아무것도 발행하지 않고** 바로 끝납니다. 늦게 도착한 장전 틱이 장중 브리핑을
+  09:30에 올리거나, 장전 브리핑을 밤에 올리는 일을 막기 위한 장치입니다.
+- 시작 시각을 Render 스케줄(08:05·12:05·15:35)보다 몇 분 뒤로 둔 이유는, 서버가 먼저
+  발행했을 때 틱이 회차 가드에 걸려 스킵되게 하기 위해서입니다.
+- 이미 그 회차가 발행됐으면 `edition_already_published`로 스킵하므로, 하루에 20여 번
+  돌아도 중복 발행이 없습니다. 틱은 **정정 발행을 하지 않습니다**(수동 실행도 동일).
+- 같은 회차를 두 번 만들지 않도록 틱·백업·수동 실행은 `concurrency: group: daily-report`로
+  직렬화합니다(Render 내부 스케줄은 이 잠금 밖입니다).
+- Pickle의 GitHub 연결은 `.github/workflows/`에 쓸 수 없어, 워크플로 파일만은 GitHub 웹에서
+  직접 반영합니다. 복사본·적용 방법은 `docs/workflows/README.md`에 있습니다.
+
 ## 정정 발행
 
 `workflow_dispatch`(사람이 직접 실행)로 돌리면 같은 날 같은 회차의 기존 브리핑을
@@ -55,8 +81,14 @@
 
 ```bash
 python -m pytest app/tests/test_report_generator.py -q   # 프롬프트·회차·수치 검증
+python -m pytest app/tests/test_briefing_tick.py -q       # 틱 시각 창·중복 가드 검증
 python -m pytest app/tests/test_briefing_points.py -q     # 포인트 유료 열람 검증
-gh workflow run daily_report.yml -f edition=pre_open     # 수동 발행
+gh workflow run daily_report.yml -f edition=pre_open      # 수동 발행(정정 발행)
+
+# 틱이 언제 왜 발행/스킵했는지 (::notice:: 줄에 KST 시각·판정 회차·사유가 남습니다)
+gh run list --workflow=daily_report_tick.yml --limit 20
+gh run view <run-id> --log | grep -F '::notice::'
+gh workflow run daily_report_tick.yml                     # 틱 1회 수동 실행(창 밖이면 스킵)
 ```
 
 발행 결과는 `GET /api/posts/feed/latest`(제목·미리보기)와 `GET /api/posts/{id}`(본문)로
