@@ -5502,3 +5502,24 @@ def test_gui_export_refuses_a_web_project(tmp_path, monkeypatch):
     app._start("export")
     assert popups.last == "info"
     assert "Flutter" in popups.calls[-1][1][1]
+
+
+def test_gui_project_card_stop_also_stops_that_projects_server(tmp_path, monkeypatch):
+    """카드의 [■ 중지]는 작업뿐 아니라 그 프로젝트의 서버도 멈춘다 (v1.6.4)."""
+    app, projects = _gui_with_projects(tmp_path, monkeypatch)
+    app.servers._spawn = lambda args, cwd, log_path=None: StreamingProc()  # type: ignore[assignment]
+    app.servers._port_free = lambda port: True  # type: ignore[assignment]
+    first = projects[0]
+    key = app._entry_key(first)
+    app.servers.start(key, ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="A 웹", port=5173)
+
+    app._refresh_busy_state()
+    row = app._project_rows[key]
+    assert row["stop"].cget("state") == "normal"  # 서버만 떠 있어도 중지를 누를 수 있다
+    assert "서버 실행 중" in row["status"].cget("text")
+
+    app._stop_project(key)
+    assert app.servers.is_running(key) is False
+    assert "서버를 멈췄습니다" in app.status_var.get()
+    app._refresh_busy_state()
+    assert app._project_rows[key]["stop"].cget("state") == "disabled"
