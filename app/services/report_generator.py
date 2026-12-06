@@ -180,6 +180,18 @@ EDITION_WINDOWS = {
     "intraday": ((9, 25), (15, 29)),
     "closing_next_day": ((15, 30), (23, 59)),
 }
+# 10분 틱 워크플로(`.github/workflows/daily_report_tick.yml`)가 '이 회차를 발행해도
+# 되는' 시각 창입니다. GitHub cron은 부하가 몰리면 수십 분~수 시간 늦게 실행될 수
+# 있어(2026-12-06 실측: 장전 +4h34m, 장중 +8h26m, 장마감 +9h06m) 한 번의 실행에
+# 기대지 않고 여러 번 시도하되, 창을 벗어난 시도는 발행하지 않고 바로 끝냅니다.
+# 그래야 늦게 도착한 장전 틱이 장중 브리핑을 이른 시각에 올리는 일이 없습니다.
+# 시작 시각은 Render 내부 스케줄(08:05·12:05·15:35)보다 몇 분 뒤로 두어, 서버
+# 스케줄러가 먼저 발행한 경우 틱이 회차 가드에 걸려 스킵되게 합니다.
+TICK_PUBLISH_WINDOWS = {
+    "pre_open": ((8, 8), (8, 55)),
+    "intraday": ((12, 8), (13, 58)),
+    "closing_next_day": ((15, 42), (16, 50)),
+}
 # 같은 회차는 이 시간 안에 두 번 발행하지 않습니다. 예약 실행이 자정을 넘겨
 # 도착하면(예: 15:40 실행이 00:55에 도착) '오늘 날짜'만 보던 예전 판정이 같은
 # 제목의 휴장일 브리핑을 한 번 더 올렸습니다(2026-12-06 확인). 정규 회차는
@@ -934,6 +946,44 @@ def _resolve_report_edition(edition: str | None, now: datetime) -> dict[str, Any
     if edition in EDITION_WINDOWS and edition == clock_edition:
         return REPORT_EDITIONS[edition]
     return REPORT_EDITIONS[clock_edition]
+
+
+def _in_clock_window(
+    local: datetime, window: tuple[tuple[int, int], tuple[int, int]]
+) -> bool:
+    """`((시, 분), (시, 분))` 창 안인지 판정합니다(양 끝 포함)."""
+    (start_hour, start_minute), (end_hour, end_minute) = window
+    minutes = local.hour * 60 + local.minute
+    return start_hour * 60 + start_minute <= minutes <= end_hour * 60 + end_minute
+
+
+def resolve_tick_edition(
+    requested: str | None, now: datetime
+) -> tuple[str | None, str]:
+    """10분 틱 실행이 지금 발행을 시도해도 되는지 판정합니다(발행은 하지 않음).
+
+    반환값은 `(회차 키 또는 None, 사유)`입니다. 중복 발행은 여전히
+    `generate_and_upload_report`의 회차 가드가 막으므로, 이 함수는 '이 시각에 이
+    회차를 시도해도 되는가'만 봅니다.
+
+    - 휴장일에는 아침 창에서 휴장일 브리핑만 시도합니다.
+    - 거래일에는 시각으로 정해진 회차만, 그 회차의 틱 창 안에서만 시도합니다.
+    """
+    local = now.astimezone(KST)
+    if not _is_trading_day(local):
+        if requested not in (None, "pre_open", "closed_day"):
+            return None, "edition_window_mismatch"
+        if _in_clock_window(local, TICK_PUBLISH_WINDOWS["pre_open"]):
+            return "closed_day", "holiday_in_window"
+        return None, "holiday_outside_window"
+    clock_edition = _edition_for_clock(local) or "closing_next_day"
+    if requested and requested != clock_edition:
+        # 예: 09:40에 도착한 장전 틱. 시각에 맞는 회차로 바꿔 발행하면 장중 브리핑이
+        # 12:05보다 일찍 나가므로, 여기서 멈춥니다.
+        return None, "edition_window_mismatch"
+    if not _in_clock_window(local, TICK_PUBLISH_WINDOWS[clock_edition]):
+        return None, "outside_tick_window"
+    return clock_edition, "in_window"
 
 
 def _clean_json(raw: str) -> dict[str, str] | None:

@@ -1,0 +1,82 @@
+name: Daily Report Tick
+
+# 일일 브리핑(장전·장중·장마감)을 10분마다 짧게 확인해, 발행 창 안에서 성공한 한 번만
+# 실제로 발행하는 자기치유형 예약입니다. GitHub Actions의 schedule은 부하가 몰리면
+# 수십 분~수 시간 늦게 실행되어(2026-12-06 실측: 장전 +4h34m, 장중 +8h26m,
+# 장마감 +9h06m) 한 번의 예약 시각으로는 09:00 개장 전 발행을 보장할 수 없습니다.
+#
+# - 회차 판정은 scripts/run_daily_report.py → report_generator.resolve_tick_edition()
+#   이 현재 KST 시각으로 합니다. 창을 벗어난 실행은 발행하지 않고 바로 끝납니다.
+# - 이미 그 회차가 발행됐으면 기존 가드가 edition_already_published로 스킵하므로,
+#   여러 번 돌아도 중복 발행이 없습니다.
+# - 틱은 정정 발행(republish)을 하지 않습니다.
+# - 기존 Daily Report Automation(daily_report.yml)의 백업 cron은 최후 수단으로 남겨 둡니다.
+#
+# 창(틱을 시도하는 시각, KST) — Render 내부 스케줄(08:05·12:05·15:35)보다 몇 분 뒤에
+# 시작해, 서버 스케줄러가 먼저 발행한 경우에는 회차 가드로 스킵되게 했습니다.
+#   장전  08:08~08:48 (10분 간격) → 실제 발행 목표 08:05~08:20
+#   장중  12:08~13:58 (10분 간격) → 실제 발행 목표 12:05~12:20
+#   장마감 15:42~16:22 (10분 간격) → 실제 발행 목표 15:40~15:55
+on:
+  schedule:
+    # UTC 23시대 = KST 08시대
+    - cron: '8,18,28,38,48 23 * * *'
+    # UTC 3·4시대 = KST 12·13시대
+    - cron: '8,18,28,38,48 3,4 * * *'
+    # UTC 6:42·6:52, 7:02~7:22 = KST 15:42·15:52, 16:02~16:22
+    - cron: '42,52 6 * * *'
+    - cron: '2,12,22 7 * * *'
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: '확인할 회차 (auto면 현재 시각으로 판정)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - pre_open
+          - intraday
+          - closing_next_day
+
+# 발행은 회차 하나에 한 번이어야 합니다. 틱·백업·수동 실행이 겹치면 순서대로
+# 실행되게 직렬화합니다(그룹 이름은 저장소 전체에서 공유됩니다).
+concurrency:
+  group: daily-report
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install google-genai supabase python-dotenv yfinance
+
+      - name: Run daily report tick
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TICK_EDITION: ${{ github.event.inputs.edition }}
+        run: python scripts/run_daily_report.py
+
+      - name: Show tick context
+        if: always()
+        run: |
+          echo "event=${{ github.event_name }} schedule=${{ github.event.schedule }}"
+          echo "KST now: $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S')"
