@@ -4788,6 +4788,47 @@ def describe_firewall_profile(profile: object) -> str:
     return "·".join(labels.get(item, item) for item in tokens)
 
 
+NETSH_OUTPUT_ENCODINGS = ("utf-8", "cp949", "mbcs")
+
+
+def decode_netsh_output(raw: object) -> str:
+    """netsh 출력 바이트를 글자로 풀어 준다 — 한글 윈도우는 cp949(OEM)로 내보낸다 (v1.6.6).
+
+    v1.6.5 는 utf-8 로만 읽어 '프로파일:' 줄이 깨졌다(규칙 이름은 ASCII 라 유무는 알았다).
+    프로필을 읽어야 예전 규칙을 바꿀 수 있으므로 cp949 로도 풀어 본다.
+    """
+    if isinstance(raw, str):
+        return raw
+    if not isinstance(raw, (bytes, bytearray)):
+        return str(raw or "")
+    data = bytes(raw)
+    for encoding in NETSH_OUTPUT_ENCODINGS:
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", "replace")
+
+
+def run_netsh_capture(command: str, timeout: float) -> str:
+    """netsh 명령을 실행해 출력을 글자로 돌려준다 (실행 실패면 빈 문자열)."""
+    kwargs: dict[str, object] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "env": build_env(),
+    }
+    if IS_WINDOWS:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.run(command, timeout=timeout, **kwargs)  # type: ignore[arg-type]
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return decode_netsh_output(proc.stdout)
+
+
 @dataclass(frozen=True)
 class FirewallRuleState:
     """`netsh … show rule` 한 번의 결과 — 규칙이 있는지, 있으면 어떤 프로필인지 (v1.6.6)."""
@@ -4813,15 +4854,7 @@ def backend_firewall_rule_state(
         result = runner(command)
         text = str(result[1] or "") if isinstance(result, tuple) else str(result or "")
     else:
-        try:
-            proc = subprocess.run(
-                command,
-                timeout=timeout,
-                **popen_kwargs(),  # type: ignore[arg-type]
-            )
-        except (OSError, subprocess.SubprocessError):
-            return FirewallRuleState(False, "")
-        text = (proc.stdout or "") + (proc.stderr or "")
+        text = run_netsh_capture(command, timeout)
     if not parse_firewall_rule_output(text, name):
         return FirewallRuleState(False, "")
     return FirewallRuleState(True, parse_firewall_rule_profile(text, name))
@@ -4845,17 +4878,9 @@ def backend_firewall_rule_exists(
         if isinstance(result, tuple):
             return parse_firewall_rule_output(str(result[1] or ""), name)
         return parse_firewall_rule_output(str(result or ""), name)
-    try:
-        # 문자열로 넘겨 사용자가 직접 치는 명령과 똑같이 실행한다
-        # (규칙 이름에 공백이 있어 리스트로 넘기면 인용부호가 netsh 까지 전달되지 않는다).
-        proc = subprocess.run(
-            command,
-            timeout=timeout,
-            **popen_kwargs(),  # type: ignore[arg-type]
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return parse_firewall_rule_output((proc.stdout or "") + (proc.stderr or ""), name)
+    # 문자열로 넘겨 사용자가 직접 치는 명령과 똑같이 실행한다
+    # (규칙 이름에 공백이 있어 리스트로 넘기면 인용부호가 netsh 까지 전달되지 않는다).
+    return parse_firewall_rule_output(run_netsh_capture(command, timeout), name)
 
 
 def allow_backend_firewall_rule(
@@ -5398,15 +5423,7 @@ def current_firewall_profile(
         result = runner(command)
         text = str(result[1] or "") if isinstance(result, tuple) else str(result or "")
         return parse_current_firewall_profile(text)
-    try:
-        proc = subprocess.run(
-            command,
-            timeout=timeout,
-            **popen_kwargs(),  # type: ignore[arg-type]
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return parse_current_firewall_profile((proc.stdout or "") + (proc.stderr or ""))
+    return parse_current_firewall_profile(run_netsh_capture(command, timeout))
 
 
 def backend_diagnosis_lines(
