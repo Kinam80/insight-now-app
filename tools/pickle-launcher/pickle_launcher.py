@@ -8386,7 +8386,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         status.grid(row=0, column=0, sticky="w")
         # [■ 중지]는 상태줄 오른쪽 끝 — 버튼줄에서 빼 두어 4개 버튼이 폭 안에 들어온다 (v1.6.2)
         stop_button = ttk.Button(
-            status_row, text="■ 중지", style="Card.TButton", command=lambda k=key: self._stop(k), state="disabled"
+            status_row, text="■ 중지", style="Card.TButton", command=lambda k=key: self._stop_project(k), state="disabled"
         )
         stop_button.grid(row=0, column=1, sticky="e")
 
@@ -8597,6 +8597,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             button.configure(state="disabled" if current_busy else "normal")
         for key, row in list(self._project_rows.items()):
             busy = self.jobs.is_busy(key)
+            serving = self.servers.is_running(key)
             for button in row.get("buttons", []):  # type: ignore[union-attr]
                 button.configure(state="disabled" if busy else "normal")
             status = row.get("status")
@@ -8604,7 +8605,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 status.configure(text=self._project_status_text(key))  # type: ignore[union-attr]
             stop = row.get("stop")
             if stop is not None:
-                stop.configure(state="normal" if busy else "disabled")  # type: ignore[union-attr]
+                stop.configure(state="normal" if (busy or serving) else "disabled")  # type: ignore[union-attr]
         if hasattr(self, "update_button"):
             self.update_button.configure(state="disabled" if self._updating else "normal")
         if hasattr(self, "stop_button"):
@@ -9084,6 +9085,19 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             key=key,
         )
         return True, f"{title} — 시작했습니다."
+
+    def _stop_project(self, key: str) -> None:
+        """카드의 [■ 중지] — 진행 중인 작업과 그 프로젝트의 서버를 함께 멈춘다 (v1.6.4).
+
+        백엔드 서버(ai-novel-st)처럼 작업은 끝났는데 서버만 남은 경우에도
+        카드에서 바로 끌 수 있게 한다.
+        """
+        stopped = self._stop(key)
+        record = self.servers.get(str(key or ""))
+        if record is not None and record.running:
+            self._stop_server(record)
+            if not stopped:
+                self.status_var.set(f"■ 서버를 멈췄습니다: {record.label}")
 
     def _open_saved_folder(self, entry: dict[str, str]) -> None:
         try:
