@@ -5850,3 +5850,26 @@ def test_backend_steps_skip_phone_hints_when_bound_to_loopback(tmp_path):
     steps = pl.build_backend_steps(pl.REPO_BY_KEY["ai-novel-st"], tmp_path, expose=False)
     server = next(s for s in steps if s.kind == "serve")
     assert server.phone_hint is False
+
+
+def test_disabled_and_failed_firewall_logs_point_at_the_right_fix():
+    """[🛡️ 방화벽 허용]은 8765(모바일 리모콘) 버튼이라 8000 안내로 쓰면 안 된다 (v1.6.5)."""
+    disabled = pl.firewall_log_lines(pl.ensure_backend_firewall(8000, enabled=False))
+    text = "\n".join(line for line, _style in disabled)
+    assert "방화벽 허용" not in text
+    assert "netsh advfirewall firewall add rule" in text
+
+    declined = pl.ensure_backend_firewall(
+        8000, os_name="nt", exists=lambda: False, added=lambda _c: (False, "관리자 권한 창이 열리지 않았습니다.")
+    )
+    lines = [line for line, _style in pl.firewall_log_lines(declined)]
+    assert lines[0].startswith("⚠ 방화벽 자동 허용을 마치지 못했습니다")
+    assert lines[1].strip() == "관리자 권한 창이 열리지 않았습니다."
+    assert "관리자 명령 프롬프트" in lines[2]
+
+    diagnosis = pl.backend_diagnosis_lines(
+        8000, lan_host="192.168.0.17", probe=lambda h, _p: h == "127.0.0.1", wait_seconds=0
+    )
+    diag_text = "\n".join(line for line, _style in diagnosis)
+    assert "[🛡️ 방화벽 허용]" not in diag_text  # 다른 포트(8765) 버튼을 가리키지 않는다
+    assert "[🖥️ PC 서버 켜기]를 다시 누르면" in diag_text
