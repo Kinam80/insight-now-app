@@ -1441,10 +1441,51 @@ def account_for_nickname(nickname: str) -> Account | None:
     )
 
 
+def account_for_identifier(identifier: str) -> Account | None:
+    """관리자 입력값을 실제 인증 계정으로 해석합니다.
+
+    표시 이름 변경·대소문자·공백 차이로 조회가 빗나가면 기존 구현이
+    legacy 원장에 기록해 로그인한 모바일 계정에서 보이지 않을 수 있습니다.
+    정확한 닉네임 조회 후 이메일, UUID, 정규화한 닉네임을 확인합니다.
+    """
+    clean = " ".join(str(identifier or "").split()).strip()
+    if not clean:
+        return None
+    found = account_for_nickname(clean)
+    if found is not None:
+        return found
+    try:
+        response = (
+            supabase.table("users")
+            .select("id,email,nickname,role")
+            .limit(500)
+            .execute()
+        )
+        wanted = clean.casefold()
+        for row in response.data or []:
+            values = {
+                str(row.get("nickname") or "").strip().casefold(),
+                str(row.get("email") or "").strip().casefold(),
+                str(row.get("id") or "").strip().casefold(),
+            }
+            if wanted not in values or not row.get("id"):
+                continue
+            return Account(
+                key=f"user:{row['id']}",
+                nickname=str(row.get("nickname") or clean),
+                user_id=str(row["id"]),
+                email=row.get("email"),
+                role=str(row.get("role") or "free"),
+            )
+    except Exception:  # noqa: BLE001 - 레거시 환경에서는 별칭으로 호환
+        pass
+    return None
+
+
 def resolve_account(nickname: str) -> Account:
     """닉네임에 해당하는 계정이 있으면 그 계정, 없으면 레거시 별칭 계정."""
     clean = nickname.strip()
-    found = account_for_nickname(clean)
+    found = account_for_identifier(clean)
     if found is not None:
         return found
     return Account(key=f"legacy:{clean.lower()}", nickname=clean)

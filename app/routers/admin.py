@@ -249,6 +249,21 @@ def _clean_admin_nickname(value: str) -> str:
     return clean
 
 
+def _admin_target_account(nickname: str) -> points.Account:
+    """관리자 조정 대상은 반드시 실제 로그인 계정이어야 합니다.
+
+    미등록 닉네임을 legacy 계정으로 조용히 기록하면 모바일의 user UUID
+    원장과 분리되어 관리자 화면에서는 성공하지만 휴대폰에는 반영되지 않습니다.
+    """
+    account = points.account_for_identifier(nickname)
+    if account is None or not account.authenticated:
+        raise HTTPException(
+            status_code=404,
+            detail="실제 회원의 표시 이름·이메일·사용자 ID를 입력해 주세요. 레거시 별칭에는 조정할 수 없습니다.",
+        )
+    return account
+
+
 def _chip_and_point_balances(account: points.Account) -> dict:
     """한 계정의 게임 칩 잔액과 명예 포인트 잔액을 함께 읽습니다.
 
@@ -277,7 +292,8 @@ def get_community_balances(
     _: dict = Depends(require_admin),
 ):
     """닉네임의 명예 포인트 잔액과 게임 칩 잔액을 함께 돌려줍니다(조정 전후 확인용)."""
-    account = points.resolve_account(_clean_admin_nickname(nickname))
+    clean_nickname = _clean_admin_nickname(nickname)
+    account = points.account_for_identifier(clean_nickname) or points.resolve_account(clean_nickname)
     return {
         "status": "success",
         **_chip_and_point_balances(account),
@@ -297,7 +313,7 @@ def adjust_community_chips(data: ChipAdjustmentRequest, admin: dict = Depends(re
     reason = " ".join(str(data.reason or "").split())[:80]
     if not data.delta:
         raise HTTPException(status_code=422, detail="조정할 게임 칩을 입력해 주세요.")
-    account = points.resolve_account(nickname)
+    account = _admin_target_account(nickname)
     try:
         current = max(0, chips.balance(account))
     except Exception as exc:  # noqa: BLE001

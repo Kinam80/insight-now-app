@@ -310,7 +310,12 @@ def admin_adjust_points(nickname: str, delta: int, reason: str) -> dict[str, Any
     safe_reason = _clean_text(reason, 80)
     if not delta:
         raise HTTPException(status_code=422, detail="조정할 포인트를 입력해 주세요.")
-    account = points.resolve_account(safe_nickname)
+    account = points.account_for_identifier(safe_nickname)
+    if account is None or not account.authenticated:
+        raise HTTPException(
+            status_code=404,
+            detail="실제 회원의 표시 이름·이메일·사용자 ID를 입력해 주세요. 레거시 별칭에는 조정할 수 없습니다.",
+        )
     current = max(0, points.balance(account))
     # 차감은 현재 잔액을 넘지 않도록 음수 방향으로 제한합니다.
     applied_delta = max(-current, delta) if delta < 0 else delta
