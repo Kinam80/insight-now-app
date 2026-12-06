@@ -6384,3 +6384,32 @@ def test_backend_serve_restarts_the_server_this_launcher_started(monkeypatch, tm
     assert len(launched) == 2  # 처음 + 다시 누른 실행 = 새로 켠다
     logs = [payload[0] for kind, payload in events if kind == "log"]
     assert not any("기존 서버를 그대로 사용합니다" in line for line in logs)
+
+
+def test_reused_backend_server_still_checks_the_firewall_rule(monkeypatch, tmp_path):
+    """이미 돌던 서버를 재사용할 때도 폰 접속용 방화벽 규칙은 확인한다 (v1.6.7)."""
+    monkeypatch.setattr(pl, "port_is_listening", lambda *_a, **_k: True)
+    monkeypatch.setattr(pl, "http_status_code", lambda *_a, **_k: 200)
+    monkeypatch.setattr(pl, "detect_access_addresses", lambda *_a, **_k: pl.AccessAddress(lan=("192.168.0.17",)))
+    monkeypatch.setattr(pl, "backend_diagnosis_lines", lambda *_a, **_k: [("🩺 진단: 테스트", "info")])
+    seen: list[int] = []
+    outcome = pl.FirewallOutcome(
+        "exists", True, "이미 있습니다", port=8000, command="", rule_name="Pickle Launcher 8000"
+    )
+    step = _reuse_step()
+    step.phone_hint = True
+    servers = pl.ServerManager(
+        spawn=lambda args, cwd, log_path=None: (_ for _ in ()).throw(AssertionError("새 서버를 켜면 안 된다")),
+        port_free=lambda _p: True,
+    )
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner(
+        [step], tmp_path, events.append, servers=servers, firewall=lambda port: (seen.append(port) or outcome)
+    )
+    runner.start()
+    runner.join(10)
+
+    assert runner.ok is True and seen == [8000]
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("방화벽: TCP 8000" in line for line in logs)
+    assert any("📱 폰에서 접속: http://192.168.0.17:8000" in line for line in logs)

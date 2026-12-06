@@ -2407,6 +2407,8 @@ class TaskRunner(threading.Thread):
                         ),
                     )
                 )
+                # 재사용해도 폰이 같은 와이파이에서 붙으려면 방화벽 규칙이 있어야 한다 (v1.6.7)
+                self._check_backend_firewall(number, step)
                 self._announce_backend_access(number, step)
                 return
             if state == BACKEND_PORT_BUSY:
@@ -2422,10 +2424,7 @@ class TaskRunner(threading.Thread):
 
         # 백엔드(폰 접속) 서버는 켜기 전에 방화벽 인바운드 규칙을 확인한다 (v1.6.5).
         # 규칙이 있으면 조용히 지나가고, 없을 때만 UAC 한 번이 뜨다.
-        if step.phone_hint:
-            self.emit(("log", (f"🛡️ 방화벽: TCP {port} 인바운드 허용 규칙을 확인합니다…", "info")))
-            for line, style in firewall_log_lines(self._ensure_firewall(port)):
-                self.emit(("log", (line, style)))
+        self._check_backend_firewall(port, step)
 
         prepared = prepare_command(step.args)
         self.emit(("log", ("$ " + prepared.display + "   (백그라운드로 실행)", "cmd")))
@@ -2507,6 +2506,14 @@ class TaskRunner(threading.Thread):
         finally:
             with self._lock:
                 self._serving = None
+
+    def _check_backend_firewall(self, port: int, step: Step) -> None:
+        """폰 접속 서버면 그 포트의 인바운드 허용 규칙을 확인·추가한다 (v1.6.5 · 재사용도 v1.6.7)."""
+        if not step.phone_hint:
+            return
+        self.emit(("log", (f"🛡️ 방화벽: TCP {port} 인바운드 허용 규칙을 확인합니다…", "info")))
+        for line, style in firewall_log_lines(self._ensure_firewall(port)):
+            self.emit(("log", (line, style)))
 
     def _owns_server_port(self, key: str, port: object) -> bool:
         """그 포트의 서버를 이 실행기가 켜서 직접 끌 수 있는지 (v1.6.7)."""
