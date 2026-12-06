@@ -6352,3 +6352,35 @@ def test_gui_shows_a_reused_server_card_with_phone_url_and_qr(tmp_path, monkeypa
     app._stop_server(record)
     assert "목록에서 뺐습니다" in app.log.content
     assert "ai-novel-st" not in app.servers.snapshot()
+
+
+def test_backend_serve_restarts_the_server_this_launcher_started(monkeypatch, tmp_path):
+    """이 실행기가 직접 켜 둔 서버면(코드를 새로 받았을 수 있으니) 지금처럼 새로 켠다 (v1.6.7)."""
+    monkeypatch.setattr(pl, "port_is_listening", lambda *_a, **_k: True)
+    monkeypatch.setattr(pl, "http_status_code", lambda *_a, **_k: 200)
+    launched: list[list[str]] = []
+
+    def spawn(args, cwd, log_path=None):
+        launched.append(list(args))
+        return StreamingProc()
+
+    servers = pl.ServerManager(spawn=spawn, port_free=lambda _p: True)
+    ok, _message = servers.start(
+        "ai-novel-st",
+        ["py", "-m", "uvicorn", "main:app", "--port", "8000"],
+        str(tmp_path),
+        name="AI 소설 스튜디오",
+        port=8000,
+    )
+    assert ok is True and servers.is_running("ai-novel-st") is True
+    assert servers.get("ai-novel-st").external is False  # type: ignore[union-attr]
+
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([_reuse_step()], tmp_path, events.append, servers=servers)
+    runner.start()
+    runner.join(10)
+
+    assert runner.ok is True
+    assert len(launched) == 2  # 처음 + 다시 누른 실행 = 새로 켠다
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert not any("기존 서버를 그대로 사용합니다" in line for line in logs)
