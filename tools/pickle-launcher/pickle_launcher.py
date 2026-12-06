@@ -39,6 +39,13 @@
   [🖥️ PC 서버 켜기 (:8000)] 한 번으로 .venv 확인 → 패키지 설치 → uvicorn 을 명령 창 없이 실행합니다.
 - 서버 출력은 그 서버 전용 로그 탭으로 가고, /docs 주소와 폰 앱 연결 주소(100.x · 192.168.x)를 알려 줍니다.
 
+백엔드 방화벽 자동 허용 · 폰 접속 QR (v1.6.5)
+- [🖥️ PC 서버 켜기] 때 그 포트의 인바운드 TCP 규칙이 없으면 **UAC 한 번**으로 자동 추가합니다.
+  이미 규칙이 있으면 조용히 건너뛰고, UAC 를 취소하면 **복사할 명령 한 줄**만 남기고 서버는 그대로 뜹니다.
+- 서버가 뜨면 `📱 폰에서 접속: http://192.168.x.x:8000` 을 크게 남기고, [📋 폰 주소]·[▣ QR 보기]로
+  폰 카메라에 바로 비출 수 있습니다 (QR 은 표준 라이브러리만으로 만듭니다).
+- 127.0.0.1 은 열리는데 같은 Wi-Fi 주소가 막히면 **방화벽 가능성**을 로그에 짚어 줍니다.
+
 서버별 로그 분리 (v1.6.4)
 - 하단 로그 헤더에 [📋 작업 로그] + 서버마다 [● 이름 :포트] 칩이 생깁니다.
 - 서버마다 500줄 링버퍼를 따로 두어 탭을 바꾸면 그 서버 로그만 보입니다 (작업 로그와 섞이지 않음).
@@ -80,9 +87,11 @@ import secrets
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 import threading
 import time
 import urllib.error
@@ -95,7 +104,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.4"
+APP_VERSION = "1.6.5"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -103,6 +112,8 @@ BACKEND_DIR_CANDIDATES = ("backend", "server", "api", "")  # 저장소 안에서
 BACKEND_MAIN_FILES = ("main.py", "app.py", "server.py")
 BACKEND_VENV_DIR = ".venv"
 BACKEND_START_FILES = ("start_server.bat", "start.bat")
+BACKEND_FIREWALL_RULE_PREFIX = "Pickle Launcher"  # 예) Pickle Launcher 8000 (v1.6.5)
+BACKEND_FIREWALL_PROFILES = "private,domain"  # 집·회사 네트워크만 연다 (공용 와이파이는 열지 않음)
 
 IS_WINDOWS = os.name == "nt"
 
@@ -313,6 +324,8 @@ DEFAULT_CONFIG: dict[str, object] = {
     "apk_export_telegram": False,  # 만든 APK 를 텔레그램으로도 보내기
     "telegram_bot_token": "",  # BotFather 가 준 봇 토큰
     "telegram_chat_id": "",  # 받을 사람·방의 chat id
+    # 백엔드 방화벽 자동 허용 (v1.6.5) — [🖥️ PC 서버 켜기] 때 TCP 포트 인바운드 규칙을 확인·추가
+    "auto_firewall": True,
 }
 
 
@@ -1553,7 +1566,8 @@ def build_backend_steps(
                 server_name=spec.label,
                 server_port=port,
                 server_key=project_key(spec, work_dir),
-                phone_hint=True,
+                # 폰 접속(0.0.0.0 바인딩)일 때만 폰 주소·방화벽 안내를 한다 (v1.6.5)
+                phone_hint=bool(expose),
                 hint=(
                     f"서버가 바로 종료되면 위 로그의 오류를 보세요. .venv 패키지가 빠졌으면 "
                     f"{Path(py).name} -m pip install -r {backend.requirements} 를 한 번 실행해 주세요."
@@ -2088,6 +2102,7 @@ class TaskRunner(threading.Thread):
         log_dir: Optional[Path | str] = None,
         prefix_provider: Optional[Callable[[], str]] = None,
         telegram: Optional[Callable[[Path, str], tuple[bool, str]]] = None,
+        firewall: Optional[Callable[[int], "FirewallOutcome"]] = None,
     ):
         super().__init__(daemon=True)
         self.steps = list(steps)
@@ -2099,6 +2114,8 @@ class TaskRunner(threading.Thread):
         self.log_dir = Path(log_dir) if log_dir is not None else None
         # APK 를 텔레그램으로 보내는 함수 (화면이 설정을 읽어 넘겨 준다)
         self.telegram = telegram
+        # 백엔드 서버를 켜기 전에 방화벽 규칙을 확인·추가하는 함수 (v1.6.5 · 화면이 설정을 읽어 넘긴다)
+        self.firewall = firewall
         self._stop_event = threading.Event()
         self._proc: Optional[subprocess.Popen[str]] = None
         self._serving: Optional[ServerProcess] = None
@@ -2318,12 +2335,20 @@ class TaskRunner(threading.Thread):
         """
         key = step.server_key or normalize_folder(step.cwd or self.base_dir)
         name = step.server_name or step.title or key
-        prepared = prepare_command(step.args)
-        self.emit(("log", ("$ " + prepared.display + "   (백그라운드로 실행)", "cmd")))
-
         wanted = step.server_port or port_from_args(step.args)
         port = self.servers.choose_port(wanted)
         args = replace_port_arg(step.args, port) if wanted else list(step.args)
+
+        # 백엔드(폰 접속) 서버는 켜기 전에 방화벽 인바운드 규칙을 확인한다 (v1.6.5).
+        # 규칙이 있으면 조용히 지나가고, 없을 때만 UAC 한 번이 뜨다.
+        if step.phone_hint:
+            self.emit(("log", (f"🛡️ 방화벽: TCP {port} 인바운드 허용 규칙을 확인합니다…", "info")))
+            for line, style in firewall_log_lines(self._ensure_firewall(port)):
+                self.emit(("log", (line, style)))
+
+        prepared = prepare_command(step.args)
+        self.emit(("log", ("$ " + prepared.display + "   (백그라운드로 실행)", "cmd")))
+
         opened = {"done": False}
 
         def on_log(line: str, record: ServerProcess) -> None:
@@ -2397,11 +2422,35 @@ class TaskRunner(threading.Thread):
                 )
             )
             if step.phone_hint:
-                for line in backend_phone_hints(record.port or port):
-                    self.emit(("log", (line, "info")))
+                live_port = record.port or port
+                try:
+                    access = detect_access_addresses(live_port)
+                except Exception:  # pragma: no cover - 방어용
+                    access = None
+                for index, line in enumerate(
+                    backend_phone_hints(live_port, prefer="lan", prefix="📱 폰에서 접속", addresses=access)
+                ):
+                    self.emit(("log", (line, "ok" if index == 0 else "info")))
+                self.emit(
+                    ("log", ("   ↳ 폰 카메라로 열려면 [실행 중인 서버] 카드의 [▣ QR 보기]를 누르세요.", "info"))
+                )
+                lan_host = access.lan[0] if access is not None and access.lan else ""
+                for line, style in backend_diagnosis_lines(live_port, lan_host=lan_host):
+                    self.emit(("log", (line, style)))
         finally:
             with self._lock:
                 self._serving = None
+
+    def _ensure_firewall(self, port: int) -> "FirewallOutcome":
+        """화면이 넘긴 방화벽 함수(설정 auto_firewall 반영)를 먼저 쓰고, 없으면 기본값."""
+        if self.firewall is not None:
+            try:
+                outcome = self.firewall(port)
+                if isinstance(outcome, FirewallOutcome):
+                    return outcome
+            except Exception:  # pragma: no cover - 화면이 닫힌 뒤 등
+                pass
+        return ensure_backend_firewall(port)
 
     def _server_log_path(self, step: Step, key: str, name: str) -> Optional[Path]:
         if self.log_dir is None:
@@ -4587,6 +4636,225 @@ def allow_firewall_rule(
     )
 
 
+# ── 백엔드 서버 포트 자동 허용 (v1.6.5) ──
+#
+#   폰 앱이 http://192.168.x.x:8000 으로 들어오지 못하는 가장 흔한 원인은
+#   윈도우 방화벽이 파이썬(uvicorn)의 인바운드를 막은 것이다.
+#   [🖥️ PC 서버 켜기] 가 규칙을 먼저 확인하고, 없을 때만 UAC 를 한 번 띄워 추가한다.
+#   (규칙이 이미 있으면 매번 UAC 가 뜨지 않는다)
+
+BACKEND_FIREWALL_SHOW_TIMEOUT = 8.0
+
+
+def normalize_backend_port(value: object, fallback: int = BACKEND_DEFAULT_PORT) -> int:
+    try:
+        port = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return int(fallback)
+    if 1 <= port <= 65535:
+        return port
+    return int(fallback)
+
+
+def backend_firewall_rule_name(port: object = BACKEND_DEFAULT_PORT) -> str:
+    """예) 'Pickle Launcher 8000' — 모바일 리모콘 규칙('Pickle Launcher Remote 8765')과 구분한다."""
+    return f"{BACKEND_FIREWALL_RULE_PREFIX} {normalize_backend_port(port)}"
+
+
+def backend_firewall_command(port: object = BACKEND_DEFAULT_PORT) -> str:
+    """관리자 명령 프롬프트에 붙여넣을 방화벽 허용 명령 한 줄."""
+    number = normalize_backend_port(port)
+    return (
+        "netsh advfirewall firewall add rule "
+        f'name="{backend_firewall_rule_name(number)}" dir=in action=allow protocol=TCP '
+        f"localport={number} profile={BACKEND_FIREWALL_PROFILES}"
+    )
+
+
+def backend_firewall_show_command_text(port: object = BACKEND_DEFAULT_PORT) -> str:
+    """규칙이 이미 있는지 확인하는 명령 (netsh 출력 파싱용)."""
+    return f'netsh advfirewall firewall show rule name="{backend_firewall_rule_name(port)}"'
+
+
+def parse_firewall_rule_output(text: str, rule_name: str = "") -> bool:
+    """`netsh advfirewall firewall show rule` 출력에 그 규칙이 있는지 판정한다.
+
+    한글 윈도우는 '지정한 조건과 일치하는 규칙이 없습니다.', 영문 윈도우는
+    'No rules match the specified criteria.' 를 돌려준다 — 둘 다 '없음'으로 본다.
+    규칙 이름은 ASCII('Pickle Launcher 8000')라서 인코딩이 깨져도 찾을 수 있다.
+    """
+    body = str(text or "")
+    if not body.strip():
+        return False
+    lowered = body.lower()
+    for marker in ("no rules match", "규칙이 없습니다", "일치하는 규칙이 없", "does not exist"):
+        if marker in lowered:
+            return False
+    name = str(rule_name or "").strip()
+    if not name:
+        return False
+    return name.lower() in lowered
+
+
+def backend_firewall_rule_exists(
+    port: object = BACKEND_DEFAULT_PORT,
+    *,
+    runner: Optional[Callable[[str], object]] = None,
+    timeout: float = BACKEND_FIREWALL_SHOW_TIMEOUT,
+) -> bool:
+    """그 포트의 인바운드 허용 규칙이 이미 있는지 (없거나 확인 실패면 False).
+
+    runner(command) 는 (종료 코드, 출력) 또는 출력 문자열을 돌려주면 된다 (테스트용).
+    """
+    number = normalize_backend_port(port)
+    name = backend_firewall_rule_name(number)
+    command = backend_firewall_show_command_text(number)
+    if runner is not None:
+        result = runner(command)
+        if isinstance(result, tuple):
+            return parse_firewall_rule_output(str(result[1] or ""), name)
+        return parse_firewall_rule_output(str(result or ""), name)
+    try:
+        # 문자열로 넘겨 사용자가 직접 치는 명령과 똑같이 실행한다
+        # (규칙 이름에 공백이 있어 리스트로 넘기면 인용부호가 netsh 까지 전달되지 않는다).
+        proc = subprocess.run(
+            command,
+            timeout=timeout,
+            **popen_kwargs(),  # type: ignore[arg-type]
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return parse_firewall_rule_output((proc.stdout or "") + (proc.stderr or ""), name)
+
+
+def allow_backend_firewall_rule(
+    port: object = BACKEND_DEFAULT_PORT,
+    *,
+    os_name: Optional[str] = None,
+    runner: Optional[Callable[[str], int]] = None,
+    uac: Optional[Callable[[str], int]] = None,
+) -> tuple[bool, str]:
+    """관리자 권한(UAC)으로 백엔드 포트의 인바운드 TCP 규칙을 추가한다."""
+    number = normalize_backend_port(port)
+    command = backend_firewall_command(number)
+    system = os_name or os.name
+    if system != "nt":
+        return False, (
+            "윈도우에서만 자동으로 열 수 있습니다.\n"
+            f"공유기·방화벽에서 TCP {number} 인바운드를 허용해 주세요.\n{command}"
+        )
+    if runner is not None:
+        code = runner(command)
+        ok = int(code or 0) == 0
+        return ok, ("방화벽 규칙을 추가했습니다." if ok else f"방화벽 규칙을 추가하지 못했습니다 (종료 코드 {code}).")
+    if uac is not None:  # 테스트·다른 방식의 UAC 실행기
+        code = uac(command)
+        ok = int(code or 0) > 32
+        return ok, ("방화벽 규칙 창을 열었습니다." if ok else "방화벽 규칙 창을 열지 못했습니다(취소되었을 수 있습니다).")
+    try:
+        import ctypes
+
+        result = ctypes.windll.shell32.ShellExecuteW(  # type: ignore[attr-defined]
+            None, "runas", "cmd.exe", f'/c {command} & exit', None, 0
+        )
+    except Exception as exc:  # pragma: no cover - 윈도우 전용
+        return False, f"방화벽 창을 열지 못했습니다: {exc}\n{command}"
+    if int(result or 0) <= 32:  # ShellExecuteW: 32 이하는 실행 실패(UAC 취소 포함)
+        return False, "관리자 권한 창이 열리지 않았습니다(취소되었을 수 있습니다)."
+    return True, f"관리자 권한 창에서 [예]를 누르면 TCP {number} 인바운드 규칙이 추가됩니다."
+
+
+@dataclass(frozen=True)
+class FirewallOutcome:
+    """백엔드 방화벽 자동 허용 결과 — 로그 문구까지 함께 담는다."""
+
+    status: str  # exists | added | declined | disabled | unsupported | error
+    ok: bool
+    message: str
+    port: int = BACKEND_DEFAULT_PORT
+    command: str = ""
+    rule_name: str = ""
+
+
+def ensure_backend_firewall(
+    port: object = BACKEND_DEFAULT_PORT,
+    *,
+    enabled: bool = True,
+    os_name: Optional[str] = None,
+    exists: Optional[Callable[[], bool]] = None,
+    added: Optional[Callable[[str], tuple[bool, str]]] = None,
+) -> FirewallOutcome:
+    """[🖥️ PC 서버 켜기] 직전에 부른다 — 규칙이 없을 때만 UAC 를 띄운다.
+
+    사용자가 UAC 를 취소해도 예외를 던지지 않는다 (서버는 그대로 켜고,
+    복사할 명령 한 줄을 남겨 사용자가 직접 열 수 있게 한다).
+    """
+    number = normalize_backend_port(port)
+    name = backend_firewall_rule_name(number)
+    command = backend_firewall_command(number)
+    if not enabled:
+        return FirewallOutcome(
+            "disabled", False, "방화벽 자동 허용이 꺼져 있습니다 (설정 auto_firewall).", number, command, name
+        )
+    system = os_name or os.name
+    if system != "nt":
+        return FirewallOutcome(
+            "unsupported", False, "윈도우에서만 방화벽 규칙을 자동으로 확인·추가합니다.", number, command, name
+        )
+    try:
+        present = exists() if exists is not None else backend_firewall_rule_exists(number)
+    except Exception as exc:  # pragma: no cover - netsh 실행 실패
+        present = False
+        error_text = str(exc)
+    else:
+        error_text = ""
+    if present:
+        return FirewallOutcome(
+            "exists", True, f"이미 허용 규칙이 있습니다 (규칙 이름: {name}) — UAC 를 다시 띄우지 않습니다.", number, command, name
+        )
+    if error_text:
+        return FirewallOutcome("error", False, f"방화벽 규칙을 확인하지 못했습니다: {error_text}", number, command, name)
+    try:
+        if added is not None:
+            ok, message = added(command)
+        else:
+            ok, message = allow_backend_firewall_rule(number)
+    except Exception as exc:  # pragma: no cover - UAC 실행 실패
+        ok, message = False, str(exc)
+    if ok:
+        return FirewallOutcome(
+            "added", True, message or "방화벽 규칙을 추가했습니다.", number, command, name
+        )
+    return FirewallOutcome(
+        "declined", False, message or "방화벽 규칙을 추가하지 못했습니다.", number, command, name
+    )
+
+
+def firewall_log_lines(outcome: FirewallOutcome) -> list[tuple[str, str]]:
+    """방화벽 결과를 작업 로그 줄 (문구, 스타일) 로 바꾼다."""
+    number = outcome.port
+    if outcome.status == "exists":
+        return [(f"🛡️ 방화벽: TCP {number} 인바운드 허용 규칙이 이미 있습니다 — UAC 없이 넘어갑니다.", "info")]
+    if outcome.status == "added":
+        return [
+            (f"🛡️ 방화벽: TCP {number} 인바운드 허용 규칙을 관리자 권한으로 추가했습니다 — 다음에 서버를 켜면 규칙이 확인됩니다.", "ok")
+        ]
+    if outcome.status == "disabled":
+        return [
+            ("🛡️ 방화벽 자동 허용이 꺼져 있습니다 (설정 auto_firewall). 폰에서 연결이 안 되면 [🛡️ 방화벽 허용]을 누르세요.", "info"),
+            ("   " + outcome.command, "cmd"),
+        ]
+    if outcome.status == "unsupported":
+        return [
+            (f"🛡️ 윈도우가 아니어서 방화벽 규칙은 건너뜁니다 — 공유기에서 TCP {number} 인바운드를 허용해 주세요.", "info")
+        ]
+    return [
+        (f"⚠ 방화벽 자동 허용이 되지 않았습니다 ({outcome.message}) — 서버는 그대로 켭니다.", "warn"),
+        ("   폰에서 연결이 안 되면 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
+        ("   " + outcome.command, "cmd"),
+    ]
+
+
 class MobilePinStore:
     """config['mobile_pin'] 을 화면 스레드와 HTTP 스레드가 함께 읽고 바꾼다."""
 
@@ -4845,30 +5113,521 @@ def phone_url(url: str, host: str, default_port: Optional[int] = None) -> str:
     return urlunsplit((parsed.scheme, netloc, parsed.path or "/", parsed.query, parsed.fragment))
 
 
-def backend_phone_hints(port: object = BACKEND_DEFAULT_PORT, host: str = "") -> list[str]:
+def lan_url_for(port: object = BACKEND_DEFAULT_PORT, addresses: Optional[AccessAddress] = None) -> str:
+    """같은 와이파이 폰이 쓸 주소 (LAN 우선, 없으면 Tailscale)."""
+    number = normalize_backend_port(port)
+    info = addresses if addresses is not None else detect_access_addresses(number)
+    host = (info.lan or info.tailscale or ("",))[0]
+    return f"http://{host}:{number}" if host else ""
+
+
+def backend_phone_hints(
+    port: object = BACKEND_DEFAULT_PORT,
+    host: str = "",
+    *,
+    prefer: str = "tailscale",
+    prefix: str = "📱 폰 앱 연결 주소",
+    addresses: Optional[AccessAddress] = None,
+) -> list[str]:
     """로컬 백엔드 서버를 켠 뒤 폰 앱이 연결할 주소를 안내하는 로그 줄 (v1.6.4).
 
     Tailscale(100.x) 주소가 있으면 그것을, 없으면 같은 Wi-Fi 주소를 알려 준다.
+    prefer="lan" 이면 같은 와이파이 주소를 먼저 알려 준다 (v1.6.5 백엔드 서버 로그).
     host 를 넣으면 주소 탐색 없이 그 호스트로만 만든다 (테스트·원격 요청용).
     """
-    number = int(port or BACKEND_DEFAULT_PORT)
+    number = normalize_backend_port(port)
     if host:
         hosts = [str(host)]
     else:
         try:
-            hosts = list(detect_access_addresses(number).hosts)
+            info = addresses if addresses is not None else detect_access_addresses(number)
+            hosts = list(info.hosts)
+            if prefer == "lan":
+                hosts = list(info.lan) + [item for item in info.tailscale if item not in info.lan]
         except Exception:  # pragma: no cover - 방어용
             hosts = []
     if not hosts:
         return [
-            f"📱 폰 앱 연결 주소: PC 주소를 찾지 못했습니다 — PC 와 폰을 같은 Wi-Fi 에 두거나 "
+            f"{prefix}: PC 주소를 찾지 못했습니다 — PC 와 폰을 같은 Wi-Fi 에 두거나 "
             f"Tailscale 을 켜고, 폰 앱 서버 주소에 http://PC-IP:{number} 를 넣어 주세요."
         ]
-    lines = [f"📱 폰 앱 연결 주소: http://{hosts[0]}:{number}"]
+    lines = [f"{prefix}: http://{hosts[0]}:{number}"]
     for extra_host in hosts[1:3]:
         lines.append(f"   ↳ 또는 http://{extra_host}:{number}")
     lines.append(f"   ↳ 이 PC 에서는 http://127.0.0.1:{number}/docs 로 API 문서를 볼 수 있습니다.")
     return lines
+
+
+def port_accepts_connections(host: str, port: object, timeout: float = 0.6) -> bool:
+    """그 주소:포트에 실제로 TCP 연결이 되는지 (서버 진단용)."""
+    target = str(host or "").strip()
+    if not target:
+        return False
+    try:
+        with socket.create_connection((target, normalize_backend_port(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def backend_diagnosis_lines(
+    port: object = BACKEND_DEFAULT_PORT,
+    *,
+    lan_host: str = "",
+    probe: Optional[Callable[[str, int], bool]] = None,
+    wait_seconds: float = 5.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[tuple[str, str]]:
+    """서버가 뜬 뒤 '이 PC 안에서' 두 주소를 찔러 보는 진단 로그 (v1.6.5).
+
+    한계를 분명히 적는다: 이 PC 자신에서 LAN 주소가 열린다고 폰이 연결된다는
+    보장은 없다. 다만 127.0.0.1 은 되는데 LAN 주소가 막히면 방화벽 가능성이 크다.
+    """
+    number = normalize_backend_port(port)
+    check = probe or (lambda host, value: port_accepts_connections(host, value))
+    local = "127.0.0.1"
+
+    deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    loopback_open = bool(check(local, number))
+    while not loopback_open and time.monotonic() < deadline:
+        sleep(0.5)
+        loopback_open = bool(check(local, number))
+    if not loopback_open:
+        return [
+            (f"🩺 진단: {local}:{number} 도 아직 응답하지 않습니다 — 위 서버 로그의 오류를 확인해 주세요.", "warn")
+        ]
+    host = str(lan_host or "").strip()
+    if not host:
+        return [
+            (f"🩺 진단: {local}:{number} 는 열렸습니다. 폰 주소를 찾지 못했으니 PC 와 폰을 같은 Wi-Fi 에 두거나 Tailscale 을 켜 주세요.", "info")
+        ]
+    lan_open = bool(check(host, number))
+    if lan_open:
+        return [
+            (f"🩺 진단: 이 PC 안에서는 {local}:{number} · {host}:{number} 모두 응답합니다 (폰 연결까지 보장하지는 않습니다).", "info")
+        ]
+    return [
+        (f"🩺 진단: {local}:{number} 는 열렸는데 같은 와이파이 주소 {host}:{number} 연결이 실패했습니다 — 방화벽이 막고 있을 가능성이 큽니다.", "warn"),
+        ("   ↳ [🛡️ 방화벽 허용]을 누르거나, 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
+        ("   " + backend_firewall_command(number), "cmd"),
+    ]
+
+
+# ────────────────────────────────────────────────────────────
+# 8-C. QR 코드 (v1.6.5) — 폰 카메라로 접속 주소 열기
+#
+#   외부 라이브러리(qrcode·Pillow) 없이 표준 라이브러리만으로 QR 을 만든다.
+#   바이트 모드 · 오류정정 M · 버전 1~10 — 200바이트가 넘는 주소까지 담는다.
+#   ISO/IEC 18004 표준 순서(데이터 → 리드-솔로몬 ECC → 인터리브 → 마스크)를 따른다.
+# ────────────────────────────────────────────────────────────
+
+QR_TEXT_ENCODING = "utf-8"
+QR_ECC_LEVEL = "M"
+QR_MIN_VERSION = 1
+QR_MAX_VERSION = 10
+
+# 버전: (블록당 ECC 코드워드 수, ((블록 수, 블록당 데이터 코드워드 수), ...)) — 오류정정 M
+_QR_M_BLOCKS: dict[int, tuple[int, tuple[tuple[int, int], ...]]] = {
+    1: (10, ((1, 16),)),
+    2: (16, ((1, 28),)),
+    3: (26, ((1, 44),)),
+    4: (18, ((2, 32),)),
+    5: (24, ((2, 43),)),
+    6: (16, ((4, 27),)),
+    7: (18, ((4, 31),)),
+    8: (22, ((2, 38), (2, 39))),
+    9: (22, ((3, 36), (2, 37))),
+    10: (26, ((4, 43), (1, 44))),
+}
+
+_QR_ALIGNMENT_POSITIONS: dict[int, tuple[int, ...]] = {
+    1: (),
+    2: (6, 18),
+    3: (6, 22),
+    4: (6, 26),
+    5: (6, 30),
+    6: (6, 34),
+    7: (6, 22, 38),
+    8: (6, 24, 42),
+    9: (6, 26, 46),
+    10: (6, 28, 50),
+}
+
+_QR_ECL_BITS = {"L": 1, "M": 0, "Q": 3, "H": 2}
+
+_GF_EXP = [0] * 512
+_GF_LOG = [0] * 256
+_value = 1
+for _i in range(255):
+    _GF_EXP[_i] = _value
+    _GF_LOG[_value] = _i
+    _value <<= 1
+    if _value & 0x100:
+        _value ^= 0x11D
+for _i in range(255, 512):
+    _GF_EXP[_i] = _GF_EXP[_i - 255]
+
+
+def _gf_mul(a: int, b: int) -> int:
+    if a == 0 or b == 0:
+        return 0
+    return _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
+
+
+def _qr_rs_divisor(degree: int) -> list[int]:
+    """리드-솔로몬 제수 다항식 (최고차항 1 제외)."""
+    result = [0] * (degree - 1) + [1]
+    root = 1
+    for _ in range(degree):
+        for j in range(degree):
+            result[j] = _gf_mul(result[j], root)
+            if j + 1 < degree:
+                result[j] ^= result[j + 1]
+        root = _gf_mul(root, 2)
+    return result
+
+
+def _qr_rs_remainder(data: list[int], degree: int) -> list[int]:
+    divisor = _qr_rs_divisor(degree)
+    result = [0] * degree
+    for byte in data:
+        factor = byte ^ result[0]
+        result.pop(0)
+        result.append(0)
+        if factor:
+            for i in range(degree):
+                result[i] ^= _gf_mul(divisor[i], factor)
+    return result
+
+
+def _qr_data_capacity_bytes(version: int) -> int:
+    _ecc_len, groups = _QR_M_BLOCKS[version]
+    return sum(count * length for count, length in groups)
+
+
+def _qr_char_count_bits(version: int) -> int:
+    return 8 if version <= 9 else 16
+
+
+def qr_version_for(text: str) -> int:
+    """이 글자를 담을 수 있는 가장 작은 QR 버전 (1~10)."""
+    data = text.encode(QR_TEXT_ENCODING)
+    for version in range(QR_MIN_VERSION, QR_MAX_VERSION + 1):
+        capacity = _qr_data_capacity_bytes(version) * 8
+        needed = 4 + _qr_char_count_bits(version) + len(data) * 8
+        if needed <= capacity:
+            return version
+    raise ValueError(f"QR 로 담기에는 글자가 너무 깁니다 ({len(data)}바이트).")
+
+
+def _qr_encode_codewords(text: str, version: int) -> list[int]:
+    data = text.encode(QR_TEXT_ENCODING)
+    capacity_bits = _qr_data_capacity_bytes(version) * 8
+    bits: list[int] = []
+
+    def append(value: int, length: int) -> None:
+        for shift in range(length - 1, -1, -1):
+            bits.append((value >> shift) & 1)
+
+    append(0b0100, 4)  # 바이트 모드
+    append(len(data), _qr_char_count_bits(version))
+    for byte in data:
+        append(byte, 8)
+    if len(bits) > capacity_bits:
+        raise ValueError("QR 데이터가 버전 용량을 넘었습니다.")
+    append(0, min(4, capacity_bits - len(bits)))  # 종료 비트
+    while len(bits) % 8:
+        bits.append(0)
+    codewords = [int("".join(str(bit) for bit in bits[i : i + 8]), 2) for i in range(0, len(bits), 8)]
+    pad = (0xEC, 0x11)
+    index = 0
+    while len(codewords) < capacity_bits // 8:
+        codewords.append(pad[index % 2])
+        index += 1
+    return codewords
+
+
+def _qr_interleave(codewords: list[int], version: int) -> list[int]:
+    ecc_len, groups = _QR_M_BLOCKS[version]
+    blocks: list[list[int]] = []
+    offset = 0
+    for count, length in groups:
+        for _ in range(count):
+            blocks.append(codewords[offset : offset + length])
+            offset += length
+    eccs = [_qr_rs_remainder(block, ecc_len) for block in blocks]
+    result: list[int] = []
+    for i in range(max(len(block) for block in blocks)):
+        for block in blocks:
+            if i < len(block):
+                result.append(block[i])
+    for i in range(ecc_len):
+        for ecc in eccs:
+            result.append(ecc[i])
+    return result
+
+
+class _QrMatrix:
+    """QR 모듈 행렬 — 기능 패턴·데이터 배치·마스크를 한 곳에서 그린다."""
+
+    def __init__(self, version: int) -> None:
+        self.version = version
+        self.size = 21 + 4 * (version - 1)
+        self.modules = [[False] * self.size for _ in range(self.size)]
+        self.function = [[False] * self.size for _ in range(self.size)]
+
+    def set(self, x: int, y: int, dark: bool) -> None:
+        if 0 <= x < self.size and 0 <= y < self.size:
+            self.modules[y][x] = bool(dark)
+            self.function[y][x] = True
+
+    def draw_finder(self, cx: int, cy: int) -> None:
+        for dy in range(-1, 8):
+            for dx in range(-1, 8):
+                x, y = cx + dx, cy + dy
+                if not (0 <= x < self.size and 0 <= y < self.size):
+                    continue
+                dark = (
+                    (0 <= dx <= 6 and dy in (0, 6))
+                    or (0 <= dy <= 6 and dx in (0, 6))
+                    or (2 <= dx <= 4 and 2 <= dy <= 4)
+                )
+                self.set(x, y, dark)
+
+    def draw_alignment(self, cx: int, cy: int) -> None:
+        for dy in range(-2, 3):
+            for dx in range(-2, 3):
+                self.set(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+
+    def draw_timing(self) -> None:
+        for i in range(self.size):
+            if not self.function[6][i]:
+                self.set(i, 6, i % 2 == 0)
+            if not self.function[i][6]:
+                self.set(6, i, i % 2 == 0)
+
+    def draw_function_patterns(self) -> None:
+        self.draw_finder(0, 0)
+        self.draw_finder(self.size - 7, 0)
+        self.draw_finder(0, self.size - 7)
+        self.draw_timing()
+        positions = _QR_ALIGNMENT_POSITIONS.get(self.version, ())
+        for cy in positions:
+            for cx in positions:
+                if (cx, cy) in ((6, 6), (6, positions[-1]), (positions[-1], 6)):
+                    continue
+                self.draw_alignment(cx, cy)
+        self.draw_version()
+        self.draw_format(0)  # 자리만 잡아 둔다 (마스크를 고른 뒤 다시 그린다)
+
+    def draw_format(self, mask: int) -> None:
+        data = (_QR_ECL_BITS[QR_ECC_LEVEL] << 3) | (mask & 0x7)
+        rem = data
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        bits = ((data << 10) | rem) ^ 0x5412
+
+        def bit(index: int) -> bool:
+            return ((bits >> index) & 1) != 0
+
+        for i in range(6):
+            self.set(8, i, bit(i))
+        self.set(8, 7, bit(6))
+        self.set(8, 8, bit(7))
+        self.set(7, 8, bit(8))
+        for i in range(9, 15):
+            self.set(14 - i, 8, bit(i))
+        for i in range(8):
+            self.set(self.size - 1 - i, 8, bit(i))
+        for i in range(8, 15):
+            self.set(8, self.size - 15 + i, bit(i))
+        self.set(8, self.size - 8, True)
+
+    def draw_version(self) -> None:
+        if self.version < 7:
+            return
+        rem = self.version
+        for _ in range(12):
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+        bits = (self.version << 12) | rem
+        for i in range(18):
+            dark = ((bits >> i) & 1) != 0
+            a = self.size - 11 + i % 3
+            b = i // 3
+            self.set(a, b, dark)
+            self.set(b, a, dark)
+
+    def place_codewords(self, codewords: list[int]) -> None:
+        total = len(codewords) * 8
+        index = 0
+        right = self.size - 1
+        while right >= 1:
+            if right == 6:
+                right = 5
+            for vertical in range(self.size):
+                for j in range(2):
+                    x = right - j
+                    upward = ((right + 1) & 2) == 0
+                    y = (self.size - 1 - vertical) if upward else vertical
+                    if not self.function[y][x] and index < total:
+                        self.modules[y][x] = ((codewords[index >> 3] >> (7 - (index & 7))) & 1) != 0
+                        index += 1
+            right -= 2
+
+    def apply_mask(self, mask: int) -> None:
+        for y in range(self.size):
+            for x in range(self.size):
+                if self.function[y][x]:
+                    continue
+                if mask == 0:
+                    invert = (x + y) % 2 == 0
+                elif mask == 1:
+                    invert = y % 2 == 0
+                elif mask == 2:
+                    invert = x % 3 == 0
+                elif mask == 3:
+                    invert = (x + y) % 3 == 0
+                elif mask == 4:
+                    invert = (x // 3 + y // 2) % 2 == 0
+                elif mask == 5:
+                    invert = (x * y) % 2 + (x * y) % 3 == 0
+                elif mask == 6:
+                    invert = ((x * y) % 2 + (x * y) % 3) % 2 == 0
+                else:
+                    invert = ((x + y) % 2 + (x * y) % 3) % 2 == 0
+                if invert:
+                    self.modules[y][x] = not self.modules[y][x]
+
+
+def _qr_penalty(modules: list[list[bool]]) -> int:
+    """ISO/IEC 18004 의 마스크 페널티 점수 (낮을수록 읽기 좋다)."""
+    size = len(modules)
+    score = 0
+    rows = modules
+    cols = [[modules[y][x] for y in range(size)] for x in range(size)]
+
+    for line in list(rows) + list(cols):
+        run = 1
+        for i in range(1, size):
+            if line[i] == line[i - 1]:
+                run += 1
+            else:
+                if run >= 5:
+                    score += 3 + (run - 5)
+                run = 1
+        if run >= 5:
+            score += 3 + (run - 5)
+
+    for y in range(size - 1):
+        for x in range(size - 1):
+            if modules[y][x] == modules[y][x + 1] == modules[y + 1][x] == modules[y + 1][x + 1]:
+                score += 3
+
+    pattern_a = [True, False, True, True, True, False, True, False, False, False, False]
+    pattern_b = [False, False, False, False, True, False, True, True, True, False, True]
+    for line in list(rows) + list(cols):
+        for i in range(size - 10):
+            segment = line[i : i + 11]
+            if segment == pattern_a or segment == pattern_b:
+                score += 40
+
+    dark = sum(1 for row in modules for value in row if value)
+    total = size * size
+    k = (abs(dark * 20 - total * 10) + total - 1) // total - 1
+    if k > 0:
+        score += k * 10
+    return score
+
+
+def qr_matrix(
+    text: str, *, mask: Optional[int] = None, version: Optional[int] = None
+) -> list[list[bool]]:
+    """글자를 QR 모듈 행렬(True=검정)로 만든다. mask 를 주면 그 마스크로 고정한다."""
+    if not text:
+        raise ValueError("QR 로 만들 글자가 비었습니다.")
+    chosen = int(version or qr_version_for(text))
+    if not (QR_MIN_VERSION <= chosen <= QR_MAX_VERSION):
+        raise ValueError(f"지원하지 않는 QR 버전입니다: {chosen}")
+    codewords = _qr_interleave(_qr_encode_codewords(text, chosen), chosen)
+    best: Optional[tuple[int, list[list[bool]]]] = None
+    masks = [int(mask)] if mask is not None else list(range(8))
+    for candidate in masks:
+        matrix = _QrMatrix(chosen)
+        matrix.draw_function_patterns()
+        matrix.place_codewords(codewords)
+        matrix.apply_mask(candidate)
+        matrix.draw_format(candidate)
+        score = _qr_penalty(matrix.modules)
+        if best is None or score < best[0]:
+            best = (score, matrix.modules)
+    assert best is not None
+    return [list(row) for row in best[1]]
+
+
+def qr_png_bytes(
+    text: str,
+    *,
+    scale: int = 8,
+    border: int = 4,
+    mask: Optional[int] = None,
+    version: Optional[int] = None,
+) -> bytes:
+    """QR 을 PNG 파일 바이트로 만든다 (모듈 1개 = scale 픽셀, 테두리 border 모듈)."""
+    matrix = qr_matrix(text, mask=mask, version=version)
+    modules = len(matrix)
+    cell = max(1, int(scale))
+    margin = max(0, int(border))
+    size = (modules + margin * 2) * cell
+    white = b"\xff\xff\xff"
+    black = b"\x00\x00\x00"
+    rows: list[bytes] = []
+    for y in range(size):
+        module_y = y // cell - margin
+        row = bytearray()
+        for x in range(size):
+            module_x = x // cell - margin
+            inside = 0 <= module_y < modules and 0 <= module_x < modules
+            row += black if inside and matrix[module_y][module_x] else white
+        rows.append(b"\x00" + bytes(row))  # PNG 필터 타입 0
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + kind
+            + payload
+            + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+        )
+
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def qr_png_size(png: bytes) -> tuple[int, int]:
+    """PNG 바이트의 (가로, 세로) 픽셀 — 안내·테스트용."""
+    if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("PNG 가 아닙니다.")
+    return struct.unpack(">II", png[16:24])
+
+
+def qr_default_path(name: str = "pickle-qr") -> Path:
+    """QR PNG 를 둘 곳 — 바탕화면이 있으면 바탕화면, 없으면 임시 폴더."""
+    desktop = Path.home() / "Desktop"
+    folder = desktop if desktop.is_dir() else Path(tempfile.gettempdir())
+    safe = re.sub(r"[^0-9A-Za-z가-힣._-]+", "-", name or "pickle-qr").strip("-") or "pickle-qr"
+    return folder / f"{safe}.png"
+
+
+def qr_save_png(text: str, path: Optional[Path | str] = None, *, scale: int = 8, border: int = 4) -> Path:
+    """QR 을 PNG 파일로 저장하고 그 경로를 돌려준다 (Tk 창을 못 여는 환경의 대안)."""
+    target = Path(path) if path is not None else qr_default_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(qr_png_bytes(text, scale=scale, border=border))
+    return target
 
 
 def server_binds_all(args: Sequence[object]) -> bool:
@@ -7755,6 +8514,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         )
         self.mobile_fw_copy_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
+        # [🖥️ PC 서버 켜기] 때 백엔드 포트도 자동으로 열지 (v1.6.5 · 기본 켜짐)
+        self.auto_firewall_var = tk.BooleanVar(value=bool(self.config.get("auto_firewall", True)))
+        ttk.Checkbutton(
+            panel,
+            text="🖥️ PC 서버를 켤 때 방화벽도 자동 허용 (UAC 1회)",
+            variable=self.auto_firewall_var,
+            command=self._toggle_auto_firewall,
+        ).grid(row=8, column=0, sticky="w", pady=(8, 0))
+
     def mobile_enabled(self) -> bool:
         return bool(self.config.get("mobile_enabled"))
 
@@ -7898,6 +8666,105 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     def _copy_firewall_command(self) -> None:
         command = firewall_command(self._mobile_active_port())
         self._copy_text(command, "방화벽 명령어 (관리자 명령 프롬프트)")
+
+    # ── 백엔드 방화벽 자동 허용 · 폰 접속 QR (v1.6.5) ──
+    def auto_firewall_enabled(self) -> bool:
+        return bool(self.config.get("auto_firewall", True))
+
+    def _toggle_auto_firewall(self) -> None:
+        enabled = bool(self.auto_firewall_var.get())
+        self.config["auto_firewall"] = enabled
+        self._save_state()
+        self._append(
+            "🛡️ [PC 서버 켜기] 때 방화벽 인바운드 규칙을 "
+            + ("자동으로 확인·허용합니다." if enabled else "자동으로 허용하지 않습니다 (필요하면 [🛡️ 방화벽 허용]을 직접 누르세요)."),
+            "ok" if enabled else "info",
+        )
+
+    def _firewall_for_server(self, port: int) -> "FirewallOutcome":
+        """작업 스레드에서 [🖥️ PC 서버 켜기] 직전에 부른다 — 설정 auto_firewall 을 따른다."""
+        return ensure_backend_firewall(port, enabled=self.auto_firewall_enabled())
+
+    def _phone_url_for_port(self, port: Optional[int]) -> str:
+        """폰이 쓸 접속 주소 — 같은 와이파이(LAN) 우선, 없으면 Tailscale."""
+        if not port:
+            return ""
+        number = normalize_backend_port(port)
+        address = self.mobile_access
+        host = (address.lan[0] if address.lan else (address.tailscale[0] if address.tailscale else ""))
+        return f"http://{host}:{number}" if host else ""
+
+    def _copy_server_phone_url(self, record: "ServerProcess") -> None:
+        url = self._phone_url_for_port(record.port)
+        if not url:
+            self._append(
+                "⚠ 폰 주소를 아직 찾지 못했습니다. [🔄 주소 새로고침](모바일 리모콘 탭)을 눌러 주세요.",
+                "warn",
+            )
+            return
+        self._copy_text(url, f"{record.label} 폰 접속 주소")
+
+    def _show_server_qr(self, record: "ServerProcess") -> None:
+        url = self._phone_url_for_port(record.port)
+        if not url:
+            self._append(
+                "⚠ 폰 주소를 아직 찾지 못했습니다. [🔄 주소 새로고침](모바일 리모콘 탭)을 눌러 주세요.",
+                "warn",
+            )
+            return
+        self._show_qr_window(url, title=f"{record.label} 폰 접속")
+
+    def _show_qr_window(self, text: str, title: str = "폰 접속 주소") -> bool:
+        """QR 을 Tk 창에 그리고, 창을 못 열면 PNG 로 저장해 연다 (v1.6.5)."""
+        try:
+            matrix = qr_matrix(text)
+            cell = 6
+            margin = 4
+            size = (len(matrix) + margin * 2) * cell
+            win = tk.Toplevel(self.root)
+            win.title(f"▣ QR — {title}")
+            try:
+                win.resizable(False, False)
+            except Exception:  # pragma: no cover - 스텁
+                pass
+            canvas = tk.Canvas(win, width=size, height=size, bg="white", highlightthickness=0)
+            canvas.pack(padx=10, pady=(10, 4))
+            for y, row in enumerate(matrix):
+                for x, dark in enumerate(row):
+                    if not dark:
+                        continue
+                    x0 = (x + margin) * cell
+                    y0 = (y + margin) * cell
+                    canvas.create_rectangle(x0, y0, x0 + cell, y0 + cell, fill="black", outline="black")
+            tk.Label(win, text=text, bg="white", font=(self._mono_family(), 10, "bold")).pack(padx=10)
+            buttons = ttk.Frame(win)
+            buttons.pack(pady=(4, 10))
+            ttk.Button(
+                buttons, text="📋 주소 복사", style="Small.TButton", command=lambda: self._copy_text(text, "QR 주소")
+            ).grid(row=0, column=0, padx=(0, 4))
+            ttk.Button(
+                buttons, text="🖼 PNG 저장", style="Small.TButton", command=lambda: self._save_qr_png(text)
+            ).grid(row=0, column=1)
+            self._append(f"▣ QR 창을 열었습니다 — 폰 카메라로 비추면 {text} 로 열립니다.", "ok")
+            return True
+        except Exception as exc:
+            try:
+                path = qr_save_png(text)
+            except Exception as save_exc:  # pragma: no cover - 디스크 오류
+                self._append(f"⚠ QR 을 만들지 못했습니다: {exc} / {save_exc}", "warn")
+                return False
+            open_target(str(path))
+            self._append(f"▣ QR PNG 를 저장해 열었습니다: {path}", "ok")
+            return False
+
+    def _save_qr_png(self, text: str) -> None:
+        try:
+            path = qr_save_png(text, qr_default_path("pickle-qr"))
+        except Exception as exc:  # pragma: no cover - 디스크 오류
+            self._append(f"⚠ QR PNG 를 저장하지 못했습니다: {exc}", "warn")
+            return
+        self._append(f"🖼 QR PNG 를 저장했습니다: {path}", "ok")
+        open_target(str(path.parent))
 
     def _open_export_settings(self) -> None:
         """APK 내보낼 폴더 · 텔레그램 봇 설정 창 (v1.6.4)."""
@@ -8246,17 +9113,51 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             wraplength=RIGHT_INNER_WRAP,
         ).grid(row=1, column=0, columnspan=2, sticky="w")
 
+        # 폰 접속 주소를 카드에 그대로 보여 준다 (v1.6.5) — 복사·QR 버튼도 같이
+        phone = self._phone_url_for_port(record.port)
+        phone_label = tk.Label(
+            card,
+            text=("📱 " + phone) if phone else "📱 폰 주소를 찾는 중 — [🔄 주소 새로고침]",
+            bg=self._panel_bg(),
+            fg="#1f3a5f" if phone else "#8a6a2f",
+            font=(self._mono_family(), 8, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=RIGHT_INNER_WRAP,
+        )
+        phone_label.grid(row=2, column=0, columnspan=2, sticky="w")
+
         buttons = tk.Frame(card, bg=self._panel_bg())
-        buttons.grid(row=2, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        buttons.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        buttons.columnconfigure(0, weight=1, uniform="server-btn")
+        buttons.columnconfigure(1, weight=1, uniform="server-btn")
         open_button = ttk.Button(
             buttons, text="🌐 열기", style="Small.TButton", command=lambda r=record: self._open_server(r)
         )
-        open_button.grid(row=0, column=0)
+        open_button.grid(row=0, column=0, sticky="ew")
         stop_button = ttk.Button(
             buttons, text="■ 중지", style="Small.TButton", command=lambda r=record: self._stop_server(r)
         )
-        stop_button.grid(row=0, column=1, padx=(4, 0))
-        self._server_rows[record.key] = {"open": open_button, "stop": stop_button, "record": record}
+        stop_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        phone_copy = ttk.Button(
+            buttons,
+            text="📋 폰 주소",
+            style="Small.TButton",
+            command=lambda r=record: self._copy_server_phone_url(r),
+        )
+        phone_copy.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        qr_button = ttk.Button(
+            buttons, text="▣ QR 보기", style="Small.TButton", command=lambda r=record: self._show_server_qr(r)
+        )
+        qr_button.grid(row=1, column=1, sticky="ew", padx=(4, 0), pady=(4, 0))
+        self._server_rows[record.key] = {
+            "open": open_button,
+            "stop": stop_button,
+            "phone": phone_copy,
+            "qr": qr_button,
+            "phone_label": phone_label,
+            "record": record,
+        }
         ttk.Separator(self.servers_inner, orient="horizontal").pack(fill="x", pady=(2, 0))
 
     def _open_server(self, record: ServerProcess) -> None:
@@ -8775,6 +9676,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             job_label=label,
             log_dir=self._server_log_dir(),
             telegram=self._telegram_send,
+            firewall=self._firewall_for_server,
         )
         self.jobs.start(key, label, title, runner, mode=mode)
         self._last_runner = runner
