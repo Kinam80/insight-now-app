@@ -6060,3 +6060,295 @@ def test_disabled_and_failed_firewall_logs_point_at_the_right_fix():
     diag_text = "\n".join(line for line, _style in diagnosis)
     assert "[🛡️ 방화벽 허용]" not in diag_text  # 다른 포트(8765) 버튼을 가리키지 않는다
     assert "[🖥️ PC 서버 켜기]를 다시 누르면" in diag_text
+
+
+# ──────────────────────────────────────────────
+# v1.6.7 — 포트 중복 방지 · USB 포트 전달 · cp949 콘솔
+# ──────────────────────────────────────────────
+
+
+class VersionProc:
+    """poll() 이 정상(0)인 가짜 서버 프로세스 — 재사용 테스트에서 새 서버가 뜨면 안 된다."""
+
+    pid = 5_000_001
+    returncode = 0
+    stdout = iter(())
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+
+def test_backend_port_state_uses_health_to_tell_our_server_from_another_program():
+    """포트가 열려 있어도 /health 가 200 이면 '우리 서버', 아니면 '다른 프로그램' (v1.6.7)."""
+    assert str(pl.APP_VERSION) == "1.6.7"
+    assert pl.backend_port_state(8000, listen=lambda _p: False) == pl.BACKEND_PORT_FREE
+
+    seen: list[str] = []
+
+    def health(url: str) -> int:
+        seen.append(url)
+        return 200
+
+    assert pl.backend_port_state(8000, listen=lambda _p: True, status=health) == pl.BACKEND_PORT_RUNNING
+    assert seen == ["http://127.0.0.1:8000/health"]
+
+    assert pl.backend_port_state(8000, listen=lambda _p: True, status=lambda _u: None) == pl.BACKEND_PORT_BUSY
+    assert pl.backend_port_state(8000, listen=lambda _p: True, status=lambda _u: 500) == pl.BACKEND_PORT_BUSY
+
+
+def test_backend_port_state_talks_to_a_real_local_http_server():
+    """실제 소켓·HTTP 로도 '이미 도는 서버'를 알아본다 (프록시 설정과 무관)."""
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - http.server 규약
+            if self.path == "/health":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *_args):  # 테스트 출력을 조용히
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert pl.port_is_listening(port) is True
+        assert pl.http_status_code(f"http://127.0.0.1:{port}/health") == 200
+        assert pl.backend_port_state(port) == pl.BACKEND_PORT_RUNNING
+        assert pl.backend_port_state(port, status=lambda _u: None) == pl.BACKEND_PORT_BUSY
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert pl.backend_port_state(port) == pl.BACKEND_PORT_FREE
+
+
+def _reuse_step(port: int = 8000) -> "pl.Step":
+    return pl.Step(
+        kind="serve",
+        title="백엔드 서버 실행 (uvicorn main:app)",
+        args=["py", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", str(port)],
+        server_name="AI 소설 스튜디오",
+        server_port=port,
+        server_key="ai-novel-st",
+        phone_hint=False,
+        reuse_if_running=True,
+        adb_reverse=False,
+    )
+
+
+def _serve_runner(monkeypatch, tmp_path, *, spawn):
+    servers = pl.ServerManager(spawn=spawn, port_free=lambda _p: True)
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([_reuse_step()], tmp_path, events.append, servers=servers)
+    return runner, servers, events
+
+
+def test_backend_serve_reuses_the_server_already_running_on_the_port(monkeypatch, tmp_path):
+    """이미 /health 가 200 인 서버가 있으면 새 uvicorn 을 띄우지 않는다 (WinError 10048 방지)."""
+    monkeypatch.setattr(pl, "port_is_listening", lambda *_a, **_k: True)
+    monkeypatch.setattr(pl, "http_status_code", lambda *_a, **_k: 200)
+    spawned: list[object] = []
+
+    runner, servers, events = _serve_runner(
+        monkeypatch, tmp_path, spawn=lambda args, cwd, log_path=None: spawned.append(args)
+    )
+    runner.start()
+    runner.join(10)
+
+    assert not runner.is_alive()
+    assert runner.ok is True
+    assert spawned == []  # 새 서버를 켜지 않았다
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("이미 포트 8000에서 서버가 정상 실행 중입니다 — 새로 켜지 않고 기존 서버를 그대로 사용합니다" in line for line in logs)
+    running = servers.snapshot()
+    assert len(running) == 1 and running[0].external is True and running[0].port == 8000
+
+
+def test_backend_serve_reports_another_program_holding_the_port(monkeypatch, tmp_path):
+    """포트는 열렸는데 /health 가 없으면 '다른 프로그램' 충돌로 분명히 멈춘다."""
+    monkeypatch.setattr(pl, "port_is_listening", lambda *_a, **_k: True)
+    monkeypatch.setattr(pl, "http_status_code", lambda *_a, **_k: None)
+    spawned: list[object] = []
+
+    runner, _servers, events = _serve_runner(
+        monkeypatch, tmp_path, spawn=lambda args, cwd, log_path=None: spawned.append(args)
+    )
+    runner.start()
+    runner.join(10)
+
+    assert runner.ok is False
+    assert spawned == []
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("포트 8000를 다른 프로그램이 사용 중입니다" in line for line in logs)
+
+
+def test_adb_reverse_port_forwards_the_port_to_a_usb_device():
+    """USB 기기가 보이면 adb reverse tcp:PORT tcp:PORT 를 부른다 (여러 대면 -s 로 하나씩)."""
+    calls: list[list[str]] = []
+
+    ok, message = pl.adb_reverse_port(
+        8000,
+        devices_fn=lambda: ([{"serial": "R3CT90ABCDE", "state": "device"}], ""),
+        run_fn=lambda args: (calls.append(list(args)) or (0, "")),
+    )
+    assert ok is True and "8000" in message
+    assert calls == [["adb", "reverse", "tcp:8000", "tcp:8000"]]
+
+    calls.clear()
+    ok, _message = pl.adb_reverse_port(
+        8000,
+        devices_fn=lambda: (
+            [{"serial": "A1", "state": "device"}, {"serial": "B2", "state": "device"}],
+            "",
+        ),
+        run_fn=lambda args: (calls.append(list(args)) or (0, "")),
+    )
+    assert ok is True
+    assert calls == [
+        ["adb", "-s", "A1", "reverse", "tcp:8000", "tcp:8000"],
+        ["adb", "-s", "B2", "reverse", "tcp:8000", "tcp:8000"],
+    ]
+
+
+def test_adb_reverse_skips_quietly_without_a_usb_device_or_adb():
+    calls: list[list[str]] = []
+    runner = lambda args: (calls.append(list(args)) or (0, ""))
+
+    ok, message = pl.adb_reverse_port(8000, devices_fn=lambda: ([], ""), run_fn=runner)
+    assert ok is False and "기기가 없습니다" in message
+    ok, message = pl.adb_reverse_port(
+        8000, devices_fn=lambda: ([{"serial": "Z9", "state": "unauthorized"}], ""), run_fn=runner
+    )
+    assert ok is False and "기기가 없습니다" in message
+    ok, message = pl.adb_reverse_port(
+        8000, devices_fn=lambda: ([], "adb(Android platform-tools)가 설치되어 있지 않습니다."), run_fn=runner
+    )
+    assert ok is False and "adb" in message
+    assert calls == []  # 하나도 실행하지 않았다
+
+
+def test_backend_serve_logs_the_usb_forward_once_the_server_is_up(monkeypatch, tmp_path):
+    """서버가 뜨면 USB 기기 확인 → adb reverse, 성공하면 한 줄로 알려 준다 (실패해도 서버는 그대로)."""
+    monkeypatch.setattr(pl, "detect_access_addresses", lambda *_a, **_k: pl.AccessAddress(lan=("192.168.0.17",)))
+    monkeypatch.setattr(
+        pl, "backend_diagnosis_lines", lambda *_a, **_k: [("🩺 진단: 테스트", "info")]
+    )
+    forwarded: list[int] = []
+    monkeypatch.setattr(pl, "adb_reverse_port", lambda port, **_k: (forwarded.append(int(port)) or (True, "ok")))
+
+    step = _reuse_step()
+    step.adb_reverse = True
+    step.phone_hint = True
+    servers = pl.ServerManager(spawn=lambda args, cwd, log_path=None: StreamingProc(), port_free=lambda _p: True)
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([step], tmp_path, events.append, servers=servers)
+    # 포트가 비어 있으니 새로 켜는 길로 간다
+    monkeypatch.setattr(pl, "backend_port_state", lambda *_a, **_k: pl.BACKEND_PORT_FREE)
+    runner.start()
+    runner.join(10)
+
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert forwarded == [8000]
+    assert any("🔌 USB 포트 전달 완료: 폰 앱에서 http://127.0.0.1:8000 로도 바로 연결됩니다" in line for line in logs)
+    assert any("USB 케이블 연결 시: http://127.0.0.1:8000" in line for line in logs)
+    assert any(line.startswith("📱 폰에서 접속: http://192.168.0.17:8000") for line in logs)
+
+
+def test_backend_project_mode_is_stored_as_pc_server(tmp_path):
+    """[🖥️ PC 서버 켜기] 로 실행한 ai-novel-st 는 목록에 'backend' 로 남는다 (v1.6.7)."""
+    assert pl.PROJECT_MODE_LABELS["backend"] == "🖥️ PC 서버"
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    assert pl.recorded_mode("web", spec) == "backend"
+    assert pl.recorded_mode("android", spec) == "android"
+    assert pl.recorded_mode("web", pl.REPO_BY_KEY["quick-life-tools"]) == "web"
+
+    config: dict[str, object] = {}
+    projects = pl.record_project(
+        config, name=spec.label, slug=spec.slug, target_dir=str(tmp_path), mode="backend"
+    )
+    assert projects[0]["mode"] == "backend"
+
+    repo = tmp_path / "ai-novel-st"
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    steps = pl.project_steps({"slug": spec.slug, "target_dir": str(tmp_path), "mode": "backend"})
+    server = next(step for step in steps if step.kind == "serve")
+    assert server.reuse_if_running is True
+    assert server.adb_reverse is True
+
+
+def test_cli_self_test_survives_a_cp949_console(monkeypatch, tmp_path):
+    """한글 윈도우 콘솔(cp949)에서 ⚪·❌ 를 찍다 UnicodeEncodeError 로 죽지 않는다 (v1.6.7)."""
+    import io
+
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp949", errors="strict", newline="")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setattr(pl.sys, "stdout", stream)
+    monkeypatch.setattr(pl.sys, "stderr", stream)
+    monkeypatch.setattr(pl, "resolve_config_path", lambda *_a, **_k: tmp_path / "config.json")
+    monkeypatch.setattr(pl, "auto_watch_log_path", lambda *_a, **_k: tmp_path / "auto_watch.log")
+    monkeypatch.setattr(pl, "detect_access_addresses", lambda *_a, **_k: pl.AccessAddress())
+    monkeypatch.setattr(pl, "env_probes", lambda: [])
+
+    assert pl.cli_self_test() == 0
+    stream.flush()
+    text = raw.getvalue().decode("cp949", "replace")
+    assert "피클 원클릭 설치·실행기" in text
+    assert "프로젝트" in text
+
+
+def test_console_print_falls_back_when_a_stream_cannot_reconfigure():
+    """reconfigure 가 없는 스트림도 대체 출력으로 넘긴다 (기호는 ? 로)."""
+
+    class StrictStream:
+        encoding = "cp949"
+
+        def __init__(self) -> None:
+            self.written = ""
+
+        def write(self, text: str) -> None:
+            text.encode("cp949")  # ⚪ 같은 기호는 여기서 UnicodeEncodeError
+            self.written += text
+
+        def flush(self) -> None:
+            pass
+
+    stream = StrictStream()
+    pl.console_print("상태 ⚪ 미연결", file=stream)
+    assert stream.written.startswith("상태 ? 미연결")
+
+
+def test_gui_shows_a_reused_server_card_with_phone_url_and_qr(tmp_path, monkeypatch):
+    """이미 돌던 서버를 재사용할 때도 [실행 중인 서버] 카드(폰 주소·QR)가 그대로 생긴다 (v1.6.7)."""
+    app, _projects = _gui_with_projects(tmp_path, monkeypatch)
+    monkeypatch.setattr(pl, "port_is_listening", lambda *_a, **_k: True)
+    app.mobile_access = pl.AccessAddress(lan=("192.168.0.17",))
+    record = app.servers.attach("ai-novel-st", port=8000, name="AI 소설 스튜디오")
+
+    app._refresh_servers()
+    row = app._server_rows["ai-novel-st"]
+    assert record.external is True
+    assert row["phone_label"].cget("text") == "📱 http://192.168.0.17:8000"
+    assert "QR" in row["qr"].cget("text")
+
+    # 재사용한 서버의 [■ 중지]는 목록에서만 뺀다 — 남의 프로세스를 죽이지 않는다
+    app._stop_server(record)
+    assert "목록에서 뺐습니다" in app.log.content
+    assert "ai-novel-st" not in app.servers.snapshot()
