@@ -11,10 +11,12 @@ v1.6.0 부터는 **사무실 PC 의 24시간 서버(`office-server-v2`) 상태**
 v1.6.1 부터는 **오른쪽 칸이 3개 탭**으로 접혀 어떤 해상도에서도 창이 잘리지 않고, **아래 검은 로그창**이 늘 보입니다.
 v1.6.2 부터는 **[📁 내 프로젝트] 카드의 [✕] 버튼이 오른쪽으로 잘리지 않고**, 카드 폭에 맞춰 4개 버튼이 나란히 들어옵니다.
 v1.6.3 부터는 **`mobile_app/` 처럼 저장소 안 하위 폴더에 Flutter 앱이 있어도 폰에 설치**되고, **직접 입력한 저장소도 안에 Flutter 앱이 있으면 APK 설치**까지 됩니다.
+v1.6.4 부터는 **`backend/`(FastAPI) 백엔드 서버를 [🖥️ PC 서버 켜기] 한 번으로** 켜고, **서버마다 로그 탭**이 따로 생겨 여러 서버를 동시에 켜도 **로그가 섞이지 않습니다**. **USB 없이 [📦 공유용 APK 만들기]**(바탕화면·지정 폴더로 내보내기, 원하면 **텔레그램 전송**)가 추가되고, **폰에서 PIN 화면이 안 되던 문제**(입력칸·쿠키·방화벽)를 고쳤습니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.6.3**
+- 현재 버전: **v1.6.4**
+  - v1.6.4: **로컬 백엔드 서버 원클릭 · 서버별 로그 탭 · 공유용 APK · 모바일 리모콘 수정** — ① `backend/main.py`·`start_server.bat` 가 있는 저장소(AI 소설 스튜디오)는 **[🖥️ PC 서버 켜기 (:_8000_)]** 한 번으로 `.venv` 확인 → 패키지 설치 → `uvicorn main:app --host 0.0.0.0 --port 8000` 을 **명령 창 없이** 실행하고, `http://127.0.0.1:8000/docs` 와 **폰 앱 연결 주소(`http://100.x.x.x:8000`)** 를 로그에 알려 줍니다. ② 하단 로그 헤더에 **[📋 작업 로그] + 서버마다 [● 이름 :포트]** 탭(각 500줄 링버퍼)이 생겨 **git·빌드 로그와 서버 로그가 섞이지 않고**, 탭을 눌러 그 서버 로그만 봅니다(끝난 서버는 `[○ …]` + `✕` 로 닫기). ③ **[📦 공유용 APK 만들기]** — USB 폰 없이 APK 를 빌드해 바탕화면(또는 지정 폴더)에 `프로젝트명_YYYYMMDD_HHMM.apk` 로 복사하고 탐색기로 보여 주며, 설정에 **텔레그램 봇 토큰·채팅 ID**를 넣어 두면 `sendDocument` 로 자동 전송합니다(50MB 제한). ④ **폰 PIN 화면 수정** — PIN 입력칸을 폰 키보드가 뜨는 `type=tel`+`inputmode=numeric` 로 바꾸고, **쿠키가 막힌 브라우저에서도 로그인되도록 Bearer 토큰**을 함께 쓰며, 연결 실패 안내 배너와 **[🛡️ 방화벽 허용(관리자)]** 버튼을 넣었습니다.
   - v1.6.3: **`mobile_app/` 하위 Flutter 앱 설치 · 직접 입력 저장소 폰 설치** — Flutter 폴더를 `spec.project_dir` 한 곳만 보던 것을 **저장소 안 탐색**으로 바꿨습니다. 저장소 루트에 `pubspec.yaml` 이 없어도 **1단계 하위 폴더(예: `mobile_app/`)에 `pubspec.yaml` + `android/` 가 있으면 그 폴더에서 APK 를 빌드**합니다. **[AI 소설 스튜디오]** `Kinam80/ai-novel-st` 프리셋을 넣었고(앱 `mobile_app`, 패키지 `kr.kwon.ai_novel_studio`, 백엔드 `backend`), **[직접 입력 · 다른 GitHub 저장소]** 도 저장소 이름만 보고 "웹앱"으로 막지 않고 **clone/pull 뒤 Flutter 앱을 찾아 설치**합니다(없으면 이유를 안내). 이 프로젝트는 `web/` 폴더가 없어 [PC 웹] 대신 [폰 설치]만 안내합니다.
   - v1.6.0: **사무실 서버 모니터링** — `office-server-v2` 의 `/health`(30초 주기)와 Render 예비 서버를 확인해 **🟢 정상 · 🟡 시작 중 · 🔴 끊김(사유 포함) · ⚪ 미연결** 로 보여 줍니다. 사무실 서버가 보내는 **하트비트**(`POST /api/office-heartbeat`)로 Quick Tunnel 주소가 바뀌어도 대시보드 링크를 자동으로 갱신하고, API 키가 있으면 **서버 재시작 수·터널 사유·업데이트 상태**까지 보고 **[🔄 사무실 업데이트 지시]** 로 원격 업데이트를 요청할 수 있습니다. PC 화면과 폰 리모콘 양쪽에 있습니다.
   - v1.5.0: **모바일 웹 리모콘** — PC 안에 작은 웹 서버를 띄워(표준 라이브러리, 추가 설치 없음) **폰 브라우저에서 PIN 로그인 후** 프로젝트 실행·서버 열기·로그 보기·작업 중지·런처 업데이트를 할 수 있습니다. 개발 서버(Vite·Flutter web)는 `0.0.0.0` 에 바인딩돼 **5G/LTE 폰에서도 실제로 열리고**, Tailscale 주소(`100.x.x.x`)와 PIN 을 PC 화면에서 한눈에 보고 복사할 수 있습니다.
@@ -60,6 +62,9 @@ v1.6.3 부터는 **`mobile_app/` 처럼 저장소 안 하위 폴더에 Flutter �
 | 🌐 **PC 웹으로 바로 실행** | 안드로이드 앱이 안 돌아가는 PC에서도 바로 확인. 개발 서버를 **백그라운드로** 띄우고, **서버 로그에 찍힌 실제 주소**를 그대로 브라우저로 엽니다 |
 | 🔄 **최신 코드만 받기** | 처음이면 `git clone --depth 1`, 이미 받았으면 `git pull --ff-only` |
 | 🛠️ **환경 점검** | `git`·`python`·`flutter`·`adb`·`node` 설치 여부를 ✅/❌ 로 보여 주고, 없으면 설치 주소를 알려 줍니다 |
+| 🖥️ **PC 서버 켜기 (:8000)** | `backend/`(FastAPI) 가 있는 프로젝트는 이 버튼 글자가 바뀝니다. `.venv` 확인 → `pip install -r requirements.txt` → `uvicorn main:app` 을 **백그라운드로** 실행하고 `…/docs` 주소와 폰 앱 연결 주소를 알려 줍니다 → [9. 로컬 백엔드 서버](#9-로컬-백엔드-서버-원클릭-v164) |
+| 📦 **공유용 APK 만들기** | USB 폰 없이 APK 를 만들어 바탕화면·지정 폴더로 복사하고 탐색기로 보여 줍니다(원하면 텔레그램 전송) → [11. 공유용 APK](#11-공유용-apk-만들기--텔레그램-v164) |
+| ⚙ **내보내기 설정** | APK 저장 폴더 · 텔레그램 봇 토큰 · 채팅 ID 를 저장합니다 |
 | 🔄 **런처 업데이트** (오른쪽 위) | 이 실행기 자체를 GitHub의 최신 버전으로 바꿉니다 |
 | 📱 **모바일 리모콘** (오른쪽) | 폰에서 조작할 수 있게 작은 웹 서버를 켭니다(기본 켜짐). **접속 주소 · PIN · 복사 버튼**이 여기에 있습니다 → [7. 모바일 리모콘](#7-모바일-리모콘--집-밖에서-폰으로-v150) |
 | 🏢 **사무실 서버** (오른쪽) | 사무실 PC 의 `office-server-v2` 상태(🟢/🟡/🔴/⚪) · Render 예비 · **[🔍 지금 점검]** · **[🔄 사무실 업데이트 지시]** → [8. 사무실 서버 상태 보기](#8-사무실-서버-상태-보기--원격-업데이트-v160) |
@@ -71,6 +76,7 @@ v1.6.3 부터는 **`mobile_app/` 처럼 저장소 안 하위 폴더에 Flutter �
 - **프로젝트 폴더 열기** — 내려받은 소스 폴더를 탐색기로 엽니다.
 - **■ 중지** — 진행 중인 빌드·설치를 자식 프로세스까지 정리하고 멈춥니다. **이미 떠 있는 웹 서버는 멈추지 않습니다** (서버는 [실행 중인 서버] 목록에서 하나씩 멈춥니다).
 - **F5** 기기 새로고침 · **Esc** 중지
+- **📋 작업 로그 / ● 서버 탭** (로그 헤더) — 서버를 켜면 서버마다 칩이 생깁니다. 선택한 탭의 로그만 검은 창에 보이고, **[지우기]** 는 지금 보고 있는 탭만 지웁니다 → [10. 서버별 로그 탭](#10-서버별-로그-탭-v164)
 
 작업 폴더(기본 `C:\dev`) 아래에 저장소 이름으로 폴더가 만들어집니다.
 
@@ -331,6 +337,7 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 | **자동 감시 켜기/끄기** | GitHub 새 커밋 자동 배포 on/off |
 | 🏢 **사무실 서버** 카드 | 사무실 서버 상태 · 🔍 지금 점검 · 🔄 업데이트 지시 (v1.6.0) |
 | **작업 모두 중지** / **런처 업데이트** | 진행 중인 작업 중지 / 실행기 자체 업데이트 |
+| 🖥️ **PC 서버** | `backend/` 가 있는 프로젝트(AI 소설 스튜디오)는 [🌐 PC 웹] 대신 이 버튼으로 **로컬 백엔드 서버**를 켭니다 (v1.6.4) |
 | **실행 로그** | PC 화면과 같은 로그를 2.5초마다 자동 갱신 |
 
 ### 3단계 연결 (처음 한 번만)
@@ -345,6 +352,9 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 - 주소·PIN 은 카드의 **[📋 주소 복사] / [📋 PIN 복사]** 로 복사해 둘 수 있습니다.
 - 폰 브라우저 메뉴에서 **홈 화면에 추가**를 하면 앱처럼 열립니다.
 - 윈도우 방화벽이 물으면 **개인 네트워크**에서 파이썬 허용을 눌러 주세요.
+- **[🛡️ 방화벽 허용]** (모바일 리모콘 탭, v1.6.4) — 관리자 권한 창(UAC)을 띄워 **TCP 8765 인바운드**를 한 번에 열어 줍니다.
+  관리자 권한을 못 쓰는 상황이면 **[📋 명령 복사]** 로 아래 한 줄을 **관리자 명령 프롬프트**에 붙여넣으세요.
+  `netsh advfirewall firewall add rule name="Pickle Launcher Remote 8765" dir=in action=allow protocol=TCP localport=8765`
 
 ### 보안
 
@@ -358,13 +368,24 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 - PIN 은 `config.json` 에 저장됩니다(윈도우 외 환경에서는 파일 권한 `600`). **이 파일을 남에게 보내지 마세요.**
 - 인터넷에 그대로 노출되는 공유기 포트포워딩보다 **Tailscale(사설 VPN)** 사용을 권합니다.
 
-### 폰에서 서버가 안 열릴 때
+### 폰에서 PIN 화면이 안 되거나 페이지가 안 열릴 때 (v1.6.4 보강)
+
+**PC 브라우저에서는 되는데 폰에서만 안 되는 경우**, 위에서부터 확인하세요.
+
+1. **윈도우 방화벽** — 가장 흔한 원인입니다. 모바일 리모콘 탭의 **[🛡️ 방화벽 허용]** 을 누르고 UAC 창에서 **예**.
+   (또는 **[📋 명령 복사]** → 관리자 명령 프롬프트에 붙여넣기)
+2. **주소가 실제 포트인지** — 8765 가 다른 프로그램에 잡혀 있으면 리모콘은 **8766·8767** 로 뜹니다.
+   화면에 보이는 주소를 그대로 쓰세요(v1.6.4 부터 화면·복사 주소가 **실제로 열린 포트**를 따릅니다).
+3. **같은 네트워크인지** — 폰과 PC 가 같은 Wi-Fi 이거나, 둘 다 **같은 Tailscale 계정**으로 로그인(`tailscale status`).
+4. **PIN 입력칸** — v1.6.4 부터 `type=tel` + `inputmode=numeric` 이라 **폰 숫자 키보드가 바로 올라오고**, 카드 아무 곳이나 눌러도 입력칸에 초점이 갑니다.
+5. **페이지가 하얗게 멈출 때** — 화면 아래에 빨간 배너(*PC 와 연결이 끊겼습니다*)와 접속 주소가 뜹니다. 브라우저를 새로고침(`↓ 당겨서 새로고침`)해 보세요.
+6. **로그인이 자꾸 풀릴 때** — 폰 브라우저가 쿠키를 막아도 되도록 v1.6.4 부터 **Bearer 토큰**을 함께 씁니다(탭을 닫으면 다시 PIN).
+   시크릿 모드·앱 내 브라우저(카카오톡 인앱 등)보다 **Chrome·Safari** 를 권합니다.
+7. PC 에서 `python pickle_launcher.py --mobile-info` 를 실행하면 **현재 PIN 과 접속 주소**를 콘솔에 보여 줍니다.
 
 - **모바일 리모콘이 켜져 있는 동안** 실행한 서버만 `0.0.0.0` 에 바인딩됩니다
   (Vite `--host 0.0.0.0`, Flutter `--web-hostname 0.0.0.0`). 그 전에 띄운 서버는 PC 안에서만 열리므로
   폰 화면에 *"PC 에서 이 서버를 다시 실행하면 폰에서도 열립니다"* 안내가 뜹니다 → **[🌐 PC 웹]** 을 한 번 더 누르세요.
-- 폰과 PC 가 **같은 Tailscale 계정**인지 확인하세요 (`tailscale status`).
-- PC 에서 `python pickle_launcher.py --mobile-info` 를 실행하면 **현재 PIN 과 접속 주소**를 콘솔에 보여 줍니다.
 
 ---
 
@@ -435,7 +456,84 @@ PIN 으로 로그인한 폰 화면 맨 위에 **🏢 사무실 서버** 카드�
 
 ---
 
-## 9. 설정이 저장되는 곳
+## 9. 로컬 백엔드 서버 원클릭 (v1.6.4)
+
+`backend/main.py`(FastAPI) 같은 **이 PC에서 도는 서버**가 있는 저장소는 탐색기·터미널 없이 켭니다.
+
+### 어떤 프로젝트에 되나
+
+- **[AI 소설 스튜디오]** (`Kinam80/ai-novel-st`) — `backend/main.py` + `backend/start_server.bat`, 포트 `8000`
+- **직접 입력한 저장소**라도, 받아 둔 폴더 안에 `backend/`(또는 `server/`·`api/`) 아래 `main.py`·`app.py`·`start_server.bat` 이 있으면 자동으로 인식합니다
+- 웹 화면(`web/`)이 없어도 됩니다. 그런 프로젝트는 오른쪽 위 버튼 글자가 **`🖥️  PC 서버 켜기 (:8000)`** 으로 바뀝니다
+
+### 누르면 하는 일
+
+1. 최신 코드 받기 (`git fetch` → `checkout -f -B main` → `reset --hard origin/main`)
+2. `backend/` 안에 **`.venv` 가 없으면** 만들고 `requirements.txt` 를 설치합니다 (`start_server.bat` 과 같은 동작)
+   - 이미 `.venv` 가 있으면 **만들기·설치를 건너뜁니다** (`↷ … 이미 있어 건너뜁니다`)
+3. `…\.venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000` 을 **명령 창 없이 백그라운드로** 실행
+   - 서버의 stdout/stderr 는 **[● AI 소설 스튜디오 :8000]** 로그 탭으로 그대로 흘러갑니다
+4. 로그에 이렇게 알려 줍니다
+
+```
+✔ AI 소설 스튜디오 서버가 포트 8000에서 실행 중입니다 — [실행 중인 서버] 목록에서 열거나 멈출 수 있고, 다른 프로젝트도 지금 함께 실행할 수 있습니다.
+📱 폰 앱 연결 주소: http://100.101.102.103:8000
+   ↳ 이 PC 에서는 http://127.0.0.1:8000/docs 로 API 문서를 볼 수 있습니다.
+```
+
+- 브라우저에서 <http://127.0.0.1:8000/docs> 를 열면 **API 문서**가 나옵니다. **[🌐 브라우저 열기]** 버튼도 이 주소를 기억합니다.
+- 폰 앱(AI 소설 스튜디오)의 **서버 주소** 칸에 `http://100.x.x.x:8000` (Tailscale) 또는 `http://192.168.x.x:8000` (같은 Wi-Fi)을 넣으면 됩니다.
+- **끄기** — [📁 내 프로젝트] 탭 아래 **[🌐 실행 중인 서버]** 의 **[■ 중지]**, 또는 같은 버튼을 다시 눌러 새로 켜기.
+- `.venv` 가 있는데 패키지가 빠져 서버가 바로 죽으면, 로그에 그대로 오류가 남고 안내에 `.venv\Scripts\python.exe -m pip install -r requirements.txt` 가 나옵니다.
+
+> **참고** — `ai-novel-st` 백엔드는 집 PC 의 **Ollama**(`ollama serve`)를 씁니다. 서버는 켜지지만 소설 생성은 Ollama 가 켜져 있어야 됩니다.
+
+---
+
+## 10. 서버별 로그 탭 (v1.6.4)
+
+여러 서버를 동시에 켜면 예전에는 하단 한 칸에 `git`·빌드·서버 출력이 **뒤섞였습니다.** 이제 탭으로 나뉩니다.
+
+| 칩 | 내용 |
+|---|---|
+| `[📋 작업 로그]` | git·adb·빌드 진행 상황과 요약 (예전의 전체 로그) |
+| `[● 이름 :포트]` | **그 서버의 출력만** (실행 중 = ●) |
+| `[○ 이름 :포트]` | 끝난 서버 (옆의 **✕** 로 탭을 닫습니다) |
+
+- 탭마다 **최근 500줄**을 따로 기억합니다. 탭을 바꾸면 그 서버의 최근 로그가 바로 그려집니다.
+- 서버를 새로 켜면 칩이 생기고, 자동 감시·폰 리모콘으로 켠 서버도 같은 방식으로 쌓입니다.
+- 칩이 많아지면 **[‹ ›]** 로 옆으로 밀어 봅니다 (줄바꿈·겹침 없음). **[지우기]** 는 **지금 보고 있는 탭만** 지웁니다.
+- 서버 탭은 **프로젝트 열쇠**로 묶여, 같은 프로젝트를 다시 켜면 같은 탭에 이어서 쌓입니다.
+
+---
+
+## 11. 공유용 APK 만들기 · 텔레그램 (v1.6.4)
+
+폰을 USB 로 연결하지 않아도 **APK 파일 하나**를 만들어 폴더에 내보냅니다. 카카오톡·메일·USB 로 보내 폰에서 설치하면 됩니다.
+
+1. [📦 **공유용 APK 만들기**] — 최신 코드 → `flutter clean` → `flutter pub get` → `flutter build apk --release`
+2. 빌드가 끝나면 **바탕화면**(또는 설정한 폴더)에 **`프로젝트명_YYYYMMDD_HHMM.apk`** 로 복사합니다
+   - 예) `AI_소설_스튜디오_20261206_2310.apk`
+   - 같은 분에 두 번 만들면 `…_2.apk` 로 비켜 저장합니다 (덮어쓰지 않음)
+3. 탐색기에서 **그 파일을 선택한 채로** 폴더를 열어 줍니다
+4. **[⚙ 내보내기 설정]** — 저장 폴더를 바꾸고, 텔레그램 전송을 켜고 끕니다
+
+### 텔레그램으로 자동 전송 (선택)
+
+| 항목 | 어디서 |
+|---|---|
+| **봇 토큰** | 텔레그램에서 `@BotFather` → `/newbot` → 받은 토큰 (`123456789:AA…`) |
+| **채팅 ID** | `@userinfobot` 에게 말을 걸면 알려 주는 숫자 (`777…`) — 단체방이면 `-100…` |
+
+- 설정에서 **[만든 APK 를 텔레그램으로도 보내기]** 를 켜 두면, 복사가 끝난 뒤 `sendDocument` 로 APK 를 보냅니다.
+- 봇에게 **먼저 `/start`** 를 보내야 합니다(안 하면 `400 chat not found`).
+- **50MB 제한** — 봇 API 한도를 넘으면 보내지 않고, 파일은 폴더에 그대로 두고 로그에 이유를 남깁니다.
+- 토큰·채팅 ID 는 `config.json` 에 저장됩니다. **이 파일을 남에게 보내지 마세요.**
+- 전송이 실패해도 **APK 는 이미 폴더에 저장돼 있습니다** (로그에 ⚠ 로 이유가 나옵니다).
+
+---
+
+## 12. 설정이 저장되는 곳
 
 | 상황 | 위치 |
 |---|---|
@@ -443,14 +541,14 @@ PIN 으로 로그인한 폰 화면 맨 위에 **🏢 사무실 서버** 카드�
 | 실행기 옆에 `config.json` 이 있으면 | 그 파일 (USB에 담아 쓰는 portable 모드) |
 | 직접 지정 | 환경변수 `PICKLE_LAUNCHER_CONFIG` 에 파일 경로 |
 
-저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)** · **모바일 리모콘(`mobile_enabled` · `mobile_port` · `mobile_pin`)** · **사무실 서버(`office_server_url` · `office_api_key` · `office_render_url` · `office_poll_interval_sec`)**.
+저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)** · **모바일 리모콘(`mobile_enabled` · `mobile_port` · `mobile_pin`)** · **사무실 서버(`office_server_url` · `office_api_key` · `office_render_url` · `office_poll_interval_sec`)** · **APK 내보내기(`apk_export_dir` · `apk_export_telegram` · `telegram_bot_token` · `telegram_chat_id`)**.
 
-> `office_api_key` 는 사무실 서버의 관리자 키입니다. `config.json` 을 남에게 보내지 마세요.
+> `office_api_key`(사무실 서버 관리자 키) · `mobile_pin`(폰 접속 PIN) · `telegram_bot_token`(텔레그램 봇 토큰)이 들어 있습니다. `config.json` 을 남에게 보내지 마세요.
 화면 아래 로그 첫 줄에 실제 설정 파일 경로가 표시됩니다.
 
 ---
 
-## 10. 개발자용
+## 13. 개발자용
 
 ```bash
 # 화면 없이 환경만 점검 (모바일 접속 주소·PIN 포함)
@@ -460,7 +558,9 @@ python pickle_launcher.py --mobile-info
 python pickle_launcher.py --version
 
 # 로직 테스트 (화면 불필요) — 기존 + 사무실 서버 모니터링
-python3 -m pytest app/tests/test_pickle_launcher.py tools/pickle-launcher/tests/test_pickle_launcher_office.py -q
+python3 -m pytest app/tests/test_pickle_launcher.py tools/pickle-launcher/ -q
+# 폰 화면(390x844 터치) 실제 브라우저 검사까지 (playwright 가 있을 때만 실행)
+pip install playwright && playwright install chromium
 ```
 
 코드 구조는 `pickle_launcher.py` 한 파일 안에서
@@ -476,6 +576,7 @@ python3 -m pytest app/tests/test_pickle_launcher.py tools/pickle-launcher/tests/
 9. **모바일 리모콘** — `MobilePinStore`(PIN) · `MobileRemoteServer`/`RemoteRouter`(http.server) · `PinGuard`(브루트포스 잠금) · `RemoteSessions`(세션 토큰) · `LogBuffer` · `detect_access_addresses`/`phone_url`(Tailscale·LAN 주소) · `mobile_html`(폰 화면 한 장) · `LauncherRemoteBridge`(HTTP 스레드 ↔ Tk 스레드)
 10. **사무실 서버 모니터링 (v1.6.0)** — `OfficeMonitor`(주기 확인·백그라운드 스레드·상태 스냅샷) · `office_state_from_health`(🟢/🟡/🔴 판정) · `http_json_request` · `OfficeHeartbeatReceiver`(하트비트 수신) · `normalize_office_url`/`office_heartbeat_url`
 11. **화면** — `LauncherApp` (tkinter). 오른쪽은 `_build_right_panel`(1줄 요약 + `ttk.Notebook` 3탭), 창 크기는 `fit_window_size` / `fit_window_geometry`(화면 밖으로 나가지 않게) · `_ensure_log_visible`(뜨고 나서 로그 높이 확인) 가 맡습니다. 스크롤 목록은 `_make_scroll_area` / `_sync_canvas_width`(캔버스 폭에 안쪽 프레임 폭을 맞춤) · 카드 버튼은 `CARD_BUTTON_TEXTS` / `CARD_DELETE_BUTTON_WIDTH` + `Card.TButton` 스타일(v1.6.2) 이 맡습니다.
+13. **로컬 백엔드 · 서버별 로그 · APK 내보내기 (v1.6.4)** — `detect_backend`/`BackendPlan`(`backend/main.py`·`start_server.bat` 인식, 포트·uvicorn 대상 파싱) · `build_backend_steps`(`Step.skip_if_file` 로 `.venv` 재설치 생략, `Step.phone_hint` 로 폰 주소 안내) · `LogTabs`/`LogTab`(탭별 500줄 링버퍼, `chip_text` ●/○) · `ServerManager.logs`(서버 출력을 자기 탭에만) · `apk_export_name`/`copy_apk_to`/`reveal_in_folder` · `telegram_send_document`(stdlib multipart `sendDocument`, 50MB 제한) · `firewall_command`/`allow_firewall_rule`(netsh · UAC)
 12. **Flutter 앱 폴더 찾기 (v1.6.3)** — `looks_like_flutter_app`(pubspec.yaml + android/) · `find_flutter_project`(루트 → 1단계 하위 폴더) · `flutter_project_in_repo` · `can_try_android` / `android_ready`. 직접 입력 저장소는 `Step.cwd_from_repo` 로 **실행 시점에** 폴더를 찾고, APK 경로는 `APK_PLACEHOLDER`(`{apk}`) 로 두어 `TaskRunner._step_cwd` / `Step.resolved_args` 가 실제 경로로 바꿉니다.
 
 윈도우 명령줄 인용은 `windows_command_line` / `wrap_batch_command` 가 한 곳에서 맡습니다.

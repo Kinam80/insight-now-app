@@ -34,6 +34,19 @@
 - 사무실 서버가 보내는 하트비트(POST /api/office-heartbeat)로 Quick Tunnel 주소가 바뀌어도
   대시보드 주소를 자동으로 갱신합니다. API 키가 있으면 상세 상태·원격 업데이트 지시도 됩니다.
 
+로컬 백엔드 서버 원클릭 (v1.6.4)
+- `backend/main.py`(FastAPI) · `backend/start_server.bat` 가 있는 저장소(ai-novel-st)는
+  [🖥️ PC 서버 켜기 (:8000)] 한 번으로 .venv 확인 → 패키지 설치 → uvicorn 을 명령 창 없이 실행합니다.
+- 서버 출력은 그 서버 전용 로그 탭으로 가고, /docs 주소와 폰 앱 연결 주소(100.x · 192.168.x)를 알려 줍니다.
+
+서버별 로그 분리 (v1.6.4)
+- 하단 로그 헤더에 [📋 작업 로그] + 서버마다 [● 이름 :포트] 칩이 생깁니다.
+- 서버마다 500줄 링버퍼를 따로 두어 탭을 바꾸면 그 서버 로그만 보입니다 (작업 로그와 섞이지 않음).
+
+공유용 APK · 텔레그램 (v1.6.4)
+- USB 폰 없이 [📦 공유용 APK 만들기] 로 빌드해 바꿍화면·지정 폴더에 프로젝트명_YYYYMMDD_HHMM.apk 로 복사합니다.
+- 설정에 텔레그램 봇 토큰·채팅 ID 를 넣어 두면 sendDocument 로 APK 를 보냅니다 (50MB 제한).
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -82,9 +95,14 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.6.4"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
+BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
+BACKEND_DIR_CANDIDATES = ("backend", "server", "api", "")  # 저장소 안에서 백엔드를 찾을 순서 ("" = 저장소 루트)
+BACKEND_MAIN_FILES = ("main.py", "app.py", "server.py")
+BACKEND_VENV_DIR = ".venv"
+BACKEND_START_FILES = ("start_server.bat", "start.bat")
 
 IS_WINDOWS = os.name == "nt"
 
@@ -127,6 +145,11 @@ class RepoSpec:
     has_web: bool = True  # PC 웹(flutter run -d chrome)으로도 열 수 있는지 (web/ 폴더 유무)
     branch: str = DEFAULT_SYNC_BRANCH  # 최신으로 맞출 브랜치
     dev_command: tuple[str, ...] = ()  # PC 웹 실행 시 마지막에 띄울 명령
+    # 로컬 백엔드 서버 (v1.6.4) — ai-novel-st 처럼 이 PC에서 켜는 FastAPI 서버
+    backend_dir: str = ""  # 저장소 안 백엔드 폴더 (예: backend, server) · 비우면 백엔드 없음
+    backend_port: int = 0  # 백엔드 서버 포트 (0 이면 BACKEND_DEFAULT_PORT)
+    backend_entry: str = "main:app"  # uvicorn 실행 대상 (파일:앱)
+    backend_url: str = ""  # 서버가 뜬 뒤 열 주소 (비우면 http://127.0.0.1:<port>)
 
     @property
     def supports_android(self) -> bool:
@@ -135,6 +158,33 @@ class RepoSpec:
     @property
     def supports_web(self) -> bool:
         return self.kind in ("flutter", "node", "python") and self.has_web
+
+    @property
+    def supports_backend(self) -> bool:
+        """이 저장소에 이 PC에서 바로 켜는 로컬 백엔드 서버(FastAPI·uvicorn)가 있는지."""
+        return bool(self.backend_dir or self.backend_port)
+
+    @property
+    def server_action(self) -> str:
+        """오른쪽 위 실행 버튼이 하는 일 — 'web'(브라우저 실행) 또는 'backend'(서버 켜기)."""
+        if self.supports_backend and not self.supports_web:
+            return "backend"
+        return "web"
+
+    @property
+    def server_button_text(self) -> str:
+        """버튼 글자 — 프로젝트 종류에 따라 '웹 실행'과 '서버 켜기'를 분명히 구분한다."""
+        if self.server_action == "backend":
+            port = self.backend_port or BACKEND_DEFAULT_PORT
+            return f"🖥️  PC 서버 켜기 (:{port})"
+        return "🌐  PC 웹으로 바로 실행"
+
+    @property
+    def server_url(self) -> str:
+        """서버가 뜬 뒤 [🌐 브라우저 열기]가 열 주소."""
+        if self.server_action == "backend":
+            return self.backend_url or f"http://127.0.0.1:{self.backend_port or BACKEND_DEFAULT_PORT}"
+        return self.web_url
 
     @property
     def display(self) -> str:
@@ -161,8 +211,16 @@ REPOS: tuple[RepoSpec, ...] = (
         kind="flutter",
         project_dir="mobile_app",  # 앱은 저장소 루트가 아니라 mobile_app/ 안에 있다 (v1.6.3)
         package_id="kr.kwon.ai_novel_studio",
-        note="Flutter 앱(mobile_app) · 백엔드(backend)는 집 PC 서버 · 웹 화면 없음",
+        note=(
+            "Flutter 앱(mobile_app) · 백엔드(backend)를 이 PC에서 :8000 으로 켭니다 "
+            "— 웹 화면 없음, 폰 앱은 :8000 에 연결"
+        ),
         has_web=False,  # mobile_app 에 web/ 폴더가 없어 크롬 실행은 지원하지 않는다
+        # v1.6.4 — [🖥️ PC 서버 켜기 (:8000)] 한 번으로 backend/main.py 를 .venv 로 실행
+        backend_dir="backend",
+        backend_port=BACKEND_DEFAULT_PORT,
+        backend_entry="main:app",
+        backend_url=f"http://127.0.0.1:{BACKEND_DEFAULT_PORT}",
     ),
     RepoSpec(
         key="behavior-mbti-game",
@@ -250,6 +308,11 @@ DEFAULT_CONFIG: dict[str, object] = {
     "office_api_key": "",  # 사무실 PC office_config.json 의 auth.api_key 와 같은 값
     "office_render_url": "https://insight-now-app.onrender.com",  # Render 예비 서버
     "office_poll_interval_sec": 30,  # 확인 주기 (초)
+    # 공유용 APK 내보내기 (v1.6.4) — USB 없이 바탕화면·지정 폴더로 복사, 원하면 텔레그램 전송
+    "apk_export_dir": "",  # 비우면 바탕화면 (Desktop)
+    "apk_export_telegram": False,  # 만든 APK 를 텔레그램으로도 보내기
+    "telegram_bot_token": "",  # BotFather 가 준 봇 토큰
+    "telegram_chat_id": "",  # 받을 사람·방의 chat id
 }
 
 
@@ -513,6 +576,142 @@ def flutter_project_in_repo(work_dir: Path | str, slug: str) -> Optional[Path]:
     return find_flutter_project(root)
 
 
+# ── 로컬 백엔드 서버 찾기 (v1.6.4) ─────────────────────────
+#
+#  ai-novel-st 처럼 `backend/main.py`(FastAPI) + `backend/start_server.bat` 를 가진
+#  저장소는 터미널·탐색기 없이 이 실행기에서 바로 서버를 켜야 한다.
+#  저장소를 받은 뒤 그 안을 실제로 보고 판단한다 (직접 입력한 저장소도 같다).
+
+BACKEND_NOT_FOUND_MESSAGE = (
+    "'{slug}' 저장소 안에서 로컬 서버(backend/main.py · start_server.bat)를 찾지 못했습니다.\n"
+    "[🌐 PC 웹으로 바로 실행]은 web/ 폴더가 있는 웹앱만, [🖥️ PC 서버 켜기]는 "
+    "backend/main.py 같은 FastAPI 서버가 있어야 됩니다."
+)
+
+_PORT_IN_BAT = re.compile(r"--port\s+(\d{2,5})")
+_UVICORN_TARGET = re.compile(r"uvicorn\s+([A-Za-z0-9_.]+)\s*:\s*([A-Za-z0-9_]+)")
+
+
+@dataclass(frozen=True)
+class BackendPlan:
+    """저장소 안에서 찾은 로컬 백엔드 서버 한 건의 설명."""
+
+    root: str = ""  # 저장소 기준 백엔드 폴더 ("" = 저장소 루트)
+    port: int = BACKEND_DEFAULT_PORT
+    entry: str = "main:app"  # uvicorn 실행 대상 (파일:앱)
+    venv: str = BACKEND_VENV_DIR
+    requirements: str = "requirements.txt"
+    start_file: str = ""  # 참고용 — start_server.bat 이름 (있으면)
+
+    @property
+    def docs_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/docs"
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+
+def _read_text(path: Path, limit: int = 20000) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[:limit]
+    except OSError:
+        return ""
+
+
+def _looks_like_fastapi(folder: Path) -> tuple[str, str]:
+    """이 폴더의 파이썬 파일이 FastAPI 서버인지 → (파일이름, 앱이름) 또는 ("", "")."""
+    for name in BACKEND_MAIN_FILES:
+        path = folder / name
+        if not path.is_file():
+            continue
+        text = _read_text(path)
+        if "FastAPI" in text or "uvicorn" in text:
+            app_name = "app"
+            found = re.search(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*FastAPI\s*\(", text, re.MULTILINE)
+            if found:
+                app_name = found.group(1)
+            return name, app_name
+    return "", ""
+
+
+def _backend_from_folder(folder: Path, rel_root: str) -> Optional[BackendPlan]:
+    start_file = next((name for name in BACKEND_START_FILES if (folder / name).is_file()), "")
+    main_name, app_name = _looks_like_fastapi(folder)
+    if not start_file and not main_name:
+        return None
+    bat_text = _read_text(folder / start_file) if start_file else ""
+    port = BACKEND_DEFAULT_PORT
+    port_match = _PORT_IN_BAT.search(bat_text)
+    if port_match:
+        try:
+            port = int(port_match.group(1))
+        except ValueError:
+            port = BACKEND_DEFAULT_PORT
+    entry = f"{main_name[:-3] if main_name else 'main'}:{app_name or 'app'}"
+    target = _UVICORN_TARGET.search(bat_text)
+    if target:
+        entry = f"{target.group(1)}:{target.group(2)}"
+    return BackendPlan(root=rel_root, port=port, entry=entry, start_file=start_file)
+
+
+def detect_backend(root: Path | str) -> Optional[BackendPlan]:
+    """저장소 안에서 이 PC로 켜는 백엔드 서버를 찾는다 (backend → server → api → 루트 순).
+
+    `backend/main.py` 처럼 FastAPI 로 보이는 파이썬 파일이 있거나,
+    `start_server.bat`(또는 start.bat)이 있으면 그 폴더를 백엔드로 본다.
+    포트·uvicorn 실행 대상은 배치 파일이 알려 주는 값을 그대로 쓴다.
+    """
+    base = Path(root)
+    if not base.is_dir():
+        return None
+    for name in BACKEND_DIR_CANDIDATES:
+        folder = base / name if name else base
+        if not folder.is_dir():
+            continue
+        plan = _backend_from_folder(folder, name)
+        if plan is not None:
+            return plan
+    return None
+
+
+def backend_in_repo(work_dir: Path | str, slug: str) -> Optional[tuple[Path, BackendPlan]]:
+    """받아 둔 저장소 안 로컬 백엔드 폴더와 설명 (없으면 None)."""
+    root = repo_dir(work_dir, slug)
+    plan = detect_backend(root)
+    if plan is None:
+        return None
+    folder = root / plan.root if plan.root else root
+    return folder, plan
+
+
+def backend_plan_for(spec: RepoSpec, work_dir: Path | str) -> Optional[tuple[Path, BackendPlan]]:
+    """프리셋 설명(backend_dir·backend_port)을 먼저 믿고, 없으면 저장소 안을 직접 본다."""
+    root = repo_dir(work_dir, spec.slug)
+    if spec.supports_backend:
+        folder = root / spec.backend_dir if spec.backend_dir else root
+        wanted = spec.backend_port or BACKEND_DEFAULT_PORT
+        if folder.is_dir():
+            plan = _backend_from_folder(folder, spec.backend_dir)
+            if plan is not None:
+                if not spec.backend_port:
+                    return folder, plan
+                return folder, BackendPlan(
+                    root=plan.root,
+                    port=wanted,
+                    entry=spec.backend_entry or plan.entry,
+                    venv=plan.venv,
+                    requirements=plan.requirements,
+                    start_file=plan.start_file,
+                )
+        return folder, BackendPlan(
+            root=spec.backend_dir,
+            port=wanted,
+            entry=spec.backend_entry or "main:app",
+        )
+    return backend_in_repo(work_dir, spec.slug)
+
+
 def can_try_android(spec: RepoSpec) -> bool:
     """[안드로이드 폰에 최신 설치]를 눌러 볼 수 있는 종류인지.
 
@@ -588,9 +787,27 @@ def python_executable() -> str:
 ACTION_TITLES = {
     "android": "안드로이드 폰에 최신 설치",
     "web": "PC 웹으로 바로 실행",
+    "backend": "PC 서버 켜기",
+    "export": "공유용 APK 만들기",
     "sync": "최신 코드만 받기",
     "check": "환경 점검",
 }
+
+ACTION_BUTTON_LABELS = (
+    "📱  안드로이드 폰에 최신 설치",
+    "🌐  PC 웹으로 바로 실행",
+    "🔄  최신 코드만 받기",
+    "🛠️  환경 점검",
+    "📦  공유용 APK 만들기 (USB 없이)",
+    "⚙  APK 내보내기 설정",
+)
+
+
+def action_title(action: str, spec: Optional["RepoSpec"] = None) -> str:
+    """작업 제목 — 백엔드 저장소의 'web' 은 'PC 서버 켜기'로 부른다 (v1.6.4)."""
+    if action == "web" and spec is not None and spec.server_action == "backend":
+        return ACTION_TITLES["backend"]
+    return ACTION_TITLES.get(action, action)
 
 
 @dataclass
@@ -606,7 +823,7 @@ class Probe:
 class Step:
     """실행기가 차례로 처리할 작업 한 단위."""
 
-    kind: str = "cmd"  # cmd | probe | open | folder | note | clear
+    kind: str = "cmd"  # cmd | probe | open | folder | note | export
     title: str = ""
     args: list[str] = field(default_factory=list)
     cwd: Optional[str] = None
@@ -628,6 +845,14 @@ class Step:
     open_server: bool = True  # 주소가 확인되면 브라우저까지 열지 (flutter 는 직접 연다)
     # 직접 입력한 저장소(kind="custom")는 저장소를 받은 뒤에 Flutter 폴더가 정해진다 (v1.6.3)
     cwd_from_repo: str = ""  # 저장소 slug — 실행 시점에 그 안 Flutter 앱 폴더를 찾아 cwd 로 쓴다
+    # v1.6.4 — 로컬 백엔드 서버
+    skip_if_file: str = ""  # 이 파일이 이미 있으면 이 작업을 건넌다 (예: .venv 파이썬 — 매번 pip install 방지)
+    phone_hint: bool = False  # 서버가 뜬 뒤 폰에서 접속할 주소를 로그에 알린다
+    open_url: str = ""  # 서버가 뜨면 이 주소를 연다 (비우면 로그에서 찾은 주소·url_after)
+    # v1.6.4 — 공유용 APK 내보내기
+    export_dir: str = ""  # 복사할 폴더 (비우면 바탕화면)
+    export_name: str = ""  # 저장할 파일 이름 ({프로젝트명}_{YYYYMMDD_HHMM}.apk)
+    telegram: bool = False  # 복사 뒤 텔레그램으로도 보낼지
 
     def resolved_args(self, cwd: Optional[str] = None) -> list[str]:
         """인자 목록의 `{apk}` 자리를 실제 APK 경로로 바꾼다 (실행 시점 cwd 기준)."""
@@ -640,6 +865,17 @@ class Step:
             return self.require_file
         base = cwd or self.cwd or ""
         return str(apk_path(base)) if base else ""
+
+    def resolved_skip_file(self, cwd: Optional[str] = None) -> str:
+        """skip_if_file 을 실행 폴더 기준 절대 경로로 바꾼다 (비어 있으면 "")."""
+        name = str(self.skip_if_file or "")
+        if not name:
+            return ""
+        path = Path(name)
+        if path.is_absolute():
+            return str(path)
+        base = cwd or self.cwd or ""
+        return str(Path(base) / path) if base else name
 
 
 # ── 윈도우 명령줄 인용(따옴표 처리) ────────────────────────────
@@ -834,6 +1070,153 @@ APK_PLACEHOLDER = "{apk}"
 직접 입력한 저장소는 clone 전에는 어느 폴더가 Flutter 앱인지 몰라
 APK 경로를 미리 정할 수 없다 (v1.6.3).
 """
+
+# ── 공유용 APK 내보내기 · 텔레그램 전송 (v1.6.4) ────────────
+
+TELEGRAM_API_BASE = "https://api.telegram.org"
+TELEGRAM_MAX_DOCUMENT_BYTES = 50 * 1024 * 1024  # Bot API 문서 전송 한도 (50MB)
+APK_EXPORT_NAME_MAX = 80
+
+
+def default_export_dir() -> Path:
+    """APK 를 내보낼 기본 폴더 — 바탕화면이 있으면 바탕화면, 없으면 홈."""
+    home = Path.home()
+    for name in ("Desktop", "OneDrive/Desktop", "바탕화면", "바탕 화면"):
+        candidate = home / name
+        if candidate.is_dir():
+            return candidate
+    return home
+
+
+def export_dir_from(value: object = "") -> Path:
+    """설정에 저장한 내보낼 폴더 (비어 있으면 바탕화면)."""
+    text = str(value or "").strip()
+    return expand_path(text) if text else default_export_dir()
+
+
+def apk_export_name(label: object = "", slug: object = "", when: Optional[float] = None) -> str:
+    """`{프로젝트명}_{YYYYMMDD_HHMM}.apk` — 같은 분에 두 번 만들면 뒤에 _2 가 붙는다."""
+    moment = time.localtime(when) if when is not None else time.localtime()
+    stamp = time.strftime("%Y%m%d_%H%M", moment)
+    raw = str(label or "").strip() or str(slug or "").split("/")[-1] or "app"
+    base = re.sub(r"[^0-9A-Za-z가-힣]+", "_", raw).strip("_") or "app"
+    return f"{base[:APK_EXPORT_NAME_MAX]}_{stamp}.apk"
+
+
+def unique_target(folder: Path | str, name: str) -> Path:
+    """같은 이름의 파일이 있으면 `이름_2.apk`, `이름_3.apk` 로 비켜 간다."""
+    target = Path(folder) / str(name)
+    if not target.exists():
+        return target
+    stem, suffix = target.stem, target.suffix
+    for index in range(2, 1000):
+        candidate = target.with_name(f"{stem}_{index}{suffix}")
+        if not candidate.exists():
+            return candidate
+    return target.with_name(f"{stem}_{int(time.time())}{suffix}")
+
+
+def copy_apk_to(src: Path | str, folder: Path | str, name: str) -> Path:
+    """빌드된 APK 를 내보낼 폴더로 복사하고 최종 경로를 돌려준다 (원본은 그대로)."""
+    source = Path(src)
+    if not source.is_file():
+        raise LauncherError(
+            "빌드한 APK 파일을 찾을 수 없습니다:\n" + str(source) + "\n"
+            "위쪽 로그에서 'flutter build apk' 오류를 확인해 주세요."
+        )
+    target_dir = Path(folder)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = unique_target(target_dir, name)
+    shutil.copy2(source, target)
+    return target
+
+
+def reveal_in_folder(path: Path | str) -> None:
+    """탐색기에서 그 파일을 골라 보여 준다 (윈도우). 다른 OS 는 폴더만 연다."""
+    target = Path(path)
+    if IS_WINDOWS and target.exists():
+        try:
+            subprocess.Popen(["explorer", f"/select,{target}"])  # noqa: S603,S607
+            return
+        except OSError:  # pragma: no cover - 탐색기 없음
+            pass
+    open_target(str(target if target.is_dir() else target.parent))
+
+
+def telegram_configured(token: object = "", chat_id: object = "") -> bool:
+    """텔레그램으로 보낼 준비가 됐는지 (토큰·채팅ID 둘 다 있어야 한다)."""
+    return bool(str(token or "").strip() and str(chat_id or "").strip())
+
+
+def _multipart_body(fields: Mapping[str, str], file_field: str, file_path: Path) -> tuple[bytes, str]:
+    """Bot API sendDocument 용 multipart/form-data 본문을 만든다 (표준 라이브러리만)."""
+    boundary = "----PickleApk" + secrets.token_hex(12)
+    chunks: list[bytes] = []
+    for key, value in fields.items():
+        chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode("utf-8"))
+    safe_name = re.sub(r'[\r\n"\\]', "_", file_path.name) or "app.apk"
+    chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
+            "Content-Type: application/vnd.android.package-archive\r\n\r\n"
+        ).encode("utf-8")
+    )
+    chunks.append(file_path.read_bytes())
+    chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def telegram_send_document(
+    token: object,
+    chat_id: object,
+    file_path: Path | str,
+    caption: str = "",
+    *,
+    base_url: str = TELEGRAM_API_BASE,
+    max_bytes: int = TELEGRAM_MAX_DOCUMENT_BYTES,
+    timeout: float = 180.0,
+) -> tuple[bool, str]:
+    """만든 APK 를 텔레그램 봇 API(sendDocument)로 보낸다 (50MB 제한)."""
+    bot = str(token or "").strip()
+    chat = str(chat_id or "").strip()
+    if not bot or not chat:
+        return False, "텔레그램 봇 토큰과 채팅 ID 를 먼저 넣어 주세요."
+    path = Path(file_path)
+    if not path.is_file():
+        return False, f"보낼 파일이 없습니다: {path}"
+    size = path.stat().st_size
+    if size > int(max_bytes):
+        return False, (
+            f"파일이 {size / (1024 * 1024):.1f}MB 라 텔레그램 봇 한도({int(max_bytes) // (1024 * 1024)}MB)를 넘습니다. "
+            f"APK 는 내보낸 폴더에 그대로 있으니 직접 전송해 주세요: {path}"
+        )
+    fields = {"chat_id": chat}
+    if caption:
+        fields["caption"] = caption[:1000]
+    body, content_type = _multipart_body(fields, "document", path)
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/bot{bot}/sendDocument",
+        data=body,
+        method="POST",
+        headers={"Content-Type": content_type, "Content-Length": str(len(body))},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = str(json.loads(exc.read().decode("utf-8", "replace")).get("description") or "")
+        except Exception:  # pragma: no cover - 방어용
+            detail = ""
+        return False, f"텔레그램이 거부했습니다 (HTTP {exc.code})" + (f": {detail}" if detail else "") + " — 봇 토큰·채팅 ID 를 확인해 주세요."
+    except (urllib.error.URLError, OSError) as exc:
+        return False, f"텔레그램에 연결하지 못했습니다: {exc}"
+    if payload.get("ok"):
+        return True, f"텔레그램으로 APK 를 보냈습니다 ({size / (1024 * 1024):.1f}MB)."
+    return False, "텔레그램 전송 실패: " + str(payload.get("description") or payload)
+
 
 
 def resolve_step_args(args: Sequence[str], cwd: Path | str) -> list[str]:
@@ -1094,20 +1477,216 @@ def build_android_steps(spec: RepoSpec, work_dir: Path | str, device: Optional[s
     return steps
 
 
-def build_web_steps(spec: RepoSpec, work_dir: Path | str, expose: bool = False) -> list[Step]:
-    """PC에서 브라우저로 바로 실행.
+def build_backend_steps(
+    spec: RepoSpec,
+    work_dir: Path | str,
+    *,
+    expose: bool = True,
+    folder: Optional[Path | str] = None,
+    plan: Optional[BackendPlan] = None,
+    open_docs: bool = False,
+) -> list[Step]:
+    """[🖥️ PC 서버 켜기] — 로컬 백엔드(FastAPI·uvicorn)를 창 없이 백그라운드로 켠다.
+
+    v1.6.4: ai-novel-st 의 `backend/start_server.bat` 이 하던 일(가상환경 확인 →
+    없으면 만들고 requirements 설치 → uvicorn 실행)을 그대로 하되,
+    ① 별도 명령 창을 띄우지 않고 ② stdout/stderr 를 서버별 로그 탭으로 가져온다.
+    """
+    found = (Path(folder), plan) if folder is not None and plan is not None else backend_plan_for(spec, work_dir)
+    if found is None:
+        raise LauncherError(BACKEND_NOT_FOUND_MESSAGE.format(slug=spec.slug))
+    backend_dir, backend = found
+
+    venv = Path(backend_dir) / backend.venv
+    py = venv_python(venv)
+    # 윈도우는 .venv\\Scripts\\python.exe, 그 밖의 OS 는 .venv/bin/python — 실행 때 확인해 건넌다.
+    venv_rel = os.path.relpath(py, str(backend_dir))
+    requirements = Path(backend_dir) / backend.requirements
+    port = int(backend.port or BACKEND_DEFAULT_PORT)
+    host_flag = "0.0.0.0" if expose else "127.0.0.1"
+    docs_url = backend.docs_url
+
+    steps = build_sync_steps(spec.slug, work_dir)
+    steps.extend(
+        [
+            Step(
+                kind="note",
+                title="백엔드 서버 준비",
+                note=(
+                    f"{spec.label} 백엔드를 {Path(backend_dir).name or '.'} 폴더에서 :{port} 로 켭니다. "
+                    "명령 창이 따로 뜨지 않고, 서버 출력은 아래 [● " + server_tab_label(spec.label, port) + "] 탭에 찍힙니다."
+                ),
+            ),
+            Step(
+                kind="cmd",
+                title=f"파이썬 가상환경 확인 (python -m venv {backend.venv})",
+                args=[python_executable(), "-m", "venv", str(venv)],
+                cwd=str(backend_dir),
+                allow_failure=True,
+                skip_if_file=venv_rel,
+                hint=(
+                    "파이썬 3.10+ 가 필요합니다. https://www.python.org/downloads/ 에서 설치하고 "
+                    "'Add python.exe to PATH' 를 체크해 주세요."
+                ),
+            ),
+            Step(
+                kind="cmd",
+                title=f"필요한 패키지 설치 ({backend.requirements})",
+                args=[py, "-m", "pip", "install", "-r", backend.requirements],
+                cwd=str(backend_dir),
+                allow_failure=True,
+                skip_if_file=venv_rel,
+                hint=(
+                    "인터넷 연결을 확인해 주세요. 이미 .venv 가 있으면 이 단계는 건넙니다 "
+                    f"(패키지가 빠졌으면 직접: {Path(py).name} -m pip install -r {backend.requirements})."
+                ),
+            ),
+            Step(
+                kind="serve",
+                title=f"백엔드 서버 실행 (uvicorn {backend.entry})",
+                args=[py, "-m", "uvicorn", backend.entry, "--host", host_flag, "--port", str(port)],
+                cwd=str(backend_dir),
+                url_after=backend.base_url,
+                open_url=docs_url if open_docs else "",
+                open_server=open_docs,
+                delay=12.0,
+                server_name=spec.label,
+                server_port=port,
+                server_key=project_key(spec, work_dir),
+                phone_hint=True,
+                hint=(
+                    f"서버가 바로 종료되면 위 로그의 오류를 보세요. .venv 패키지가 빠졌으면 "
+                    f"{Path(py).name} -m pip install -r {backend.requirements} 를 한 번 실행해 주세요."
+                ),
+            ),
+            Step(
+                kind="note",
+                title="열어 보기",
+                note=(
+                    f"브라우저에서 {docs_url} 를 열면 API 문서가 보입니다. "
+                    f"[🖥️ PC 서버 켜기]를 다시 누르면 이 서버만 새로 켜고 다른 서버는 그대로 둡니다."
+                ),
+            ),
+        ]
+    )
+    return steps
+
+
+def server_tab_label(name: str, port: Optional[int] = None) -> str:
+    """로그 탭에 쓸 짧은 이름 — 'ai-novel-st :8000'."""
+    base = str(name or "서버").strip()
+    return f"{base} :{int(port)}" if port else base
+
+
+def build_export_steps(
+    spec: RepoSpec,
+    work_dir: Path | str,
+    *,
+    export_dir: str = "",
+    export_name: str = "",
+    telegram: bool = False,
+) -> list[Step]:
+    """[📦 공유용 APK 만들기] — USB 폰 없이 APK 를 만들어 폴더로 내보낸다 (v1.6.4).
+
+    insight-now-app · ai-novel-st(mobile_app) 처럼 Flutter 앱이 있는 프로젝트에서
+    git → clean → pub get → build apk --release 위에,
+    바탕화면(또는 지정한 폴더)에 `{프로젝트명}_{YYYYMMDD_HHMM}.apk` 로 복사하는
+    단계를 붙인다. adb 설치 단계는 넣지 않는다 (폰을 연결하지 않아도 된다).
+    """
+    if not can_try_android(spec):
+        raise LauncherError(
+            f"'{spec.label}' 은(는) 안드로이드 APK 를 만드는 프로젝트가 아닙니다.\n"
+            "Flutter 앱(insight-now-app · ai-novel-st)에서만 [📦 공유용 APK 만들기]를 쓸 수 있습니다."
+        )
+    found = flutter_project_in_repo(work_dir, spec.slug)
+    if found is None and repo_dir(work_dir, spec.slug).is_dir() and not spec.supports_android:
+        raise LauncherError(FLUTTER_NOT_FOUND_MESSAGE.format(slug=spec.slug))
+    dynamic = not spec.supports_android
+    project = found or project_path(spec, work_dir)
+    cwd = "" if dynamic else str(project)
+    cwd_from_repo = spec.slug if dynamic else ""
+    apk = APK_PLACEHOLDER if dynamic else str(apk_path(project))
+    folder = export_dir_from(export_dir)
+    name = export_name or apk_export_name(spec.label, spec.slug)
+
+    steps = build_sync_steps(spec.slug, work_dir)
+    steps.extend(
+        [
+            Step(
+                kind="note",
+                title="공유용 APK 만들기",
+                note=(
+                    "폰을 USB 로 연결하지 않아도 됩니다. 빌드가 끝나면 "
+                    f"'{name}' 로 {folder} 에 저장하고 탐색기로 보여 줍니다. (첫 빌드는 5~10분)"
+                ),
+            ),
+            Step(
+                kind="cmd",
+                title="빌드 캐시 정리 (flutter clean)",
+                args=["flutter", "clean"],
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
+                allow_failure=True,
+            ),
+            Step(
+                kind="cmd",
+                title="패키지 받기 (flutter pub get)",
+                args=["flutter", "pub", "get"],
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
+            ),
+            Step(
+                kind="cmd",
+                title="APK 만들기 (flutter build apk --release)",
+                args=["flutter", "build", "apk", "--release"],
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
+                hint=(
+                    "Android SDK·Java 가 필요합니다. 터미널에서 'flutter doctor' 를 실행해 "
+                    "빨간 X 항목을 먼저 해결해 주세요."
+                ),
+            ),
+            Step(
+                kind="export",
+                title=spec.label,
+                args=[apk],
+                cwd=cwd,
+                cwd_from_repo=cwd_from_repo,
+                export_dir=str(folder),
+                export_name=name,
+                telegram=bool(telegram),
+            ),
+        ]
+    )
+    return steps
+
+
+def build_web_steps(
+    spec: RepoSpec, work_dir: Path | str, expose: bool = False, action: str = "web"
+) -> list[Step]:
+    """PC에서 바로 실행 — 웹앱은 브라우저, 백엔드가 있는 저장소는 로컬 서버를 켠다.
 
     expose=True (모바일 리모콘·외부 접속 모드)이면 개발 서버를 0.0.0.0 에 바인딩해
     같은 Wi-Fi·Tailscale 로 연결한 폰에서도 열리게 한다.
+    v1.6.4: `backend/main.py`·`start_server.bat` 가 있는 저장소(ai-novel-st 등)는
+    [🖥️ PC 서버 켜기]로 로컬 백엔드를 바로 실행한다.
     """
-    if not spec.supports_web:
-        if spec.kind == "custom":
-            raise LauncherError(
-                "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
-                "(Flutter 앱이면 폰 설치까지 됩니다)"
-            )
+    wants_backend = action == "backend" or (not spec.supports_web and spec.supports_backend)
+    if wants_backend and spec.supports_backend:
+        return build_backend_steps(spec, work_dir, expose=expose)
+    if not spec.supports_web and spec.kind == "custom":
+        # 받아 둔 저장소에 백엔드가 있으면 그것을 켜고, 아니면 이유를 알려 준다.
+        if backend_in_repo(work_dir, spec.slug) is not None:
+            return build_backend_steps(spec, work_dir, expose=expose)
         raise LauncherError(
-            f"'{spec.label}' 은(는) PC 웹(web/ 폴더)으로 실행할 수 없는 프로젝트입니다.\n"
+            "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
+            "(Flutter 앱이면 폰 설치까지, backend/main.py 같은 서버가 있으면 PC 서버 켜기까지 됩니다)"
+        )
+    if not spec.supports_web:
+        if backend_in_repo(work_dir, spec.slug) is not None:
+            return build_backend_steps(spec, work_dir, expose=expose)
+        raise LauncherError(
+            f"'{spec.label}' 은(는) PC 웹(web/ 폴더)으로도, 로컬 백엔드 서버로도 실행할 수 없는 프로젝트입니다.\n"
             "[안드로이드 폰에 최신 설치]를 사용해 주세요."
         )
 
@@ -1139,6 +1718,7 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str, expose: bool = False) 
                     delay=120.0,
                     server_name=spec.label,
                     server_port=spec.web_port or 8080,
+                    server_key=project_key(spec, work_dir),
                     open_server=False,  # flutter run 이 크롬을 직접 열므로 또 열지 않는다
                     hint=(
                         "크롬이 설치돼 있지 않거나 기기 목록이 비어 있으면 터미널에서 "
@@ -1176,6 +1756,7 @@ def build_web_steps(spec: RepoSpec, work_dir: Path | str, expose: bool = False) 
                     delay=30.0,
                     server_name=spec.label,
                     server_port=spec.web_port or 5173,
+                    server_key=project_key(spec, work_dir),
                     hint=(
                         "개발 서버가 로그에 찍는 실제 주소(예: http://127.0.0.1:5173)를 그대로 엽니다. "
                         "이미 다른 프로젝트가 그 포트를 쓰고 있으면 다음 빈 포트로 뜨고, "
@@ -1506,6 +2087,7 @@ class TaskRunner(threading.Thread):
         job_label: str = "",
         log_dir: Optional[Path | str] = None,
         prefix_provider: Optional[Callable[[], str]] = None,
+        telegram: Optional[Callable[[Path, str], tuple[bool, str]]] = None,
     ):
         super().__init__(daemon=True)
         self.steps = list(steps)
@@ -1515,6 +2097,8 @@ class TaskRunner(threading.Thread):
         self.job_key = job_key
         self.job_label = job_label
         self.log_dir = Path(log_dir) if log_dir is not None else None
+        # APK 를 텔레그램으로 보내는 함수 (화면이 설정을 읽어 넘겨 준다)
+        self.telegram = telegram
         self._stop_event = threading.Event()
         self._proc: Optional[subprocess.Popen[str]] = None
         self._serving: Optional[ServerProcess] = None
@@ -1581,8 +2165,36 @@ class TaskRunner(threading.Thread):
         elif step.kind == "folder":
             self._open(step.url)
             self.emit(("log", ("📂 폴더를 열었습니다: " + step.url, "ok")))
+        elif step.kind == "export":
+            self._run_export(step)
         else:
             raise LauncherError(f"알 수 없는 작업 종류입니다: {step.kind}")
+
+    def _run_export(self, step: Step) -> None:
+        """빌드한 APK 를 내보낼 폴더로 복사하고(원하면 텔레그램 전송) 탐색기로 보여 준다 (v1.6.4)."""
+        cwd = self._step_cwd(step)
+        args = step.resolved_args(cwd)
+        source = args[0] if args else ""
+        folder = export_dir_from(step.export_dir)
+        name = step.export_name or apk_export_name(step.title or Path(cwd).name)
+        target = copy_apk_to(source, folder, name)
+        size_mb = target.stat().st_size / (1024 * 1024)
+        self.emit(("log", (f"📦 공유용 APK를 저장했습니다: {target}  ({size_mb:.1f}MB)", "ok")))
+        self.emit(("log", ("   ↳ 이 파일을 카카오톡·메일·USB로 보내면 폰에서 바로 설치할 수 있습니다.", "info")))
+        self.emit(("apk_exported", (str(target), str(folder))))
+
+        if step.telegram:
+            if self.telegram is None:
+                self.emit(("log", ("⚠ 텔레그램 설정을 읽지 못해 전송을 건너뜁니다.", "warn")))
+            else:
+                ok, message = self.telegram(target, f"{target.stem}")
+                self.emit(("log", (("📨 " if ok else "⚠ ") + message, "ok" if ok else "warn")))
+
+        try:
+            reveal_in_folder(target)
+        except Exception:  # pragma: no cover - 탐색기를 못 열어도 복사는 끝났다
+            self.emit(("log", ("📂 탐색기를 열지 못했습니다. 폴더를 직접 열어 주세요: " + str(folder), "warn")))
+
 
     def _step_cwd(self, step: Step) -> str:
         """이 작업을 실행할 폴더.
@@ -1599,6 +2211,11 @@ class TaskRunner(threading.Thread):
 
     def _run_cmd(self, step: Step) -> None:
         cwd = self._step_cwd(step)
+        skip_file = step.resolved_skip_file(cwd)
+        if skip_file and Path(skip_file).exists():
+            # v1.6.4 — 이미 준비된 가상환경이면 만들기·설치를 다시 하지 않는다 (start_server.bat 과 같은 동작)
+            self.emit(("log", ("↷ " + (step.title or "준비") + " — 이미 있어 건너뜁니다.", "info")))
+            return
         args = step.resolved_args(cwd)
         require_file = step.resolved_require_file(cwd)
         if require_file and not Path(require_file).exists():
@@ -1710,19 +2327,24 @@ class TaskRunner(threading.Thread):
         opened = {"done": False}
 
         def on_log(line: str, record: ServerProcess) -> None:
-            self.emit(("log", (line, "plain")))
+            # v1.6.4 — 서버 출력은 이 서버 전용 탭으로 간다 (작업 로그와 섞이지 않는다).
+            # ServerManager 가 이미 자기 로그 버퍼에 쌓아 두므로,
+            # 화면에는 '어느 서버의 줄인지'만 알려 주면 된다 (줄은 탭이 직접 그린다).
+            self.emit(("server_log", (line, "plain", record.key)))
 
         def on_url(url: str, record: ServerProcess) -> None:
             if opened["done"] or not step.open_server or self.stopped:
                 return
             opened["done"] = True
-            self._open(url)
-            self.emit(("web_url", (record.key, url)))
-            self.emit(("log", ("🌐 브라우저를 열었습니다: " + url, "ok")))
+            target = step.open_url or url
+            self._open(target)
+            self.emit(("web_url", (record.key, target)))
+            self.emit(("log", ("🌐 브라우저를 열었습니다: " + target, "ok")))
 
         def on_exit(record: ServerProcess) -> None:
             code = record.proc.poll() if record.proc is not None else None
             self.emit(("log", (f"■ {record.label} 서버가 종료되었습니다 (종료 코드 {code})", "warn")))
+            self.emit(("server", record))
 
         ok, message = self.servers.start(
             key,
@@ -1750,30 +2372,18 @@ class TaskRunner(threading.Thread):
                 detected = record.wait_for_url(step.delay)
                 if self.stopped:
                     raise LauncherError("사용자가 중지했습니다.")
-                if detected and not opened["done"]:
-                    opened["done"] = True
-                    self._open(detected)
-                    self.emit(("web_url", (record.key, detected)))
-                    self.emit(("log", ("🌐 브라우저를 열었습니다: " + detected, "ok")))
-                elif not opened["done"] and step.url_after:
-                    opened["done"] = True
-                    self._open(step.url_after)
-                    self.emit(("web_url", (record.key, step.url_after)))
-                    self.emit(
-                        (
-                            "log",
-                            (
-                                f"🌐 {int(step.delay)}초 안에 서버 로그에서 주소를 못 찾아 기본 주소({step.url_after})로 열었습니다. "
-                                "[🌐 열기]로 다시 열 수 있습니다.",
-                                "warn",
-                            ),
-                        )
-                    )
                 if not record.running:
+                    # 서버가 죽었는데 엉뚱한 주소를 여는 일을 막는다 (v1.6.4)
                     raise LauncherError(
                         f"서버가 바로 종료되었습니다 (종료 코드 {record.proc.poll() if record.proc else '?'}). "
-                        "위 로그에서 'vite'·'npm' 오류를 확인해 주세요."
+                        "위 로그에서 'vite'·'npm'·'uvicorn' 오류를 확인해 주세요."
                     )
+                target = step.open_url or detected or step.url_after
+                if target and not opened["done"]:
+                    opened["done"] = True
+                    self._open(target)
+                    self.emit(("web_url", (record.key, target)))
+                    self.emit(("log", ("🌐 브라우저를 열었습니다: " + target, "ok")))
 
             port_text = f"포트 {record.port}" if record.port else "백그라운드"
             self.emit(
@@ -1786,6 +2396,9 @@ class TaskRunner(threading.Thread):
                     ),
                 )
             )
+            if step.phone_hint:
+                for line in backend_phone_hints(record.port or port):
+                    self.emit(("log", (line, "info")))
         finally:
             with self._lock:
                 self._serving = None
@@ -2559,6 +3172,187 @@ class CycleResult:
         return " · ".join(parts)
 
 
+# ── 서버별 로그 분리 (v1.6.4) ──
+#
+#   예전에는 하단 `5. 진행 상황 / 로그` 한 칸에 모든 출력이 섮여,
+#   서버를 둘 이상 켜면 git·빌드·서버 출력이 뒤밌혔다.
+#   이제 탭(칩)마다 자기 링버퍼(기본 500줄)를 가진다.
+#     [📋 작업 로그]  — git·adb·빌드·요약 (이전의 전체 로그)
+#     [● 이름 :포트] — 서버마다 하나, 끝나면 [○ 이름 :포트] (닫기 가능)
+
+LOG_TAB_JOB = "job"
+LOG_TAB_JOB_TITLE = "📋 작업 로그"
+LOG_TAB_LIMIT = 500  # 탭 하나가 기억하는 최대 줄 수
+LOG_TAB_MAX = 8  # 동시에 둘 수 있는 서버 탭 수 (넘으면 끝난 탭부터 닫는다)
+LOG_TAB_CHIP_CHARS = 20  # 칩 글자 최대 길이 (넘으면 잘라서 폭을 지킨다)
+
+
+@dataclass
+class LogTab:
+    """로그 탭 하나 (작업 로그 또는 서버 하나)."""
+
+    key: str
+    label: str = ""
+    port: Optional[int] = None
+    running: bool = True
+    created: float = field(default_factory=time.time)
+    lines: list[tuple[int, str, str]] = field(default_factory=list)  # (seq, text, tag)
+    seq: int = 0
+
+    @property
+    def title(self) -> str:
+        return self.label or self.key
+
+    def chip_text(self, width: int = LOG_TAB_CHIP_CHARS) -> str:
+        """헤더에 그릴 짧은 이름 — [● ai-novel-st :8000] / [○ quick-life-tools :5173]."""
+        if self.key == LOG_TAB_JOB:
+            return LOG_TAB_JOB_TITLE
+        mark = "●" if self.running else "○"
+        name = self.title
+        if self.port and f":{self.port}" not in name:
+            name = f"{name} :{self.port}"
+        if len(name) > width:
+            name = name[: max(1, width - 1)] + "…"
+        return f"{mark} {name}"
+
+
+class LogTabs:
+    """탭별 로그 링버퍼 모음 (화면 없이 테스트).
+
+    - 열쇠(key) 하나에 탭 하나. 작업 로그는 항상 첫 번째에 있다.
+    - 각 탭은 최근 `limit` 줄만 기억한다 (링버퍼).
+    - `since()` 로 새 줄만 가져갈 수 있어 화면은 늘린 줄만 그리면 된다.
+    """
+
+    def __init__(self, limit: int = LOG_TAB_LIMIT, max_tabs: int = LOG_TAB_MAX) -> None:
+        self._lock = threading.RLock()
+        self._limit = max(1, int(limit))
+        self._max_tabs = max(1, int(max_tabs))
+        self._tabs: dict[str, LogTab] = {LOG_TAB_JOB: LogTab(key=LOG_TAB_JOB, label=LOG_TAB_JOB_TITLE)}
+
+    # ── 탭 목록 ──
+    def register(self, key: str, label: str = "", port: Optional[int] = None) -> LogTab:
+        """서버 탭을 만들거나(있으면) 지금 상태로 맞춘다."""
+        target = str(key or "")
+        if not target or target == LOG_TAB_JOB:
+            return self._tabs[LOG_TAB_JOB]
+        with self._lock:
+            tab = self._tabs.get(target)
+            if tab is None:
+                tab = LogTab(key=target, label=str(label or target), port=port if port else None)
+                self._tabs[target] = tab
+                self._prune()
+            else:
+                if label:
+                    tab.label = str(label)
+                if port:
+                    tab.port = int(port)
+                tab.running = True
+            return tab
+
+    def get(self, key: str) -> Optional[LogTab]:
+        with self._lock:
+            return self._tabs.get(str(key or ""))
+
+    def tabs(self) -> list[LogTab]:
+        """작업 로그 먼저, 그 다음 만든 순서의 서버 탭."""
+        with self._lock:
+            others = [tab for key, tab in self._tabs.items() if key != LOG_TAB_JOB]
+        others.sort(key=lambda tab: (tab.created, tab.key))
+        return [self._tabs[LOG_TAB_JOB], *others]
+
+    def keys(self) -> list[str]:
+        return [tab.key for tab in self.tabs()]
+
+    def servers(self) -> list[LogTab]:
+        return [tab for tab in self.tabs() if tab.key != LOG_TAB_JOB]
+
+    # ── 쌓기 · 읽기 ──
+    def append(self, key: str, text: str, tag: str = "plain") -> int:
+        """한 줄을 그 탭에 넣는다 (없는 탭이면 작업 로그가 아닌 한 새로 만든다)."""
+        target = str(key or LOG_TAB_JOB)
+        with self._lock:
+            tab = self._tabs.get(target)
+            if tab is None:
+                tab = LogTab(key=target, label=target)
+                self._tabs[target] = tab
+                self._prune()
+            tab.seq += 1
+            tab.lines.append((tab.seq, str(text or ""), str(tag or "plain")))
+            if len(tab.lines) > self._limit:
+                del tab.lines[: len(tab.lines) - self._limit]
+            return tab.seq
+
+    def since(self, key: str, seq: int = 0, limit: int = 0) -> list[tuple[int, str, str]]:
+        """그 탭에서 seq 이후의 줄만 (화면이 늘어난 부분만 그릴 때)."""
+        with self._lock:
+            tab = self._tabs.get(str(key or ""))
+            if tab is None:
+                return []
+            items = [item for item in tab.lines if item[0] > int(seq or 0)]
+        if limit and len(items) > int(limit):
+            items = items[-int(limit):]
+        return items
+
+    def lines(self, key: str, limit: int = 0) -> list[tuple[int, str, str]]:
+        return self.since(key, 0, limit)
+
+    def seq_of(self, key: str) -> int:
+        with self._lock:
+            tab = self._tabs.get(str(key or ""))
+            return tab.seq if tab is not None else 0
+
+    def texts(self, key: str, limit: int = 0) -> list[str]:
+        return [text for _seq, text, _tag in self.lines(key, limit)]
+
+    # ── 상태 · 정리 ──
+    def mark_exited(self, key: str, code: Optional[int] = None) -> None:
+        target = str(key or "")
+        with self._lock:
+            tab = self._tabs.get(target)
+            if tab is None or not tab.running:
+                return  # 이미 끝났다고 표시했다 — 종료 줄이 두 번 생기지 않는다
+            tab.running = False
+            if code is not None and target != LOG_TAB_JOB:
+                tab.lines.append((tab.seq + 1, f"■ 서버 종료 (종료 코드 {code})", "warn"))
+                tab.seq += 1
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            tab = self._tabs.get(str(key or ""))
+            if tab is not None:
+                tab.lines.clear()
+                tab.seq = 0
+
+    def remove(self, key: str) -> None:
+        """탭을 니다 (작업 로그는 닫지 않는다)."""
+        target = str(key or "")
+        if target == LOG_TAB_JOB:
+            return
+        with self._lock:
+            self._tabs.pop(target, None)
+
+    def prune(self, keep: Iterable[str] = ()) -> list[str]:
+        """끝난 탭이 너무 많으면 오래된 것부터 니다."""
+        keep_set = {str(item) for item in keep}
+        with self._lock:
+            return self._prune(keep_set)
+
+    def _prune(self, keep: Iterable[str] = ()) -> list[str]:
+        keep_set = set(keep)
+        closed = [tab for tab in self._tabs.values() if tab.key != LOG_TAB_JOB and not tab.running and tab.key not in keep_set]
+        closed.sort(key=lambda tab: (tab.created, tab.key))
+        removed: list[str] = []
+        while len([key for key in self._tabs if key != LOG_TAB_JOB]) > self._max_tabs and closed:
+            victim = closed.pop(0)
+            self._tabs.pop(victim.key, None)
+            removed.append(victim.key)
+        return removed
+
+    def count(self) -> int:
+        return len(self.servers())
+
+
 def spawn_server(args: Sequence[str], cwd: Path | str, log_path: Optional[Path | str] = None) -> "subprocess.Popen[str]":
     """미리보기 서버를 백그라운드로 띄운다.
 
@@ -2708,6 +3502,7 @@ class ServerManager:
         spawn: Optional[Callable[..., "subprocess.Popen[str]"]] = None,
         clock: Callable[[], float] = time.time,
         port_free: Optional[Callable[[int], bool]] = None,
+        logs: Optional[LogTabs] = None,
     ):
         self._spawn = spawn or spawn_server
         self._clock = clock
@@ -2715,6 +3510,8 @@ class ServerManager:
         self._servers: dict[str, ServerProcess] = {}
         self._lock = threading.RLock()
         self._listeners: list[Callable[[str, Optional[ServerProcess]], None]] = []
+        # 서버별 로그 탭 (v1.6.4) — 화면과 같은 객체를 본다
+        self.logs = logs if logs is not None else LogTabs()
 
     # ── 목록 ──
     def add_listener(self, listener: Callable[[str, Optional[ServerProcess]], None]) -> None:
@@ -2809,6 +3606,9 @@ class ServerManager:
         with self._lock:
             self._servers[key] = record
 
+        # 이 서버 전용 로그 탭을 만들고, 지금부터 오는 모든 출력을 그 탭에 쌓는다 (v1.6.4)
+        self.logs.register(key, label=name or key, port=chosen)
+
         record.reader = threading.Thread(
             target=self._pump,
             args=(record, on_log, on_url, on_exit),
@@ -2858,6 +3658,7 @@ class ServerManager:
             record = self._servers.pop(str(key), None)
         if record is None:
             return
+        self.logs.mark_exited(str(key), record.proc.poll() if record.proc is not None else None)
         try:
             kill_tree(record.proc)
         except OSError:  # pragma: no cover - 이미 끝난 프로세스
@@ -2885,11 +3686,13 @@ class ServerManager:
                         continue
                     record.last_line = line
                     self._write_log(record, line)
+                    self.logs.append(record.key, line, "plain")
                     if not record.url:
                         detected = detect_server_url(line)
                         if detected:
                             record.url = detected
                             self._write_log(record, "[실제 실행 주소] " + detected)
+                            self.logs.append(record.key, "[실제 실행 주소] " + detected, "info")
                             self._notify(record.key, record)
                             if on_url is not None:
                                 try:
@@ -2909,6 +3712,7 @@ class ServerManager:
             time.sleep(0.4)
         code = record.proc.poll() if record.proc is not None else None
         self._write_log(record, f"■ 서버 종료 (종료 코드 {code})")
+        self.logs.mark_exited(record.key, code)
         if on_exit is not None:
             try:
                 on_exit(record)
@@ -3714,6 +4518,75 @@ def ensure_mobile_pin(config: dict[str, object], path: Optional[Path | str] = No
     return pin
 
 
+# ── 윈도우 방화벽 · 폰에서 접속이 안 될 때 (v1.6.4) ──
+#
+#   PC 브라우저에서 http://127.0.0.1:8765 는 열리는데 폰에서는 페이지가 아예 안 열린다면
+#   거의 항상 '윈도우 방화벽이 파이썬의 인바운드를 막은' 경우다.
+#   명령 한 줄을 복사해 주거나, 관리자 권한으로 대신 실행해 준다.
+
+FIREWALL_RULE_PREFIX = "Pickle Launcher Remote"
+
+
+def firewall_rule_name(port: object = MOBILE_DEFAULT_PORT) -> str:
+    return f"{FIREWALL_RULE_PREFIX} {normalize_mobile_port(port)}"
+
+
+def firewall_command(port: object = MOBILE_DEFAULT_PORT) -> str:
+    """폰 접속 포트를 여는 윈도우 방화벽 명령 한 줄 (관리자 명령 프롬프트에 붙여넣기)."""
+    number = normalize_mobile_port(port)
+    return (
+        'netsh advfirewall firewall add rule '
+        f'name="{firewall_rule_name(number)}" dir=in action=allow protocol=TCP localport={number}'
+    )
+
+
+def firewall_delete_command(port: object = MOBILE_DEFAULT_PORT) -> str:
+    number = normalize_mobile_port(port)
+    return f'netsh advfirewall firewall delete rule name="{firewall_rule_name(number)}"'
+
+
+def allow_firewall_rule(
+    port: object = MOBILE_DEFAULT_PORT,
+    *,
+    os_name: Optional[str] = None,
+    runner: Optional[Callable[[str], int]] = None,
+) -> tuple[bool, str]:
+    """관리자 권한(예: UAC 창)으로 방화벽 인바운드 규칙을 추가한다.
+
+    윈도우가 아니면 명령만 알려 준다. UAC 창을 사용자가 한 번 승인해야 한다.
+    """
+    number = normalize_mobile_port(port)
+    command = firewall_command(number)
+    system = os_name or os.name
+    if system != "nt":
+        return False, (
+            "윈도우에서만 자동으로 열 수 있습니다.\n"
+            f"공유기·방화벽에서 TCP {number} 인바운드를 허용해 주세요.\n{command}"
+        )
+    if runner is not None:
+        code = runner(command)
+        ok = int(code or 0) == 0
+        return ok, ("방화벽 규칙을 추가했습니다." if ok else f"방화벽 규칙을 추가하지 못했습니다 (종료 코드 {code}).")
+    # ShellExecuteW 로 관리자 권한 창을 띄운다 (ctypes 표준 라이브러리만 사용).
+    try:
+        import ctypes
+
+        result = ctypes.windll.shell32.ShellExecuteW(  # type: ignore[attr-defined]
+            None, "runas", "cmd.exe", f'/c {command} & echo. & echo 완료되었습니다. 이 창을 닫아 주세요. & pause', None, 1
+        )
+    except Exception as exc:  # pragma: no cover - 윈도우 전용
+        return False, f"방화벽 창을 열지 못했습니다: {exc}\n아래 명령을 관리자 명령 프롬프트에 붙여넣어 주세요:\n{command}"
+    if int(result or 0) <= 32:  # ShellExecuteW: 32 이하는 실행 실패(UAC 취소 포함)
+        return False, (
+            "관리자 권한 창이 열리지 않았습니다(취소되었을 수 있습니다).\n"
+            f"명령 프롬프트를 '관리자로 실행'하고 아래를 붙여넣어 주세요:\n{command}"
+        )
+    return True, (
+        "관리자 권한 창에서 방화벽 허용을 승인해 주세요.\n"
+        f"(규칙 이름: {firewall_rule_name(number)} · TCP {number} 인바운드)"
+    )
+
+
 class MobilePinStore:
     """config['mobile_pin'] 을 화면 스레드와 HTTP 스레드가 함께 읽고 바꾼다."""
 
@@ -3970,6 +4843,32 @@ def phone_url(url: str, host: str, default_port: Optional[int] = None) -> str:
         hostname = f"[{hostname}]"
     netloc = hostname + (f":{port}" if port else "")
     return urlunsplit((parsed.scheme, netloc, parsed.path or "/", parsed.query, parsed.fragment))
+
+
+def backend_phone_hints(port: object = BACKEND_DEFAULT_PORT, host: str = "") -> list[str]:
+    """로컬 백엔드 서버를 켠 뒤 폰 앱이 연결할 주소를 안내하는 로그 줄 (v1.6.4).
+
+    Tailscale(100.x) 주소가 있으면 그것을, 없으면 같은 Wi-Fi 주소를 알려 준다.
+    host 를 넣으면 주소 탐색 없이 그 호스트로만 만든다 (테스트·원격 요청용).
+    """
+    number = int(port or BACKEND_DEFAULT_PORT)
+    if host:
+        hosts = [str(host)]
+    else:
+        try:
+            hosts = list(detect_access_addresses(number).hosts)
+        except Exception:  # pragma: no cover - 방어용
+            hosts = []
+    if not hosts:
+        return [
+            f"📱 폰 앱 연결 주소: PC 주소를 찾지 못했습니다 — PC 와 폰을 같은 Wi-Fi 에 두거나 "
+            f"Tailscale 을 켜고, 폰 앱 서버 주소에 http://PC-IP:{number} 를 넣어 주세요."
+        ]
+    lines = [f"📱 폰 앱 연결 주소: http://{hosts[0]}:{number}"]
+    for extra_host in hosts[1:3]:
+        lines.append(f"   ↳ 또는 http://{extra_host}:{number}")
+    lines.append(f"   ↳ 이 PC 에서는 http://127.0.0.1:{number}/docs 로 API 문서를 볼 수 있습니다.")
+    return lines
 
 
 def server_binds_all(args: Sequence[object]) -> bool:
@@ -4360,7 +5259,7 @@ class RemoteRouter:
         self.guard.succeed(client)
         token = self.sessions.create()
         return json_response(
-            {"ok": True, "message": "연결됐습니다.", "version": self.version},
+            {"ok": True, "message": "연결됐습니다.", "version": self.version, "token": token},
             headers={"Set-Cookie": session_cookie(token)},
         )
 
@@ -4387,7 +5286,7 @@ class RemoteRouter:
         self.sessions.revoke_all()
         fresh = self.sessions.create()
         return json_response(
-            {"ok": True, "message": "PIN 을 바꿨습니다.", "pin_digits": len(pin)},
+            {"ok": True, "message": "PIN 을 바꿨습니다.", "pin_digits": len(pin), "token": fresh},
             headers={"Set-Cookie": session_cookie(fresh)},
         )
 
@@ -4573,6 +5472,7 @@ MOBILE_HTML_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
 <meta name="theme-color" content="#0f1117">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -4586,6 +5486,8 @@ MOBILE_HTML_TEMPLATE = """<!doctype html>
   --warn:#ffc857; --err:#ff7b7b; --radius:16px;
 }
 *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+input,button,textarea{-webkit-user-select:text;user-select:auto;touch-action:manipulation}
+input{-webkit-appearance:none;appearance:none;font-size:16px}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
   font-size:16px;line-height:1.45;-webkit-text-size-adjust:100%}
@@ -4596,15 +5498,17 @@ body{padding:12px 12px calc(24px + env(safe-area-inset-bottom));max-width:520px;
 .dot{width:9px;height:9px;border-radius:50%;background:var(--sub);box-shadow:0 0 0 4px rgba(255,255,255,.04)}
 .dot.on{background:var(--ok)} .dot.off{background:var(--err)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
-  padding:14px;margin:0 0 12px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+  padding:14px;margin:0 0 12px;box-shadow:0 8px 24px rgba(0,0,0,.18);position:relative;z-index:1}
 h1{font-size:20px;margin:0 0 6px}
 h2{font-size:14px;margin:0 0 10px;color:#c8d2e3;letter-spacing:.02em;display:flex;align-items:center;justify-content:space-between}
 .sub{color:var(--sub);font-size:13px;margin:0 0 12px}
 .hint{color:var(--sub);font-size:12px;margin:10px 0 0}
 .err{color:var(--err);font-size:13px;min-height:18px;margin:10px 0 0;white-space:pre-wrap}
-.login{margin-top:8vh;text-align:center}
+.login{margin-top:8vh;text-align:center;pointer-events:auto}
 .login input{width:100%;margin:14px 0 10px;padding:16px 14px;font-size:26px;letter-spacing:10px;text-align:center;
-  border-radius:14px;border:1px solid var(--line);background:#0c0f15;color:var(--text);font-family:ui-monospace,Menlo,Consolas,monospace}
+  border-radius:14px;border:1px solid var(--line);background:#0c0f15;color:var(--text);font-family:ui-monospace,Menlo,Consolas,monospace;
+  display:block;opacity:1}
+.login label{display:block;text-align:left;color:var(--sub);font-size:13px;margin-top:6px}
 .login input:focus{outline:2px solid rgba(79,140,255,.55);border-color:var(--accent)}
 button{font-family:inherit;font-size:15px;border-radius:12px;border:1px solid var(--line);
   background:var(--card2);color:var(--text);padding:11px 14px;min-height:44px;cursor:pointer;font-weight:600}
@@ -4641,6 +5545,11 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 .hidden{display:none!important}
 .empty{color:var(--sub);font-size:13px;padding:6px 0}
 .warnbox{background:#2a2410;border:1px solid #4a3f16;color:#ffe6a8;border-radius:12px;padding:9px 11px;font-size:12px;margin-top:8px}
+.banner{display:none;background:#2a1a1e;border:1px solid #5a2b32;color:#ffd5d5;border-radius:12px;
+  padding:10px 12px;font-size:13px;margin-top:10px}
+.banner.show{display:block}
+.banner code{display:block;margin-top:6px;padding:6px 8px;background:#160d10;border-radius:8px;
+  font-size:11.5px;white-space:pre-wrap;word-break:break-all;color:#ffe9e9}
 </style>
 </head>
 <body>
@@ -4652,11 +5561,15 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 <section class="card login" id="loginCard">
   <h1>PIN 으로 연결</h1>
   <p class="sub">PC 실행기 화면의 <b>현재 PIN</b> 을 넣어 주세요.</p>
-  <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"
-         autocomplete="one-time-code" placeholder="••••••" enterkeyhint="go">
-  <button class="primary" id="loginBtn">연결</button>
-  <p class="err" id="loginErr"></p>
-  <p class="hint">PIN 을 5번 틀리면 1분 동안 잠깁니다.<br>PC 와 폰이 같은 Tailscale 에 로그인돼 있어야 합니다.</p>
+  <label for="pin">PIN (숫자만)</label>
+  <input id="pin" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="8"
+         autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+         placeholder="숫자 PIN" enterkeyhint="go">
+  <button class="primary" id="loginBtn" type="button">연결</button>
+  <p class="err" id="loginErr" role="alert" aria-live="polite"></p>
+  <p class="hint">PIN 을 5번 틀리면 1분 동안 잠깁니다.<br>PC 와 폰이 같은 Tailscale·Wi-Fi 에 있어야 합니다.</p>
+  <div class="banner" id="connBanner"></div>
+  <noscript><p class="err">이 화면은 자바스크립트가 필요합니다. 브라우저에서 JavaScript 를 켜 주세요.</p></noscript>
 </section>
 
 <main id="main" class="hidden">
@@ -4702,32 +5615,57 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
   "use strict";
   var state = null, logSeq = 0, busy = false;
   var $ = function(id){ return document.getElementById(id); };
+  // 쿠키가 막힌 브라우저(사생활 보호·앱 내 브라우저)에서도 로그인이 유지되도록
+  // 서버가 준 토큰을 sessionStorage 에도 둔다 (v1.6.4).
+  var TOKEN_KEY = "pickleRemoteToken";
+  var token = "";
+  try { token = window.sessionStorage.getItem(TOKEN_KEY) || ""; } catch(e) { token = ""; }
+  function saveToken(value){
+    token = String(value || "");
+    try { if(token) window.sessionStorage.setItem(TOKEN_KEY, token); else window.sessionStorage.removeItem(TOKEN_KEY); } catch(e) {}
+  }
 
   function api(path, options){
     options = options || {};
     var headers = Object.assign({"Content-Type":"application/json","X-Pickle-Remote":"1"}, options.headers || {});
+    if(token) headers["Authorization"] = "Bearer " + token;
     return fetch(path, {method: options.method || "GET", credentials: "same-origin",
-      headers: headers, body: options.body, cache: "no-store"});
+      headers: headers, body: options.body, cache: "no-store", mode: "same-origin"});
   }
   function el(tag, cls, text){ var n=document.createElement(tag); if(cls) n.className=cls; if(text!==undefined) n.textContent=text; return n; }
   function toast(text, bad){
     var box=$("toast"); box.textContent=text; box.className="toast"+(bad?" err":"");
     clearTimeout(toast._t); toast._t=setTimeout(function(){ box.className="toast hidden"; }, 2600);
   }
-  function loggedIn(){ $("loginCard").classList.add("hidden"); $("main").classList.remove("hidden"); $("logout").classList.remove("hidden"); }
+  function connProblem(show, detail){
+    var box = $("connBanner"); if(!box) return;
+    if(!show){ box.className = "banner"; box.innerHTML = ""; return; }
+    box.innerHTML = "";
+    box.appendChild(el("div", "", "PC 와 연결이 끊겼습니다. 폰이 같은 Wi-Fi·Tailscale 에 있는지, PC 실행기의 모바일 리모콘이 켜져 있는지 확인해 주세요."));
+    if(detail) box.appendChild(el("code", "", detail));
+    box.className = "banner show";
+  }
+  function loggedIn(){ connProblem(false); $("loginCard").classList.add("hidden"); $("main").classList.remove("hidden"); $("logout").classList.remove("hidden"); }
   function loggedOut(){ $("loginCard").classList.remove("hidden"); $("main").classList.add("hidden"); $("logout").classList.add("hidden"); }
 
   function login(){
     var pin = ($("pin").value || "").replace(/\\D/g, "");
-    if(!pin){ $("loginErr").textContent = "PIN 을 넣어 주세요."; return; }
-    $("loginBtn").disabled = true; $("loginErr").textContent = "";
+    if(!pin){ $("loginErr").textContent = "PIN 을 넣어 주세요."; $("pin").focus(); return; }
+    $("loginBtn").disabled = true; $("loginErr").textContent = ""; connProblem(false);
     api("/api/login", {method:"POST", body: JSON.stringify({pin: pin})}).then(function(res){
       return res.json().catch(function(){ return {}; }).then(function(data){
         $("loginBtn").disabled = false;
-        if(res.ok){ $("pin").value=""; loggedIn(); refresh(); pollLogs(); }
+        if(res.ok){
+          saveToken(data.token || "");
+          $("pin").value=""; loggedIn(); refresh(); pollLogs();
+        }
         else { $("loginErr").textContent = data.error || ("로그인하지 못했습니다 (" + res.status + ")"); }
       });
-    }).catch(function(){ $("loginBtn").disabled=false; $("loginErr").textContent="PC 에 연결하지 못했습니다. 주소를 확인해 주세요."; });
+    }).catch(function(){
+      $("loginBtn").disabled=false;
+      $("loginErr").textContent="PC 에 연결하지 못했습니다. 주소를 확인해 주세요.";
+      connProblem(true, location.href);
+    });
   }
 
   function act(action, project, target, label){
@@ -4736,7 +5674,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     api("/api/action", {method:"POST", body: JSON.stringify({action: action, project: project || "", target: target || ""})})
       .then(function(res){ return res.json().catch(function(){return {};}).then(function(data){
         busy = false;
-        if(res.status === 401){ loggedOut(); toast("다시 로그인해 주세요.", true); return; }
+        if(res.status === 401){ saveToken(""); loggedOut(); toast("다시 로그인해 주세요.", true); return; }
         toast((data.ok ? "▶ " : "✕ ") + (data.message || data.error || "요청을 보냈습니다."), !data.ok);
         setDot(data.ok);
         refresh();
@@ -4757,6 +5695,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     function btn(text, action, cls){ var b=el("button", cls || "", text); b.onclick=function(){ act(action, p.key, "", text); }; row.appendChild(b); return b; }
     btn("🔄 최신 받기","sync");
     if(p.supports_web) btn("🌐 PC 웹","web");
+    else if(p.supports_backend) btn("🖥️ PC 서버","web");
     if(p.supports_android) btn("📱 폰 설치","android");
     if(p.busy){ var stop = el("button","danger","■ 중지"); stop.onclick=function(){ act("stop", p.key, "", "작업 중지"); }; row.appendChild(stop); }
     box.appendChild(row);
@@ -4825,15 +5764,16 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 
   function refresh(){
     return api("/api/state").then(function(res){
-      if(res.status === 401){ loggedOut(); return; }
+      if(res.status === 401){ saveToken(""); loggedOut(); return; }
+      connProblem(false);
       return res.json().then(render);
-    }).catch(function(){ setDot(false); });
+    }).catch(function(){ setDot(false); connProblem(true, location.origin); });
   }
 
   function pollLogs(){
     if(!$("autoLog").checked) return;
     api("/api/logs?since=" + logSeq).then(function(res){
-      if(res.status === 401){ loggedOut(); return; }
+      if(res.status === 401){ saveToken(""); loggedOut(); return; }
       return res.json().then(function(data){
         var lines = data.lines || [];
         if(lines.length){
@@ -4855,12 +5795,22 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
   $("officeUpdateBtn").onclick = function(){ act("office_update", "", "", "사무실 업데이트"); };
 
   $("loginBtn").onclick = login;
+  $("loginBtn").type = "button";
   $("pin").addEventListener("keydown", function(e){ if(e.key === "Enter") login(); });
-  $("logout").onclick = function(){ api("/api/logout",{method:"POST"}).then(function(){ loggedOut(); }); };
+  // 입력칸 바깥(카드 안)을 눌러도 PIN 칸에 초점이 가게 — 폰에서 "누를 수 없다"는 느낌을 없앤다
+  $("loginCard").addEventListener("click", function(e){
+    var t = e.target;
+    if(t && (t.id === "pin" || t.tagName === "BUTTON" || t.tagName === "A")) return;
+    try { $("pin").focus(); } catch(err) {}
+  });
+  $("logout").onclick = function(){ api("/api/logout",{method:"POST"}).then(function(){ saveToken(""); loggedOut(); }); };
 
   // 처음 열면 세션이 살아 있는지 확인한다 (있으면 바로 앱 화면).
-  api("/api/session").then(function(res){ if(res.ok){ loggedIn(); refresh(); pollLogs(); } })
-    .catch(function(){});
+  api("/api/session").then(function(res){
+    if(res.ok){ loggedIn(); refresh(); pollLogs(); }
+    else if(!token){ connProblem(false); }
+  })
+    .catch(function(){ setDot(false); connProblem(true, location.origin); });
   setInterval(function(){ if(!$("main").classList.contains("hidden")){ refresh(); pollLogs(); } }, 2500);
 })();
 </script>
@@ -5659,6 +6609,8 @@ CARD_DELETE_BUTTON_WIDTH = 3  # ✕ 삭제 버튼은 글자 3개 폭 고정 — 
 LOG_MIN_LINES = 10  # 로그 글자 줄 수 (요청 최소)
 LOG_MIN_HEIGHT = 168  # 로그 영역 최소 높이(px)
 LOG_MIN_PIXELS = 150  # 실제로 그려진 로그가 이보다 낮으면 창을 늘린다
+LOG_CHIP_HEIGHT = 28  # 로그 탭 칩 줄 높이 (v1.6.4) — 기존 로그 높이를 거의 잡지 않는다
+LOG_CHIP_AREA_MIN_WIDTH = 240  # 칩 영역이 이보다 좁으면 [‹ ›] 로 민다
 LEFT_PANEL_MIN_WIDTH = 620
 RIGHT_TAB_TITLES = ("📁 내 프로젝트", "🏢 사무실 서버", "📱 모바일 리모콘")
 SERVER_LIST_HEIGHT = 96  # 오른쪽 탭 안의 '실행 중인 서버' 목록 높이
@@ -5757,8 +6709,14 @@ MOBILE_HELP_TEXT = (
     "   (앱스토어·플레이스토어에서 Tailscale)\n\n"
     "③ 이 화면의 접속 주소(100.x.x.x:8765)를 폰 브라우저에 열고 PIN 을 넣습니다.\n\n"
     "· 같은 Wi-Fi 안에서만 쓴다면 Tailscale 없이 '192.168.x.x' 주소로도 열립니다.\n"
-    "· PIN 은 이 PC 화면에서만 보입니다. 폰을 잃어버렸다면 [🎲 새 PIN]을 누르세요.\n"
-    "· 윈도우 방화벽이 물으면 '개인 네트워크'에서 파이썬 허용을 눌러 주세요."
+    "· PIN 은 이 PC 화면에서만 보입니다. 폰을 잃어버렸다면 [🎲 새 PIN]을 누르세요.\n\n"
+    "[폰에서 페이지가 안 열릴 때 — 순서대로]\n"
+    "1) PC 브라우저에서 http://127.0.0.1:8765 가 열리는지 확인합니다. (열리면 서버는 정상)\n"
+    "2) 폰이 PC 와 같은 Wi-Fi(또는 같은 Tailscale 계정)인지 확인합니다.\n"
+    "3) 아래 [🛡️ 방화벽 허용]을 한 번 누르고 UAC 창에서 '예'를 누릅니다.\n"
+    "   (윈도우 방화벽이 파이썬의 인바운드를 막는 것이 가장 흔한 원인입니다)\n"
+    "4) 그래도 안 되면 [📋 명령 복사]로 관리자 명령 프롬프트에 붙여넣습니다.\n\n"
+    f"방화벽 명령: {FIREWALL_RULE_PREFIX} 규칙 · TCP 8765 인바운드 허용"
 )
 
 
@@ -5806,6 +6764,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.jobs = JobBoard()  # 프로젝트별로 동시에 도는 작업들
         self.servers = ServerManager()  # 동시에 여러 개 돌아가는 웹 서버들
         self.servers.add_listener(lambda key, record: self.queue.put(("servers", record, key)))
+        # 서버별 로그 탭 (v1.6.4) — 서버 출력은 자기 탭에만 쌓인다
+        self.log_tabs = self.servers.logs
+        self.log_tab = LOG_TAB_JOB  # 지금 화면에 보여 주는 탭
+        self._tab_seq: dict[str, int] = {LOG_TAB_JOB: 0}
+        self._log_chip_buttons: dict[str, object] = {}
+        self._log_chip_keys: list[str] = []
         self.devices: list[dict[str, str]] = []
         self._device_map: dict[str, str] = {}
         self._action_buttons: list["ttk.Button"] = []
@@ -5846,6 +6810,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._restore_state()
         self._refresh_busy_state()
         self._refresh_servers()
+        self._refresh_mobile_panel()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(self.POLL_MS, self._drain_queue)
         self.root.after(500, self.refresh_devices)
@@ -5898,6 +6863,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         style.configure("Card.TButton", font=(family, 9), padding=(4, 3))
         style.configure("Status.TLabel", font=(family, 9), foreground="#3d4450")
         style.configure("Summary.TLabel", font=(family, 9, "bold"), foreground="#1f3a5f")
+        # 로그 탭 칩 — 한 줄에 여러 개가 들어가야 해서 여백을 줄인다 (v1.6.4)
+        style.configure("Chip.TButton", font=(family, 9), padding=(7, 2))
+        style.configure("ChipOn.TButton", font=(family, 9, "bold"), padding=(7, 2))
 
     def _build_ui(self) -> None:
         root = self.root
@@ -5972,10 +6940,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             actions.columnconfigure(col, weight=1, uniform="action")
 
         specs = [
-            ("📱  안드로이드 폰에 최신 설치", "android"),
-            ("🌐  PC 웹으로 바로 실행", "web"),
-            ("🔄  최신 코드만 받기", "sync"),
-            ("🛠️  환경 점검", "check"),
+            (ACTION_BUTTON_LABELS[0], "android"),
+            (ACTION_BUTTON_LABELS[1], "web"),
+            (ACTION_BUTTON_LABELS[2], "sync"),
+            (ACTION_BUTTON_LABELS[3], "check"),
         ]
         for index, (label, action) in enumerate(specs):
             button = ttk.Button(actions, text=label, style="Action.TButton", command=lambda a=action: self._start(a))
@@ -5996,6 +6964,23 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.admin_button.grid(row=0, column=2, padx=(6, 0))
         self.folder_button = ttk.Button(sub, text="프로젝트 폴더 열기", style="Small.TButton", command=self._open_project_folder)
         self.folder_button.grid(row=0, column=3, padx=(6, 0))
+
+        # 공유용 APK 내보내기 (v1.6.4) — USB 없이 빌드해 바탕화면·지정 폴더로 복사
+        #   작업 버튼 4개(2줄) 아래 작은 버튼 두 개로 놓아 창 높이를 거의 쓰지 않는다.
+        share_row = ttk.Frame(actions)
+        share_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        share_row.columnconfigure(0, weight=1)
+        self.export_hint_var = tk.StringVar(value="")
+        ttk.Label(share_row, textvariable=self.export_hint_var, style="Sub.TLabel").grid(row=0, column=0, sticky="w")
+        self.export_button = ttk.Button(
+            share_row, text="📦 공유용 APK 만들기", style="Small.TButton", command=lambda: self._start("export")
+        )
+        self.export_button.grid(row=0, column=1, padx=(6, 0))
+        self.export_settings_button = ttk.Button(
+            share_row, text="⚙ 내보내기 설정", style="Small.TButton", command=self._open_export_settings
+        )
+        self.export_settings_button.grid(row=0, column=2, padx=(6, 0))
+        self._refresh_export_hint()
 
         # 3. 기기
         device = ttk.LabelFrame(root, text=" 3. 안드로이드 기기 (USB 연결 후 새로고침) ", padding=(12, 6))
@@ -6069,12 +7054,41 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         log_frame.rowconfigure(1, weight=1, minsize=LOG_MIN_HEIGHT - 56)
         self.log_frame = log_frame
 
+        # 로그 탭 칩 줄 (v1.6.4) — 작업 로그 + 서버마다 하나씩.
+        #   칩은 가로로만 늘어서고[‹ ›] 로 밀어 보므로 창 폭이 줄어도 줄바꿈·겹침이 없다.
+        #   [지우기][■ 중지] 는 스크롤 밖 오른쪽에 고정해 폭이 모자라도 절대 잘리지 않는다.
         log_tools = ttk.Frame(log_frame)
         log_tools.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         log_tools.columnconfigure(0, weight=1)
-        ttk.Button(log_tools, text="지우기", style="Small.TButton", command=self._clear_log).grid(row=0, column=1)
+        self.log_tools = log_tools
+
+        chips_holder = ttk.Frame(log_tools)
+        chips_holder.grid(row=0, column=0, sticky="ew")
+        chips_holder.columnconfigure(0, weight=1)
+        self.chips_canvas = tk.Canvas(
+            chips_holder,
+            height=LOG_CHIP_HEIGHT,
+            highlightthickness=0,
+            borderwidth=0,
+            bg=self._panel_bg(),
+            width=LOG_CHIP_AREA_MIN_WIDTH,
+        )
+        self.chips_canvas.grid(row=0, column=0, sticky="ew")
+        self.chips_inner = ttk.Frame(self.chips_canvas)
+        self._chips_window = self.chips_canvas.create_window((0, 0), window=self.chips_inner, anchor="nw")
+        self._bind_chips_scroll()
+        self.chip_prev_button = ttk.Button(
+            log_tools, text="‹", width=2, style="Small.TButton", command=lambda: self._scroll_chips(-1)
+        )
+        self.chip_prev_button.grid(row=0, column=1, padx=(4, 0))
+        self.chip_next_button = ttk.Button(
+            log_tools, text="›", width=2, style="Small.TButton", command=lambda: self._scroll_chips(1)
+        )
+        self.chip_next_button.grid(row=0, column=2, padx=(2, 0))
+        self.clear_log_button = ttk.Button(log_tools, text="지우기", style="Small.TButton", command=self._clear_log)
+        self.clear_log_button.grid(row=0, column=3, padx=(6, 0))
         self.stop_button = ttk.Button(log_tools, text="■ 중지", style="Small.TButton", command=self._stop, state="disabled")
-        self.stop_button.grid(row=0, column=2, padx=(6, 0))
+        self.stop_button.grid(row=0, column=4, padx=(6, 0))
 
         self.log = tk.Text(
             log_frame,
@@ -6114,6 +7128,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.bind("<Escape>", lambda _e: self._stop())
 
         self._build_right_panel(root)
+        self._refresh_log_chips()
+        self._refresh_action_buttons()
 
     # ── 오른쪽 패널: 1줄 요약 + 3개 탭 (v1.6.1) ──
     def _build_right_panel(self, parent) -> None:
@@ -6191,23 +7207,28 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         except Exception:  # pragma: no cover - 화면을 못 읽는 환경
             return
         self.log_pixels = drawn
-        if drawn >= LOG_MIN_PIXELS:
-            return
         try:
             needed = int(self.root.winfo_reqheight())
         except Exception:  # pragma: no cover - 방어용
             needed = current_h
+        short = drawn < LOG_MIN_PIXELS
+        # 로그가 충분해도 창 높이가 '필요한 높이'보다 작으면 아래 상태줄이 화면 밖으로 밀린다 (v1.6.4)
+        overflow = needed > current_h + 4
+        if not short and not overflow:
+            return
         screen_w, screen_h = self._screen_size()
-        target = max(current_h + (LOG_MIN_PIXELS - drawn) + 12, needed)
+        target = current_h + (LOG_MIN_PIXELS - drawn) + 12 if short else needed
+        target = max(target, needed)
         width, height = fit_window_size(current_w, target, screen_w, screen_h)
         if height <= current_h:
-            self._append(
-                "⚠ 화면이 작아 로그 칸을 더 넓히지 못했습니다. 창을 키우거나 윈도우 화면 배율을 낮춰 주세요.",
-                "warn",
-            )
+            if short:
+                self._append(
+                    "⚠ 화면이 작아 로그 칸을 더 넓히지 못했습니다. 창을 키우거나 윈도우 화면 배율을 낮춰 주세요.",
+                    "warn",
+                )
             return
         self.root.geometry(f"{width}x{height}")
-        self._append(f"🪟 로그 칸이 좁아 창 높이를 {current_h} → {height}px 로 늘렸습니다.", "info")
+        self._append(f"🪟 화면에 맞춰 창 높이를 {current_h} → {height}px 로 늘렸습니다.", "info")
         try:
             self.root.update_idletasks()
             self.log_pixels = int(log.winfo_height())
@@ -6260,6 +7281,153 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         canvas.itemconfigure(window_id, width=width)
         canvas.configure(scrollregion=canvas.bbox("all"))
+
+    # ── 로그 탭 칩 (v1.6.4) ──
+    def _bind_chips_scroll(self) -> None:
+        """칩 영역 크기가 바뀔 때마다 밀어 보는 범위를 다시 잡는다."""
+        def _update(_event=None) -> None:
+            self._sync_chip_scrollregion()
+
+        bound = False
+        for widget in (self.chips_inner, self.chips_canvas):
+            try:
+                widget.bind("<Configure>", _update)
+                bound = True
+            except Exception:  # pragma: no cover - 스텁
+                pass
+        if not bound:  # pragma: no cover - 방어용
+            return
+
+    def _sync_chip_scrollregion(self) -> None:
+        """칩 전체 폭을 스크롤 범위로 잡고, 넘칠 때만 [‹ ›] 를 보여 준다."""
+        canvas = getattr(self, "chips_canvas", None)
+        inner = getattr(self, "chips_inner", None)
+        if canvas is None or inner is None:
+            return
+        try:
+            needed = int(getattr(inner, "winfo_reqwidth", lambda: 0)() or 0)
+            visible = int(getattr(canvas, "winfo_width", lambda: 0)() or 0)
+            canvas.configure(scrollregion=(0, 0, max(needed, 1), LOG_CHIP_HEIGHT))
+        except Exception:  # pragma: no cover - 화면이 없는 환경
+            needed, visible = 0, 0
+        overflow = bool(needed and visible and needed > visible + 2)
+        for button in (getattr(self, "chip_prev_button", None), getattr(self, "chip_next_button", None)):
+            if button is None:
+                continue
+            try:
+                if overflow:
+                    button.grid()
+                else:
+                    button.grid_remove()
+            except Exception:  # pragma: no cover - 스텁
+                pass
+
+    def _scroll_chips(self, direction: int) -> None:
+        """[‹ ›] — 칩 줄을 한 칩씩 옆으로 민다 (줄바꿈·겹침 없이)."""
+        canvas = getattr(self, "chips_canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.xview_scroll(int(direction), "units")
+        except Exception:  # pragma: no cover - 스텁
+            pass
+
+    def _refresh_log_chips(self) -> None:
+        """탭 목록이 바뀌었을 때만 칩 줄을 다시 그린다 (매 폴링마다 만들지 않는다)."""
+        inner = getattr(self, "chips_inner", None)
+        if inner is None:
+            return
+        tabs = self.log_tabs.tabs()
+        keys = [tab.key for tab in tabs]
+        chips = [tab.chip_text() for tab in tabs]
+        signature = tuple(zip(keys, chips))
+        if signature == getattr(self, "_log_chip_signature", None):
+            return
+        self._log_chip_signature = signature
+        self._log_chip_keys = keys
+
+        for child in list(getattr(inner, "winfo_children", lambda: [])()):
+            try:
+                child.destroy()
+            except Exception:  # pragma: no cover - 스텁
+                pass
+        self._log_chip_buttons = {}
+        active = self.log_tab if self.log_tab in keys else LOG_TAB_JOB
+        self.log_tab = active
+
+        holder = ttk.Frame(inner)
+        holder.grid(row=0, column=0, sticky="w")
+        for index, (tab, chip) in enumerate(zip(tabs, chips)):
+            cell = ttk.Frame(holder)
+            cell.grid(row=0, column=index, padx=(0, 4))
+            style = "ChipOn.TButton" if tab.key == active else "Chip.TButton"
+            button = ttk.Button(
+                cell, text=f"[{chip}]", style=style, command=lambda k=tab.key: self._select_log_tab(k)
+            )
+            button.grid(row=0, column=0)
+            self._log_chip_buttons[tab.key] = button
+            if tab.key != LOG_TAB_JOB and not tab.running:
+                # 끝난 서버 탭만 닫을 수 있다 (실행 중인 서버는 [실행 중인 서버]에서 멈춘다)
+                close = ttk.Button(
+                    cell, text="✕", width=2, style="Chip.TButton", command=lambda k=tab.key: self._close_log_tab(k)
+                )
+                close.grid(row=0, column=1, padx=(2, 0))
+        self._sync_chip_scrollregion()
+
+    def _select_log_tab(self, key: str) -> None:
+        """칩을 누르면 그 탭의 로그만 까만 창에 보여 준다."""
+        key = str(key or LOG_TAB_JOB)
+        if self.log_tabs.get(key) is None:
+            key = LOG_TAB_JOB
+        self.log_tab = key
+        self._render_active_tab(full=True)
+        self._refresh_log_chips()
+
+    def _close_log_tab(self, key: str) -> None:
+        """끝난 서버의 로그 탭을 닫는다 (탭은 사라지고 작업 로그로 돌아간다)."""
+        self.log_tabs.remove(key)
+        self._tab_seq.pop(key, None)
+        self._log_chip_signature = None
+        if self.log_tab == key:
+            self.log_tab = LOG_TAB_JOB
+            self._render_active_tab(full=True)
+        self._refresh_log_chips()
+
+    def _render_active_tab(self, full: bool = False) -> None:
+        """지금 고른 탭의 로그를 까만 창에 그린다 (full=False 면 늘어난 줄만)."""
+        log = getattr(self, "log", None)
+        if log is None:  # pragma: no cover - 방어용
+            return
+        key = self.log_tab if self.log_tabs.get(self.log_tab) is not None else LOG_TAB_JOB
+        seen = 0 if full else int(self._tab_seq.get(key, 0))
+        if full:
+            log.configure(state="normal")
+            log.delete("1.0", "end")
+            log.configure(state="disabled")
+        items = self.log_tabs.since(key, seen)
+        if not items:
+            return
+        at_bottom = True
+        try:
+            at_bottom = log.yview()[1] >= 0.995
+        except Exception:  # pragma: no cover - 스텁
+            pass
+        log.configure(state="normal")
+        for _seq, text, tag in items:
+            log.insert("end", str(text).rstrip("\n") + "\n", str(tag or "plain"))
+        log.configure(state="disabled")
+        self._tab_seq[key] = int(items[-1][0])
+        if at_bottom:
+            log.see("end")
+
+    def _sync_log_tabs(self) -> None:
+        """폴링마다: 탭 목록이 바뀌면 칩을 고치고, 지금 탭에 새 줄을 채운다."""
+        if not hasattr(self, "log_tabs"):  # pragma: no cover - 화면을 만들기 전
+            return
+        self.log_tabs.prune(keep=(self.log_tab,))
+        self._refresh_log_chips()
+        self._render_active_tab()
+
 
     def _build_servers_panel(self, parent) -> None:
         panel = ttk.LabelFrame(parent, text=" 🌐 실행 중인 서버 ", padding=(8, 5))
@@ -6570,8 +7738,22 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         self.mobile_hint_var = tk.StringVar(value="")
         ttk.Label(panel, textvariable=self.mobile_hint_var, style="Sub.TLabel", wraplength=RIGHT_INNER_WRAP).grid(
-            row=7, column=0, sticky="w", pady=(6, 0)
+            row=6, column=0, sticky="w", pady=(6, 0)
         )
+
+        # 폰에서 페이지가 안 열리는 가장 흔한 원인(윈도우 방화벽)을 한 번에 풀어 준다 (v1.6.4)
+        firewall_row = ttk.Frame(panel)
+        firewall_row.grid(row=7, column=0, sticky="ew", pady=(6, 0))
+        firewall_row.columnconfigure(0, weight=1, uniform="mobile-fw")
+        firewall_row.columnconfigure(1, weight=1, uniform="mobile-fw")
+        self.mobile_firewall_button = ttk.Button(
+            firewall_row, text="🛡️ 방화벽 허용", style="Small.TButton", command=self._allow_firewall
+        )
+        self.mobile_firewall_button.grid(row=0, column=0, sticky="ew")
+        self.mobile_fw_copy_button = ttk.Button(
+            firewall_row, text="📋 명령 복사", style="Small.TButton", command=self._copy_firewall_command
+        )
+        self.mobile_fw_copy_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
     def mobile_enabled(self) -> bool:
         return bool(self.config.get("mobile_enabled"))
@@ -6640,7 +7822,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.mobile_url_var.set("\n".join(urls) if urls else "(PC 주소를 찾지 못했습니다 — 🔄 주소 새로고침)")
         self.mobile_pin_var.set(self.pin_store.pin)
         self.mobile_hint_var.set(
-            f"폰에서 위 주소 → PIN {len(self.pin_store.pin)}자리 입력. 5번 틀리면 1분 잠깁니다."
+            f"폰에서 위 주소 → PIN {len(self.pin_store.pin)}자리 입력. 5번 틀리면 1분 잠깁니다.\n"
+            "폰에서 페이지가 안 열릴 때 ① 같은 Wi-Fi·Tailscale 확인 ② 아래 [🛡️ 방화벽 허용]을 한 번 눌러 주세요."
         )
         self._refresh_summary_badge()
 
@@ -6702,6 +7885,147 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._save_state()
         self._refresh_mobile_panel()
 
+    def _allow_firewall(self) -> None:
+        """폰 접속 포트를 윈도우 방화벽에서 열어 준다 (관리자 권한 창)."""
+        port = self._mobile_active_port()
+        self._append(f"🛡️ 방화벽 규칙을 추가합니다 — TCP {port} 인바운드 허용 …", "info")
+        self._append("   " + firewall_command(port), "cmd")
+        ok, message = allow_firewall_rule(port)
+        self._append(("✅ " if ok else "⚠ ") + message, "ok" if ok else "warn")
+        if not ok:
+            messagebox.showinfo(APP_NAME, message, parent=self.root)
+
+    def _copy_firewall_command(self) -> None:
+        command = firewall_command(self._mobile_active_port())
+        self._copy_text(command, "방화벽 명령어 (관리자 명령 프롬프트)")
+
+    def _open_export_settings(self) -> None:
+        """APK 내보낼 폴더 · 텔레그램 봇 설정 창 (v1.6.4)."""
+        try:
+            win = tk.Toplevel(self.root)
+        except Exception:  # pragma: no cover - 창을 못 여는 환경
+            messagebox.showinfo(
+                APP_NAME,
+                "내보낼 폴더: " + str(export_dir_from(self.config.get("apk_export_dir"))) + "\n"
+                "텔레그램은 설정 파일(config.json)의 telegram_bot_token · telegram_chat_id 로 켑니다.",
+                parent=self.root,
+            )
+            return
+        win.title("APK 내보내기 설정")
+        try:
+            win.transient(self.root)
+            win.resizable(False, False)
+        except Exception:  # pragma: no cover - 스텁
+            pass
+
+        body = ttk.Frame(win, padding=(14, 12))
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+
+        folder_var = tk.StringVar(value=str(self.config.get("apk_export_dir") or ""))
+        token_var = tk.StringVar(value=str(self.config.get("telegram_bot_token") or ""))
+        chat_var = tk.StringVar(value=str(self.config.get("telegram_chat_id") or ""))
+        send_var = tk.BooleanVar(value=bool(self.config.get("apk_export_telegram")))
+
+        ttk.Label(body, text="APK 를 저장할 폴더").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        folder_entry = ttk.Entry(body, textvariable=folder_var, width=40)
+        folder_entry.grid(row=0, column=1, sticky="ew")
+        ttk.Button(
+            body,
+            text="폴더 선택…",
+            style="Small.TButton",
+            command=lambda: self._pick_export_dir(folder_var),
+        ).grid(row=0, column=2, padx=(6, 0))
+        ttk.Label(body, text="비우면 바탕화면에 저장합니다.", style="Sub.TLabel").grid(
+            row=1, column=1, columnspan=2, sticky="w", pady=(0, 8)
+        )
+
+        ttk.Separator(body, orient="horizontal").grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+
+        ttk.Checkbutton(
+            body,
+            text="만든 APK 를 텔레그램으로도 보내기",
+            variable=send_var,
+        ).grid(row=3, column=0, columnspan=3, sticky="w")
+        ttk.Label(body, text="봇 토큰 (BotFather)").grid(row=4, column=0, sticky="w", pady=(8, 0), padx=(0, 8))
+        ttk.Entry(body, textvariable=token_var, width=40).grid(row=4, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(body, text="채팅 ID").grid(row=5, column=0, sticky="w", pady=(6, 0), padx=(0, 8))
+        ttk.Entry(body, textvariable=chat_var, width=40).grid(row=5, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+        ttk.Label(
+            body,
+            text=(
+                "· 텔레그램에서 @BotFather → /newbot → 토큰, @userinfobot 으로 내 채팅 ID 를 확인합니다.\n"
+                "· 봇에게 먼저 /start 를 보내야 합니다. 파일이 50MB 를 넘으면 전송하지 않고 폴더에만 저장합니다."
+            ),
+            style="Sub.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=7, column=0, columnspan=3, sticky="e", pady=(12, 0))
+
+        def save() -> None:
+            self.config["apk_export_dir"] = folder_var.get().strip()
+            self.config["telegram_bot_token"] = token_var.get().strip()
+            self.config["telegram_chat_id"] = chat_var.get().strip()
+            self.config["apk_export_telegram"] = bool(send_var.get())
+            self._save_state()
+            self._append(
+                "📦 APK 내보내기 설정을 저장했습니다 — 폴더: "
+                + str(export_dir_from(self.config.get("apk_export_dir")))
+                + " · 텔레그램: "
+                + ("켜짐" if self.export_telegram_enabled() else "꺼짐"),
+                "ok",
+            )
+            self._close_dialog(win)
+
+        ttk.Button(buttons, text="저장", style="Small.TButton", command=save).grid(row=0, column=0)
+        ttk.Button(buttons, text="취소", style="Small.TButton", command=lambda: self._close_dialog(win)).grid(
+            row=0, column=1, padx=(6, 0)
+        )
+        try:
+            win.grab_set()
+        except Exception:  # pragma: no cover - 스텁
+            pass
+        try:
+            win.wait_window()
+        except Exception:  # pragma: no cover - 스텁
+            pass
+
+    def _pick_export_dir(self, variable: object) -> None:
+        initial = str(variable.get() or "") or str(export_dir_from(""))
+        try:
+            chosen = filedialog.askdirectory(title="APK 를 저장할 폴더", initialdir=initial, mustexist=False)
+        except Exception:  # pragma: no cover - 대화상자를 못 여는 환경
+            return
+        if chosen:
+            variable.set(chosen)
+
+    def _close_dialog(self, window: object) -> None:
+        try:
+            window.grab_release()
+        except Exception:
+            pass
+        try:
+            window.destroy()
+        except Exception:  # pragma: no cover - 이미 닫힘
+            pass
+
+    def export_telegram_enabled(self) -> bool:
+        return bool(self.config.get("apk_export_telegram")) and telegram_configured(
+            self.config.get("telegram_bot_token"), self.config.get("telegram_chat_id")
+        )
+
+    def _telegram_send(self, path: Path, caption: str = "") -> tuple[bool, str]:
+        """작업 스레드에서 부른다 — 설정에 저장한 봇 토큰·채팅 ID 로 APK 를 보낸다."""
+        return telegram_send_document(
+            self.config.get("telegram_bot_token"),
+            self.config.get("telegram_chat_id"),
+            path,
+            caption,
+        )
+
     def _mobile_help(self) -> None:
         messagebox.showinfo(APP_NAME, MOBILE_HELP_TEXT, parent=self.root)
 
@@ -6710,7 +8034,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         def worker() -> None:
             try:
-                info = detect_access_addresses(self.mobile_port)
+                info = detect_access_addresses(self._mobile_active_port())
             except Exception:  # pragma: no cover - 방어용
                 info = AccessAddress()
             self.queue.put(("mobile_info", info))
@@ -6722,12 +8046,24 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self.mobile_access = info
             self._append(
                 "📱 접속 주소: "
-                + (", ".join(self.mobile_access.urls(self.mobile_port)) or "찾지 못함(같은 Wi-Fi·Tailscale 확인)"),
+                + (", ".join(self.mobile_access.urls(self._mobile_active_port())) or "찾지 못함(같은 Wi-Fi·Tailscale 확인)"),
                 "info",
             )
         self._refresh_mobile_panel()
 
     # ── 폰(모바일 리모콘)이 요청한 일 ──
+    def _entry_supports_backend(self, entry: Mapping[str, str], spec: RepoSpec) -> bool:
+        """이 목록 줄이 'PC 서버 켜기'를 할 수 있는지 (프리셋이거나, 받아 둔 저장소에 백엔드가 있음)."""
+        if spec.supports_backend:
+            return True
+        target = str(entry.get("target_dir") or "")
+        if not target or not spec.slug:
+            return False
+        try:
+            return backend_in_repo(target, spec.slug) is not None
+        except Exception:  # pragma: no cover - 방어용
+            return False
+
     def mobile_snapshot(self, host: str = "") -> dict:
         """폰 화면에 보여 줄 현재 상태 (HTTP 스레드에서 읽는다 — Tk 위젯은 만지지 않는다)."""
         port = self.mobile_server.port if (self.mobile_server is not None and self.mobile_server.running) else self.mobile_port
@@ -6754,6 +8090,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     "status": status,
                     "busy": bool(job is not None),
                     "supports_web": bool(spec.supports_web),
+                    "supports_backend": self._entry_supports_backend(entry, spec),
                     "supports_android": bool(android_ready(spec, entry.get("target_dir") or "")),
                 }
             )
@@ -6869,7 +8206,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         running = self.servers.snapshot()
         if not running:
             self.servers_hint_var.set(
-                "실행 중인 서버가 없습니다.\n[PC 웹으로 바로 실행]을 누른 프로젝트가 여기에 하나씩 쌓입니다."
+                "실행 중인 서버가 없습니다.\n[🌐 PC 웹으로 바로 실행]·[🖥️ PC 서버 켜기]를 누른 프로젝트가 여기에 하나씩 쌓입니다."
             )
             self.servers_stop_all_button.configure(state="disabled")
             return
@@ -7150,7 +8487,42 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self.repo_note.configure(text="다른 저장소도 안에 Flutter 앱(mobile_app 등)이 있으면 [안드로이드 폰에 최신 설치]까지 됩니다.")
         elif spec is not None:
             self.repo_note.configure(text=spec.note)
+        self._refresh_action_buttons()
         self._update_preview()
+
+    def _refresh_action_buttons(self) -> None:
+        """프로젝트 종류에 따라 [🌐 PC 웹] ↔ [🖥️ PC 서버 켜기] 글자를 바꾼다 (v1.6.4)."""
+        buttons = getattr(self, "_action_buttons", [])
+        try:
+            spec = self._current_spec()
+        except LauncherError:
+            return
+        if len(buttons) > 1:
+            labels = list(ACTION_BUTTON_LABELS[:4])
+            labels[1] = spec.server_button_text
+            for button, label in zip(buttons, labels):
+                try:
+                    button.configure(text=label)
+                except Exception:  # pragma: no cover - 스텁
+                    pass
+        self._refresh_export_hint(spec)
+
+    def _refresh_export_hint(self, spec: Optional[RepoSpec] = None) -> None:
+        """공유용 APK 줄의 안내 글자 (내보낼 폴더 · 텔레그램 상태)."""
+        variable = getattr(self, "export_hint_var", None)
+        if variable is None:  # pragma: no cover - 화면을 만들기 전
+            return
+        if spec is None:
+            try:
+                spec = self._current_spec()
+            except LauncherError:
+                spec = None
+        if spec is not None and not can_try_android(spec):
+            variable.set("이 프로젝트는 APK 없음 · Flutter 앱에서만")
+            return
+        folder = export_dir_from(self.config.get("apk_export_dir"))
+        telegram = "텔레그램 켜짐" if self.export_telegram_enabled() else "텔레그램 꺼짐"
+        variable.set(f"USB 없이 APK → {folder} · {telegram}")
 
     def _current_spec(self) -> RepoSpec:
         spec = repo_by_label(self.repo_var.get())
@@ -7261,18 +8633,26 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 parent=self.root,
             )
             return
-        if action == "web" and not spec.supports_web:
+        if action == "export" and not can_try_android(spec):
+            messagebox.showinfo(
+                APP_NAME,
+                f"'{spec.label}' 은(는) 안드로이드 APK 를 만드는 프로젝트가 아닙니다.\n"
+                "Flutter 앱(인사이트 나우 앱 · AI 소설 스튜디오)에서만 [📦 공유용 APK 만들기]를 쓸 수 있습니다.",
+                parent=self.root,
+            )
+            return
+        if action == "web" and not spec.supports_web and not spec.supports_backend:
             if spec.kind == "custom":
                 messagebox.showinfo(
                     APP_NAME,
                     "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
-                    "(안에 Flutter 앱이 있으면 폰 설치까지 됩니다)",
+                    "(안에 Flutter 앱이 있으면 폰 설치까지, backend/main.py 같은 서버가 있으면 PC 서버 켜기까지 됩니다)",
                     parent=self.root,
                 )
             else:
                 messagebox.showinfo(
                     APP_NAME,
-                    f"'{spec.label}' 은(는) web/ 폴더가 없어 PC 웹으로는 실행할 수 없습니다.\n"
+                    f"'{spec.label}' 은(는) web/ 폴더도, 로컬 백엔드 서버도 없어 PC 에서 실행할 수 없습니다.\n"
                     "[안드로이드 폰에 최신 설치]를 사용해 주세요.",
                     parent=self.root,
                 )
@@ -7310,15 +8690,28 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
 
         try:
-            steps = build_steps(action, spec, work_dir, device=device, expose=self.mobile_enabled())
+            if action == "export":
+                steps = build_export_steps(
+                    spec,
+                    work_dir,
+                    export_dir=str(self.config.get("apk_export_dir") or ""),
+                    telegram=self.export_telegram_enabled(),
+                )
+            else:
+                steps = build_steps(action, spec, work_dir, device=device, expose=self.mobile_enabled())
         except LauncherError as exc:
             messagebox.showwarning(APP_NAME, str(exc), parent=self.root)
             return
 
-        title = f"{ACTION_TITLES.get(action, action)} · {spec.slug}"
+        title = f"{action_title(action, spec)} · {spec.slug}"
         extra = [f"작업 폴더: {work_dir}"]
         if action == "android" and device:
             extra.append(f"설치 대상 기기: {device}")
+        if action == "export":
+            extra.append(f"내보낼 폴더: {export_dir_from(self.config.get('apk_export_dir'))}")
+            extra.append(
+                "텔레그램 전송: " + ("켜짐" if self.export_telegram_enabled() else "꺼짐 (설정에서 켤 수 있습니다)")
+            )
         self._launch_steps(
             steps,
             work_dir,
@@ -7326,7 +8719,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             extra=extra,
             spec=spec,
             mode=action,
-            record=action != "check",
+            record=action not in ("check", "export"),
             key=key,
         )
 
@@ -7380,6 +8773,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             job_key=key,
             job_label=label,
             log_dir=self._server_log_dir(),
+            telegram=self._telegram_send,
         )
         self.jobs.start(key, label, title, runner, mode=mode)
         self._last_runner = runner
@@ -7410,6 +8804,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         return stopped
 
     def _clear_log(self) -> None:
+        """지금 보고 있는 로그 탭만 지운다 (다른 서버 로그는 그대로)."""
+        key = self.log_tab if self.log_tabs.get(self.log_tab) is not None else LOG_TAB_JOB
+        self.log_tabs.clear(key)
+        self._tab_seq[key] = 0
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
@@ -7437,7 +8835,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         url = self.servers.url_of(key) or self._web_urls.get(key, "")
         if not url and self.last_web_url_key == spec.key:
             url = self.last_web_url
-        url = url or spec.web_url
+        url = url or spec.server_url
         if not url:
             messagebox.showinfo(
                 APP_NAME,
@@ -7857,6 +9255,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     # 여러 프로젝트가 동시에 돌 때만 [프로젝트명] 을 붙인다
                     prefix = self.jobs.prefix_for(key) if key else ""
                     self._append(prefix + str(text), str(tag))
+                elif kind == "server_log":
+                    # 서버 출력 — 작업 로그와 섞이지 않게 그 서버 전용 탭에만 쌓는다 (v1.6.4)
+                    server_key = ""
+                    if isinstance(payload, tuple) and len(payload) >= 3:
+                        server_key = str(payload[2])
+                    self._log_server_line(server_key, payload)
                 elif kind == "step":
                     index, total, title = payload  # type: ignore[misc]
                     name = self._job_label(key) or self._active_label()
@@ -7917,7 +9321,22 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     self._finish(bool(ok), str(message), key=key)
         except queue.Empty:
             pass
+        self._sync_log_tabs()
         self.root.after(self.POLL_MS, self._drain_queue)
+
+    def _log_server_line(self, server_key: str, payload: object) -> None:
+        """서버 한 줄을 그 서버의 로그 탭에만 넣는다 (작업 로그는 깨끗하게 남긴다)."""
+        text, tag = ("", "plain")
+        if isinstance(payload, tuple) and len(payload) >= 2:
+            text, tag = str(payload[0]), str(payload[1])
+        if not server_key:
+            return
+        tab = self.log_tabs.get(server_key)
+        if tab is None:
+            return
+        self.log_tabs.append(server_key, text, tag)
+        # 폰 로그 뷰어는 한 칸이라 어느 서버 줄인지는 이름을 붙여 준다
+        self.log_buffer.add(f"[{tab.title}] {text}", tag)
 
     def _handle_remote_request(self, payload: object) -> None:
         """HTTP 스레드가 큐에 넣은 폰 요청을 화면 스레드에서 실행하고 결과를 돌려준다."""
@@ -7991,13 +9410,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             )
 
     def _append(self, text: str, tag: str = "plain") -> None:
-        self.log_buffer.add(text, tag)
-        self.log.configure(state="normal")
-        at_bottom = self.log.yview()[1] >= 0.995
-        self.log.insert("end", text.rstrip("\n") + "\n", tag)
-        self.log.configure(state="disabled")
-        if at_bottom:
-            self.log.see("end")
+        """작업 로그(📋)에 한 줄을 남긴다. 지금 그 탭을 보고 있을 때만 까만 창에 바로 쓴다."""
+        line = str(text)
+        self.log_buffer.add(line, tag)
+        self.log_tabs.append(LOG_TAB_JOB, line, tag)
+        if getattr(self, "log_tab", LOG_TAB_JOB) == LOG_TAB_JOB:
+            self._render_active_tab()
 
     def _on_close(self) -> None:
         busy = self.jobs.count() > 0

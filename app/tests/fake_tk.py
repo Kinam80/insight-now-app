@@ -158,7 +158,23 @@ class FakeWidget:
         pass
 
     def destroy(self):
+        self.destroyed = True
+
+    def transient(self, *args, **kwargs):
         pass
+
+    def resizable(self, *args, **kwargs):
+        pass
+
+    def grab_set(self):
+        self.grabbed = True
+
+    def grab_release(self):
+        self.grabbed = False
+
+    def wait_window(self, *args, **kwargs):
+        # 가짜 창은 바로 닫힌 것으로 본다 (대화상자 안에서 이벤트 루프를 돌리지 않는다)
+        return None
 
 
 class FakeRoot(FakeWidget):
@@ -233,6 +249,7 @@ def install(monkeypatch, module):
     """모듈의 tkinter 의존을 스텁으로 바꾼다. (테스트가 끝나면 원래대로 돌아간다)"""
     tk = types.SimpleNamespace(
         Tk=FakeRoot,
+        Toplevel=FakeWidget,
         Text=FakeWidget,
         Frame=FakeWidget,
         Label=FakeWidget,

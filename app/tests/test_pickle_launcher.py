@@ -4379,7 +4379,8 @@ def test_mobile_snapshot_shows_phone_button_for_custom_flutter_project(tmp_path,
     assert by_slug["Kinam80/behavior-mbti-game"]["supports_android"] is False
 
 
-def test_ai_novel_st_web_button_is_refused_with_reason(tmp_path, monkeypatch):
+def test_ai_novel_st_web_button_starts_the_backend_server(tmp_path, monkeypatch):
+    """v1.6.4 — ai-novel-st 의 [🖥️ PC 서버 켜기]는 web/ 가 없어도 backend 를 바로 실행한다."""
     popups = fake_tk.install(monkeypatch, pl)
     config = dict(pl.DEFAULT_CONFIG)
     config["work_dir"] = str(tmp_path)
@@ -4387,10 +4388,21 @@ def test_ai_novel_st_web_button_is_refused_with_reason(tmp_path, monkeypatch):
 
     app.repo_var.set(pl.REPO_BY_KEY["ai-novel-st"].display)
     app._on_repo_change()
+    # 버튼 글자가 '서버 켜기 (:8000)' 로 바뀐다
+    assert "PC 서버 켜기" in app._action_buttons[1].cget("text")
+    assert "8000" in app._action_buttons[1].cget("text")
+
+    launched: list[object] = []
+    monkeypatch.setattr(app, "_launch_steps", lambda steps, *a, **k: launched.append(list(steps)))
     app._start("web")
-    assert popups.last == "info"
-    assert "web/" in popups.calls[-1][1][1]
-    assert app.runner is None
+    assert popups.calls == []  # 이제 거부 팝업이 없다
+    assert launched, "서버 켜기 작업이 시작되지 않았습니다"
+    server = next(s for s in launched[0] if s.kind == "serve")
+    assert server.server_port == 8000
+    assert server.phone_hint is True
+    assert "uvicorn" in server.args
+    assert server.cwd.endswith("backend")
+    assert any(s.skip_if_file for s in launched[0])  # .venv 가 있으면 만들기·설치를 건넌다
 
 
 def test_downloaded_preset_without_flutter_app_explains_instead_of_building(tmp_path):
@@ -4400,3 +4412,1093 @@ def test_downloaded_preset_without_flutter_app_explains_instead_of_building(tmp_
     with pytest.raises(pl.LauncherError) as excinfo:
         pl.build_android_steps(pl.REPO_BY_KEY["ai-novel-st"], tmp_path)
     assert "Flutter 앱" in str(excinfo.value)
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.4 — ① 로컬 백엔드 서버 원클릭 실행
+# ──────────────────────────────────────────────────────────────
+
+
+def _fastapi_backend(root: Path, *, bat: Optional[str] = None, entry: str = "main") -> Path:
+    """테스트용 백엔드 폴더 (FastAPI main.py + start_server.bat)."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"{entry}.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8"
+    )
+    (root / "requirements.txt").write_text("fastapi\nuvicorn\n", encoding="utf-8")
+    if bat is not None:
+        (root / "start_server.bat").write_text(bat, encoding="utf-8")
+    return root
+
+
+BAT_8000 = (
+    "@echo off\r\n"
+    '".venv\\Scripts\\python.exe" -m uvicorn main:app --host 0.0.0.0 --port 8000\r\n'
+)
+
+
+def test_ai_novel_st_preset_declares_a_local_backend():
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    assert spec.supports_backend is True
+    assert spec.backend_dir == "backend"
+    assert spec.backend_port == 8000
+    assert spec.server_action == "backend"
+    assert "PC 서버 켜기" in spec.server_button_text
+    assert ":8000" in spec.server_button_text
+    assert spec.server_url.startswith("http://127.0.0.1:8000")
+    # 웹 화면은 없지만 [PC 서버 켜기]가 있으므로 PC 실행이 막히지 않는다
+    assert spec.supports_web is False
+
+
+def test_node_preset_keeps_the_web_button_label():
+    spec = pl.REPO_BY_KEY["behavior-mbti-game"]
+    assert spec.supports_backend is False
+    assert spec.server_action == "web"
+    assert "PC 웹으로 바로 실행" in spec.server_button_text
+
+
+def test_detect_backend_finds_fastapi_backend_folder(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    plan = pl.detect_backend(repo)
+    assert plan is not None
+    assert plan.root == "backend"
+    assert plan.port == 8000
+    assert plan.entry == "main:app"
+    assert plan.start_file == "start_server.bat"
+    assert plan.docs_url == "http://127.0.0.1:8000/docs"
+
+
+def test_detect_backend_reads_port_and_target_from_the_batch_file(tmp_path):
+    repo = tmp_path / "repo"
+    _fastapi_backend(repo / "server", bat='"py" -m uvicorn server:api --port 8123\r\n', entry="server")
+    plan = pl.detect_backend(repo)
+    assert plan is not None
+    assert plan.root == "server"
+    assert plan.port == 8123
+    assert plan.entry == "server:api"
+
+
+def test_detect_backend_prefers_backend_then_server_then_root(tmp_path):
+    repo = tmp_path / "repo"
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    _fastapi_backend(repo / "server", bat=BAT_8000)
+    assert pl.detect_backend(repo).root == "backend"
+
+    only_server = tmp_path / "only-server"
+    _fastapi_backend(only_server / "server", bat=BAT_8000)
+    assert pl.detect_backend(only_server).root == "server"
+
+    at_root = tmp_path / "at-root"
+    _fastapi_backend(at_root, bat=BAT_8000)
+    assert pl.detect_backend(at_root).root == ""
+
+
+def test_detect_backend_finds_a_batch_file_even_without_python_sources(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "backend").mkdir(parents=True)
+    (repo / "backend" / "start_server.bat").write_text(
+        'python -m uvicorn api.main:app --port 9000\r\n', encoding="utf-8"
+    )
+    plan = pl.detect_backend(repo)
+    assert plan is not None
+    assert plan.root == "backend"
+    assert plan.port == 9000
+    assert plan.entry == "api.main:app"
+
+
+def test_detect_backend_returns_none_for_a_web_only_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text('{"name":"web"}', encoding="utf-8")
+    assert pl.detect_backend(repo) is None
+    assert pl.detect_backend(tmp_path / "missing") is None
+
+
+def test_backend_steps_prepare_venv_install_and_run_uvicorn(tmp_path):
+    repo = tmp_path / "ai-novel-st"
+    (repo / ".git").mkdir(parents=True)
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    steps = pl.build_backend_steps(spec, tmp_path)
+
+    venv = next(s for s in steps if "가상환경" in s.title)
+    assert venv.args[1:3] == ["-m", "venv"]
+    assert venv.cwd.endswith("backend")
+    assert venv.allow_failure is True
+    assert Path(venv.skip_if_file).name in ("python.exe", "python")  # .venv 가 있으면 건넌다
+
+    pip_step = next(s for s in steps if "pip install" in " ".join(s.args))
+    assert pip_step.args[1:5] == ["-m", "pip", "install", "-r"]
+    assert pip_step.skip_if_file == venv.skip_if_file
+
+    server = next(s for s in steps if s.kind == "serve")
+    assert server.args[1:6] == ["-m", "uvicorn", "main:app", "--host", "0.0.0.0"]
+    assert server.args[-2:] == ["--port", "8000"]
+    assert server.server_port == 8000
+    assert server.server_key == pl.project_key(spec, tmp_path)  # 프로젝트 열쇠와 같은 서버
+    assert server.phone_hint is True  # 폰 앱 연결 주소를 로그에 알린다
+    assert server.open_server is False  # 서버만 켜고 브라우저는 원할 때 연다
+    assert steps.index(venv) < steps.index(pip_step) < steps.index(server)
+    assert steps[0].args[0] == "git"  # 먼저 최신 코드로 맞춘다
+
+
+def test_backend_steps_bind_loopback_when_the_remote_console_is_off(tmp_path):
+    repo = tmp_path / "ai-novel-st"
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    steps = pl.build_backend_steps(pl.REPO_BY_KEY["ai-novel-st"], tmp_path, expose=False)
+    server = next(s for s in steps if s.kind == "serve")
+    index = server.args.index("--host")
+    assert server.args[index + 1] == "127.0.0.1"
+
+
+def test_backend_steps_use_the_port_from_the_batch_file(tmp_path):
+    repo = tmp_path / "their-repo"
+    _fastapi_backend(repo / "backend", bat='"py" -m uvicorn main:app --port 8123\r\n')
+    spec = pl.custom_spec("someone/their-repo")
+    steps = pl.build_backend_steps(spec, tmp_path)
+    server = next(s for s in steps if s.kind == "serve")
+    assert "--port" in server.args and "8123" in server.args
+    assert server.server_port == 8123
+
+
+def test_custom_repo_with_a_downloaded_backend_can_start_the_server(tmp_path):
+    spec = pl.custom_spec("someone/their-repo")
+    repo = tmp_path / "their-repo"
+    (repo / ".git").mkdir(parents=True)
+    _fastapi_backend(repo / "backend", bat=BAT_8000)
+    steps = pl.build_web_steps(spec, tmp_path)
+    server = next(s for s in steps if s.kind == "serve")
+    assert "uvicorn" in server.args
+
+
+def test_custom_repo_without_web_or_backend_still_explains(tmp_path):
+    spec = pl.custom_spec("someone/their-repo")
+    with pytest.raises(pl.LauncherError) as excinfo:
+        pl.build_web_steps(spec, tmp_path)
+    assert "백엔드" in str(excinfo.value) or "폰 설치" in str(excinfo.value)
+
+
+def test_step_skip_if_file_is_relative_to_the_command_folder(tmp_path):
+    step = pl.Step(kind="cmd", args=["x"], cwd=str(tmp_path), skip_if_file=".venv/bin/python")
+    resolved = step.resolved_skip_file(str(tmp_path))
+    assert Path(resolved) == tmp_path / ".venv" / "bin" / "python"
+    absolute = pl.Step(kind="cmd", cwd=str(tmp_path), skip_if_file=str(tmp_path / "flag"))
+    assert absolute.resolved_skip_file(str(tmp_path)) == str(tmp_path / "flag")
+    assert pl.Step(kind="cmd").resolved_skip_file("") == ""
+
+
+def test_task_runner_skips_a_step_whose_result_already_exists(tmp_path):
+    marker = tmp_path / ".venv" / "python"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("", encoding="utf-8")
+    code = "print('SHOULD NOT RUN')"
+    steps = [
+        pl.Step(
+            kind="cmd",
+            title="가상환경 만들기",
+            args=[sys.executable, "-c", code],
+            cwd=str(tmp_path),
+            skip_if_file=".venv/python",
+        )
+    ]
+    runner, events = _run_steps(tmp_path, steps)
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert runner.ok is True
+    assert any("건너뜁니다" in line for line in logs)
+    assert not any("SHOULD NOT RUN" in line for line in logs)
+
+
+def test_task_runner_runs_the_step_when_the_file_is_missing(tmp_path):
+    code = "print('RAN')"
+    steps = [
+        pl.Step(
+            kind="cmd",
+            args=[sys.executable, "-c", code],
+            cwd=str(tmp_path),
+            skip_if_file=".venv/python",
+        )
+    ]
+    _runner, events = _run_steps(tmp_path, steps)
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("RAN" in line for line in logs)
+
+
+def test_backend_phone_hints_use_the_given_host_and_port():
+    lines = pl.backend_phone_hints(8000, host="100.101.102.103")
+    assert lines[0] == "📱 폰 앱 연결 주소: http://100.101.102.103:8000"
+    assert any("/docs" in line for line in lines)
+
+
+def test_backend_phone_hints_explain_when_no_address_is_found(monkeypatch):
+    monkeypatch.setattr(pl, "detect_access_addresses", lambda *_a, **_k: pl.AccessAddress())
+    lines = pl.backend_phone_hints(8000)
+    assert "찾지 못했습니다" in lines[0]
+    assert "Tailscale" in lines[0]
+
+
+def test_backend_phone_hints_prefer_tailscale(monkeypatch):
+    monkeypatch.setattr(
+        pl,
+        "detect_access_addresses",
+        lambda *_a, **_k: pl.AccessAddress(tailscale=("100.1.1.1",), lan=("192.168.0.5",)),
+    )
+    lines = pl.backend_phone_hints(8000)
+    assert "http://100.1.1.1:8000" in lines[0]
+    assert any("192.168.0.5" in line for line in lines)
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.4 — ② 서버별 로그 분리 (탭 · 링버퍼)
+# ──────────────────────────────────────────────────────────────
+
+
+def test_log_tabs_keep_the_job_log_and_each_server_apart():
+    tabs = pl.LogTabs()
+    tabs.append(pl.LOG_TAB_JOB, "$ npm install", "cmd")
+    tabs.register("srv-a", "ai-novel-st", 8000)
+    tabs.register("srv-b", "quick-life-tools", 5173)
+    tabs.append("srv-a", "INFO: Uvicorn running on http://0.0.0.0:8000")
+    tabs.append("srv-b", "VITE ready in 312 ms")
+    tabs.append("srv-b", "Local: http://127.0.0.1:5173/")
+
+    assert [tab.key for tab in tabs.tabs()][0] == pl.LOG_TAB_JOB
+    assert tabs.texts(pl.LOG_TAB_JOB) == ["$ npm install"]
+    assert tabs.texts("srv-a") == ["INFO: Uvicorn running on http://0.0.0.0:8000"]
+    assert len(tabs.texts("srv-b")) == 2
+    assert "VITE" not in "\n".join(tabs.texts("srv-a"))
+
+
+def test_log_tabs_ring_keeps_only_the_recent_lines():
+    tabs = pl.LogTabs(limit=5)
+    for index in range(12):
+        tabs.append("srv", f"line {index}")
+    assert tabs.texts("srv") == ["line 7", "line 8", "line 9", "line 10", "line 11"]
+    assert tabs.seq_of("srv") == 12
+
+
+def test_log_tabs_default_limit_is_500_lines():
+    tabs = pl.LogTabs()
+    for index in range(620):
+        tabs.append("srv", f"line {index}")
+    assert len(tabs.texts("srv")) == 500
+    assert tabs.texts("srv")[-1] == "line 619"
+
+
+def test_log_tabs_since_returns_only_new_lines():
+    tabs = pl.LogTabs()
+    tabs.append("srv", "one")
+    seen = tabs.seq_of("srv")
+    tabs.append("srv", "two")
+    tabs.append("srv", "three")
+    fresh = tabs.since("srv", seen)
+    assert [text for _seq, text, _tag in fresh] == ["two", "three"]
+    assert tabs.since("srv", tabs.seq_of("srv")) == []
+
+
+def test_log_tab_chip_text_marks_running_and_exited_servers_with_port():
+    tabs = pl.LogTabs()
+    tabs.register("srv", "ai-novel-st", 8000)
+    tab = tabs.get("srv")
+    assert tab.chip_text() == "● ai-novel-st :8000"
+    tabs.mark_exited("srv", 1)
+    assert tabs.get("srv").chip_text() == "○ ai-novel-st :8000"
+    assert tabs.texts("srv")[-1] == "■ 서버 종료 (종료 코드 1)"
+    # 종료 표시가 두 번 들어가지 않는다
+    tabs.mark_exited("srv", 1)
+    assert len(tabs.texts("srv")) == 1
+    assert tabs.get(pl.LOG_TAB_JOB).chip_text() == pl.LOG_TAB_JOB_TITLE
+
+
+def test_log_tabs_close_and_prune_keep_the_job_log():
+    tabs = pl.LogTabs(max_tabs=2)
+    for index in range(4):
+        tabs.register(f"s{index}", f"s{index}", 5000 + index)
+        tabs.mark_exited(f"s{index}", 0)
+    keys = [tab.key for tab in tabs.servers()]
+    assert len(keys) <= 2  # 끝난 탭은 오래된 것부터 닫힌다
+    tabs.remove(pl.LOG_TAB_JOB)
+    assert tabs.get(pl.LOG_TAB_JOB) is not None  # 작업 로그는 닫히지 않는다
+    tabs.remove("s0")
+    assert tabs.get("s0") is None
+
+
+def test_server_manager_puts_each_servers_output_in_its_own_tab(tmp_path):
+    def spawn(args, cwd, log_path=None):
+        port = pl.port_from_args(args)
+        return StreamingProc([f"server on {port}\n", f"second line {port}\n"])
+
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+    manager.start("a", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="A", port=5173)
+    manager.start("b", ["npm", "run", "dev", "--", "--port", "5173"], str(tmp_path), name="B", port=5174)
+    assert _wait_until(lambda: len(manager.logs.texts("a")) >= 2 and len(manager.logs.texts("b")) >= 2)
+
+    a_text = "\n".join(manager.logs.texts("a"))
+    b_text = "\n".join(manager.logs.texts("b"))
+    assert "server on 5173" in a_text and "5174" not in a_text
+    assert "server on 5174" in b_text and "5173" not in b_text
+    assert manager.logs.get("a").chip_text().startswith("●")
+
+    manager.stop("a")
+    assert manager.logs.get("a").chip_text().startswith("○")
+    assert manager.logs.get("b").running is True
+
+
+def test_serve_step_sends_server_output_to_the_server_tab_only(tmp_path):
+    _, spawn = _line_spawn(lambda port: [f"  \\u279c  Local:   http://127.0.0.1:{port}/\\n"])
+    manager = pl.ServerManager(spawn=spawn, port_free=lambda port: True)
+    events: list[tuple[str, object]] = []
+    step = pl.Step(
+        kind="serve",
+        args=["npm", "run", "dev", "--", "--port", "5173"],
+        cwd=str(tmp_path),
+        delay=1.0,
+        server_port=5173,
+        server_name="A",
+    )
+    runner = pl.TaskRunner([step], tmp_path, events.append, servers=manager, job_key="a")
+    runner.start()
+    runner.join(10)
+
+    server_events = [payload for kind, payload in events if kind == "server_log"]
+    assert any("Local:" in str(payload[0]) for payload in server_events)
+    job_logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert not any("Local:" in line for line in job_logs)  # 작업 로그에는 안 섞인다
+    assert any("백그라운드로 실행" in line for line in job_logs)
+    manager.stop_all()
+
+
+def test_gui_log_chip_row_shows_the_job_tab_first(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app._refresh_log_chips()
+    assert app.log_tab == pl.LOG_TAB_JOB
+    assert app._log_chip_buttons[pl.LOG_TAB_JOB].cget("text") == "[📋 작업 로그]"
+
+    app.servers.logs.register("srv", "ai-novel-st", 8000)
+    app._refresh_log_chips()
+    texts = [button.cget("text") for button in app._log_chip_buttons.values()]
+    assert "[● ai-novel-st :8000]" in texts
+
+
+def test_gui_shows_only_the_selected_servers_log(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app._append("$ npm install", "cmd")
+    app.servers.logs.register("srv", "ai-novel-st", 8000)
+    app._log_server_line("srv", ("Uvicorn running on http://0.0.0.0:8000", "plain", "srv"))
+    app._refresh_log_chips()
+
+    # 지금은 작업 로그 탭 — 서버 줄이 보이지 않는다
+    assert "Uvicorn running" not in app.log.content
+    assert "$ npm install" in app.log.content
+
+    app._select_log_tab("srv")
+    assert "Uvicorn running" in app.log.content
+    assert "$ npm install" not in app.log.content  # 탭이 바뀌면 그 서버 줄만 보인다
+
+    app._select_log_tab(pl.LOG_TAB_JOB)
+    assert "$ npm install" in app.log.content
+    assert "Uvicorn running" not in app.log.content
+
+
+def test_gui_streams_new_server_lines_into_the_open_tab(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app.servers.logs.register("srv", "ai-novel-st", 8000)
+    app._select_log_tab("srv")
+    app.queue.put(("server_log", ("첫 줄", "plain", "srv"), "srv"))
+    app.queue.put(("server_log", ("둘째 줄", "plain", "srv"), "srv"))
+    app._drain_queue()
+    assert "첫 줄" in app.log.content and "둘째 줄" in app.log.content
+
+    app.queue.put(("server_log", ("셋째 줄", "plain", "srv"), "srv"))
+    app._drain_queue()
+    assert "셋째 줄" in app.log.content
+    # 폰 로그 뷰어에도 서버 이름과 함께 남는다
+    phone = "\n".join(app.log_buffer.tail(50))
+    assert "[ai-novel-st] 셋째 줄" in phone
+
+
+def test_gui_clear_log_only_clears_the_selected_tab(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app._append("작업 로그 줄", "plain")
+    app.servers.logs.register("srv", "S", 5000)
+    app._log_server_line("srv", ("서버 줄", "plain", "srv"))
+
+    app._select_log_tab("srv")
+    app._clear_log()
+    assert app.log.content.strip() == ""
+    assert app.servers.logs.texts("srv") == []
+    assert "작업 로그 줄" in app.servers.logs.texts(pl.LOG_TAB_JOB)
+    assert "서버 줄" not in "\n".join(app.servers.logs.texts(pl.LOG_TAB_JOB))
+
+    app._select_log_tab(pl.LOG_TAB_JOB)
+    assert "작업 로그 줄" in app.log.content
+
+
+def test_gui_close_button_appears_only_for_exited_server_tabs(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app.servers.logs.register("srv", "S", 5000)
+    app._refresh_log_chips()
+    closes = [w for w in _walk(app.chips_inner) if w.cget("text") == "✕"]
+    assert closes == []  # 실행 중인 서버 탭은 닫기 버튼이 없다
+
+    app.servers.logs.mark_exited("srv", 0)
+    app._refresh_log_chips()
+    closes = [w for w in _walk(app.chips_inner) if w.cget("text") == "✕"]
+    assert len(closes) == 1
+    app._close_log_tab("srv")
+    assert app.servers.logs.get("srv") is None
+    assert app.log_tab == pl.LOG_TAB_JOB
+
+
+def test_gui_log_chip_row_keeps_buttons_on_the_right_and_never_overlaps():
+    # 칩은 왼쪽 칸(0)에서 가로로만 늘어서고, 지우기·중지는 오른쪽 고정 칸(3·4)에 있다
+    # → 칩이 몇 개든 [지우기][■ 중지]를 덮거나 밀어내지 않는다.
+    assert pl.LOG_CHIP_HEIGHT <= 30  # 로그 높이를 거의 먹지 않는 콤팩트한 줄
+    assert pl.LOG_CHIP_AREA_MIN_WIDTH + 4 * 60 < pl.WINDOW_DEFAULT_WIDTH - pl.RIGHT_PANEL_MIN_WIDTH
+    assert pl.LOG_TAB_CHIP_CHARS <= 20  # 칩 하나가 길어져도 옆 칩을 밀어내지 않게 자른다
+
+
+def test_gui_log_chip_widgets_are_laid_out_without_overlap(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    assert app.chips_canvas.grid_info.get("column") == 0
+    assert app.clear_log_button.grid_info.get("column") == 3
+    assert app.stop_button.grid_info.get("column") == 4
+    assert app.log_tools.column_config[0].get("weight") == 1
+    # 칩은 캔버스 안쪽 한 줄(row 0)에만 놓인다
+    app.servers.logs.register("a", "A", 5000)
+    app.servers.logs.register("b", "B", 5001)
+    app._refresh_log_chips()
+    rows = {w.grid_info.get("row") for w in _walk(app.chips_inner) if w.grid_info}
+    assert rows == {0}
+
+
+def test_gui_keeps_the_log_console_minimum_with_the_chip_row(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    root = fake_tk.FakeRoot()
+    app = pl.LauncherApp(root, config, tmp_path / "config.json")
+    assert int(app.log.kwargs["height"]) >= 10
+    assert app.log.kwargs["bg"] == "#111827"
+    assert app.log.grid_info.get("row") == 1
+    assert app.log_frame.row_config[1].get("weight") == 1
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.4 — ③ 모바일 리모콘: 폰에서 PIN 화면이 안 되던 문제
+# ──────────────────────────────────────────────────────────────
+
+
+def test_mobile_html_pin_field_is_tappable_on_a_phone():
+    html = pl.mobile_html()
+    # 폰 키보드가 숫자판으로 올라오는 입력칸 (password 타입은 일부 앱 브라우저에서 초점이 안 잡힌다)
+    assert 'id="pin"' in html
+    assert 'type="tel"' in html
+    assert 'inputmode="numeric"' in html
+    assert 'pattern="[0-9]*"' in html
+    assert "disabled" not in html.split('id="pin"')[1].split(">")[0]
+    # 초점을 막는 장치가 없어야 한다 (user-select 금지, pointer-events:none 등)
+    assert "-webkit-user-select:none" not in html
+    assert "pointer-events:none" not in html
+    assert "로그인" not in html.split("<script>")[0].split("loginCard")[0][-200:]  # CSS 만 있는 구간에 잠금 없음
+    assert "noscript" in html
+    assert 'name="format-detection" content="telephone=no"' in html
+
+
+def test_mobile_html_uses_only_relative_api_paths():
+    html = pl.mobile_html()
+    assert "127.0.0.1" not in html
+    assert "localhost" not in html
+    assert 'fetch(path, {' in html  # api() 는 상대 경로 그대로 부른다
+    assert 'api("/api/login"' in html
+    assert 'api("/api/state")' in html
+    assert 'api("/api/session")' in html
+
+
+def test_mobile_html_keeps_a_bearer_token_for_cookie_blocked_browsers():
+    html = pl.mobile_html()
+    assert "sessionStorage" in html
+    assert 'headers["Authorization"] = "Bearer " + token' in html
+    assert "data.token" in html
+
+
+def test_mobile_html_shows_a_connection_banner_when_the_pc_is_unreachable():
+    html = pl.mobile_html()
+    assert 'id="connBanner"' in html
+    assert "PC 와 연결이 끊겼습니다" in html
+    assert "Tailscale" in html
+
+
+def test_session_cookie_is_http_friendly():
+    cookie = pl.session_cookie("abc123")
+    assert cookie.startswith(f"{pl.MOBILE_COOKIE_NAME}=abc123;")
+    assert "Path=/" in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Lax" in cookie
+    assert "Secure" not in cookie  # http://100.x.x.x 에서도 로그인이 유지되어야 한다
+
+
+def test_login_returns_a_bearer_token_and_sets_the_cookie(tmp_path):
+    pins = pl.MobilePinStore({"mobile_pin": "1234"}, tmp_path / "config.json")
+    router = pl.RemoteRouter(FakeRemoteController(), pins)
+    response = router.handle(
+        "POST",
+        "/api/login",
+        headers={},
+        body=json.dumps({"pin": "1234"}).encode("utf-8"),
+        client="127.0.0.1",
+    )
+    payload = json.loads(response.body)
+    assert response.status == 200 and payload["ok"] is True
+    assert payload["token"]
+    assert "Secure" not in response.headers["Set-Cookie"]
+    # 그 토큰만으로(쿠키 없이) 상태를 읽을 수 있다
+    state = router.handle("GET", "/api/state", headers={"Authorization": f"Bearer {payload['token']}"})
+    assert state.status == 200
+
+
+def test_mobile_server_login_flow_over_plain_http(tmp_path):
+    controller = FakeRemoteController()
+    pins = pl.MobilePinStore({"mobile_pin": "1234"}, tmp_path / "config.json")
+    server = pl.MobileRemoteServer(controller, pins, host="127.0.0.1", port=0)
+    ok, _message = server.start()
+    assert ok
+    try:
+        status, headers, body = _http(server.port, "/")
+        assert status == 200 and 'id="pin"' in body.decode("utf-8")
+        status, headers, body = _http(server.port, "/api/login", method="POST", body={"pin": "1234"})
+        assert status == 200 and _json(body)["ok"] is True
+        token = _json(body)["token"]
+        status, _headers, body = _http(server.port, "/api/state", headers={"Authorization": f"Bearer {token}"})
+        assert status == 200 and _json(body)["ok"] is True
+    finally:
+        server.stop()
+
+
+def test_mobile_panel_uses_the_port_the_server_actually_bound(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    class ShiftedPortServer(FakeMobileServer):
+        def start(self):
+            self.port = 8766  # 8765 가 다른 프로그램에 잡혀 다음 포트로 떴다
+            self.running = True
+            return True, f"모바일 리모콘을 켰습니다 (포트 {self.port})"
+
+    monkeypatch.setattr(pl, "MobileRemoteServer", ShiftedPortServer)
+    ShiftedPortServer.instances = []
+    config = _mobile_config(tmp_path, mobile_enabled=False, mobile_port=8765)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app.mobile_access = pl.AccessAddress(tailscale=("100.9.9.9",))
+    app._toggle_mobile()
+    assert app.mobile_server.port == 8766
+    assert ":8766" in app.mobile_url_var.get()
+    assert ":8765" not in app.mobile_url_var.get()
+
+    seen: list[int] = []
+    monkeypatch.setattr(pl, "detect_access_addresses", lambda port=0, **k: (seen.append(int(port)) or pl.AccessAddress(tailscale=("100.9.9.9",))))
+    app._detect_mobile_addresses()
+    for thread in threading.enumerate():
+        if thread.name == "pickle-mobile-detect":
+            thread.join(5)
+    app._drain_queue()
+    assert seen == [8766]
+    assert "http://100.9.9.9:8766" in app.mobile_url_var.get()
+
+
+def test_firewall_helpers_build_a_windows_rule():
+    assert pl.firewall_rule_name(8765) == "Pickle Launcher Remote 8765"
+    command = pl.firewall_command(8765)
+    assert command.startswith("netsh advfirewall firewall add rule")
+    assert "dir=in" in command and "action=allow" in command
+    assert "protocol=TCP" in command and "localport=8765" in command
+    assert "Pickle Launcher Remote 8765" in command
+    assert pl.firewall_delete_command(8765).startswith("netsh advfirewall firewall delete rule")
+
+
+def test_allow_firewall_rule_explains_other_platforms_and_runs_on_windows():
+    ok, message = pl.allow_firewall_rule(8765, os_name="posix")
+    assert ok is False and "TCP 8765" in message
+
+    calls: list[str] = []
+    ok, message = pl.allow_firewall_rule(8765, os_name="nt", runner=lambda command: (calls.append(command) or 0))
+    assert ok is True and "추가했습니다" in message
+    assert calls and "localport=8765" in calls[0]
+
+    ok, message = pl.allow_firewall_rule(8765, os_name="nt", runner=lambda command: 5)
+    assert ok is False and "5" in message
+
+
+def test_gui_mobile_panel_has_the_firewall_button(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = _mobile_config(tmp_path, mobile_enabled=False)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    assert "방화벽" in app.mobile_firewall_button.cget("text")
+    assert "복사" in app.mobile_fw_copy_button.cget("text")
+    assert "방화벽" in app.mobile_hint_var.get()
+
+    ran: list[int] = []
+    monkeypatch.setattr(pl, "allow_firewall_rule", lambda port=0: (ran.append(int(port)) or (True, "ok")))
+    app._allow_firewall()
+    assert ran == [app._mobile_active_port()]
+    assert any("방화벽" in line for line in app.log_tabs.texts(pl.LOG_TAB_JOB))
+
+
+def test_mobile_help_mentions_the_firewall_steps():
+    assert "방화벽" in pl.MOBILE_HELP_TEXT
+    assert "관리자" in pl.MOBILE_HELP_TEXT
+
+
+def test_mobile_remote_pin_login_works_in_a_390x844_touch_browser(tmp_path):
+    """실제 헤드리스 Chromium(폰 크기 390x844, 터치)으로 PIN 입력 → 로그인까지 통과하는지.
+
+    playwright 가 없는 환경에서는 건너뛴다 (pip install playwright && playwright install chromium).
+    """
+    sync_api = pytest.importorskip("playwright.sync_api")
+    controller = FakeRemoteController()
+    pins = pl.MobilePinStore({"mobile_pin": "482913"}, tmp_path / "config.json")
+    server = pl.MobileRemoteServer(controller, pins, host="127.0.0.1", port=0)
+    ok, message = server.start()
+    assert ok, message
+    js_errors: list[str] = []
+    try:
+        with sync_api.sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch()
+            except Exception as exc:  # 브라우저 미설치·시스템 라이브러리 부족
+                pytest.skip(f"헤드리스 브라우저를 띄울 수 없습니다: {exc}")
+            try:
+                context = browser.new_context(
+                    viewport={"width": 390, "height": 844},
+                    is_mobile=True,
+                    has_touch=True,
+                    device_scale_factor=3,
+                    user_agent=(
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/126 Mobile Safari/537.36"
+                    ),
+                )
+                page = context.new_page()
+                # JS 예외만 모은다 (로그인 전 /api/session 의 401 은 네트워크 메시지일 뿐 오류가 아니다)
+                page.on("pageerror", lambda exc: js_errors.append(str(exc)))
+                page.on(
+                    "console",
+                    lambda msg: js_errors.append(msg.text)
+                    if msg.type == "error" and "Failed to load resource" not in msg.text
+                    else None,
+                )
+
+                page.goto(f"http://127.0.0.1:{server.port}/", wait_until="load")
+                pin = page.locator("#pin")
+                pin.wait_for(state="visible")
+
+                # ① PIN 칸이 화면에서 실제로 눌리는 자리에 있는지 (오버레이·비활성 없음)
+                box = pin.bounding_box()
+                assert box is not None and box["width"] > 100 and box["height"] >= 40
+                hit = page.evaluate(
+                    "([x,y]) => { const el = document.elementFromPoint(x,y); return el ? (el.id || el.tagName) : 'none'; }",
+                    [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2],
+                )
+                assert hit == "pin", f"PIN 칸 위를 덮는 요소가 있습니다: {hit}"
+                assert pin.is_enabled()
+
+                # ② 터치로 초점이 잡히고 입력이 들어간다 (숫자 키패드용 inputmode)
+                assert pin.get_attribute("inputmode") == "numeric"
+                page.tap("#pin")
+                assert page.evaluate("document.activeElement && document.activeElement.id") == "pin"
+                page.keyboard.type("482913")
+                assert pin.input_value() == "482913"
+                assert pin.get_attribute("maxlength") == "8"
+
+                # ③ [연결] 버튼을 눌러 로그인되고 앱 화면이 열린다
+                page.tap("#loginBtn")
+                page.wait_for_selector("#main:not(.hidden)", timeout=15000)
+                assert page.is_visible("#main")
+                assert not page.is_visible("#loginCard")
+
+                # ④ 상태·로그가 상대 경로로 정상 로드되어 프로젝트가 그려진다
+                page.wait_for_function("document.querySelectorAll('#projects .item').length > 0", timeout=15000)
+                assert "생활 유틸리티 6종" in page.inner_text("#projects")
+                assert page.inner_text("#log").strip() != ""
+                # JS 예외·콘솔 에러가 하나도 없다
+                assert js_errors == [], js_errors
+                context.close()
+            finally:
+                browser.close()
+    finally:
+        server.stop()
+
+
+def test_mobile_remote_wrong_pin_shows_a_message_in_the_mobile_browser(tmp_path):
+    """폰 화면에서 틀린 PIN 을 넣으면 오류 문구가 보이고 로그인 화면에 머문다."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    pins = pl.MobilePinStore({"mobile_pin": "482913"}, tmp_path / "config.json")
+    server = pl.MobileRemoteServer(FakeRemoteController(), pins, host="127.0.0.1", port=0)
+    ok, message = server.start()
+    assert ok, message
+    try:
+        with sync_api.sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"헤드리스 브라우저를 띄울 수 없습니다: {exc}")
+            try:
+                page = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True).new_page()
+                page.goto(f"http://127.0.0.1:{server.port}/", wait_until="load")
+                page.locator("#pin").wait_for(state="visible")
+                page.tap("#pin")
+                page.keyboard.type("111111")
+                page.tap("#loginBtn")
+                page.wait_for_function("document.getElementById('loginErr').textContent.length > 0", timeout=10000)
+                assert "PIN" in page.inner_text("#loginErr")
+                assert page.is_visible("#loginCard") and not page.is_visible("#main")
+            finally:
+                browser.close()
+    finally:
+        server.stop()
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.4 — ④ 공유용 APK 만들기 (USB 없이) · 텔레그램 전송
+# ──────────────────────────────────────────────────────────────
+
+
+def test_apk_export_name_uses_the_project_name_and_minute():
+    when = time.mktime(time.strptime("2026-12-06 23:10", "%Y-%m-%d %H:%M"))
+    assert pl.apk_export_name("AI 소설 스튜디오", "Kinam80/ai-novel-st", when) == "AI_소설_스튜디오_20261206_2310.apk"
+    assert pl.apk_export_name("인사이트 나우 앱", "", when) == "인사이트_나우_앱_20261206_2310.apk"
+    # 이름이 없으면 저장소 이름으로 만든다
+    assert pl.apk_export_name("", "someone/their-repo", when) == "their_repo_20261206_2310.apk"
+    # 이상한 문자만 있으면 기본 이름
+    assert pl.apk_export_name("///", "", when).startswith("app_")
+
+
+def test_default_export_dir_is_desktop_when_it_exists(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "Desktop").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(pl.Path, "home", classmethod(lambda cls: home))
+    assert pl.default_export_dir() == home / "Desktop"
+    assert pl.export_dir_from("") == home / "Desktop"
+    assert pl.export_dir_from(str(tmp_path / "mine")) == tmp_path / "mine"
+
+
+def test_default_export_dir_falls_back_to_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(pl.Path, "home", classmethod(lambda cls: home))
+    assert pl.default_export_dir() == home
+
+
+def test_unique_target_never_overwrites_an_existing_apk(tmp_path):
+    first = tmp_path / "app_20261206_2310.apk"
+    first.write_text("a", encoding="utf-8")
+    second = pl.unique_target(tmp_path, first.name)
+    assert second.name == "app_20261206_2310_2.apk"
+    second.write_text("b", encoding="utf-8")
+    assert pl.unique_target(tmp_path, first.name).name == "app_20261206_2310_3.apk"
+
+
+def test_copy_apk_to_creates_the_folder_and_keeps_the_source(tmp_path):
+    source = tmp_path / "build" / "app-release.apk"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PK\x03\x04apk")
+    folder = tmp_path / "내보내기"
+    target = pl.copy_apk_to(source, folder, "공유용_20261206_2310.apk")
+    assert target.parent == folder
+    assert target.read_bytes() == source.read_bytes()
+    assert source.exists()
+    with pytest.raises(pl.LauncherError):
+        pl.copy_apk_to(tmp_path / "missing.apk", folder, "x.apk")
+
+
+def test_export_steps_build_the_apk_without_a_phone(tmp_path):
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    steps = pl.build_export_steps(spec, tmp_path, export_name="공유.apk", telegram=True)
+    titles = [s.title for s in steps]
+    assert any("flutter clean" in t for t in titles)
+    assert any("pub get" in t for t in titles)
+    assert any("build apk" in t for t in titles)
+    export = next(s for s in steps if s.kind == "export")
+    assert export.export_name == "공유.apk"
+    assert export.telegram is True
+    # 프리셋은 빌드 결과 위치가 정해져 있어 실행 시점 경로를 미리 넣는다
+    assert export.args[0].endswith(str(Path("flutter-apk") / "app-release.apk"))
+    # adb 설치 단계는 없다 — 폰을 연결하지 않아도 된다
+    assert not any(s.args and str(s.args[0]).lower() == "adb" for s in steps)
+
+
+def test_export_steps_use_the_flutter_folder_inside_mobile_app(tmp_path):
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    repo = tmp_path / "ai-novel-st"
+    (repo / ".git").mkdir(parents=True)
+    _flutter_app(repo / "mobile_app")
+    steps = pl.build_export_steps(spec, tmp_path)
+    build = next(s for s in steps if "build apk" in s.title)
+    assert build.cwd.endswith(str(Path("mobile_app")))
+    export = next(s for s in steps if s.kind == "export")
+    assert export.args[0].endswith(str(Path("flutter-apk") / "app-release.apk"))
+
+
+def test_export_steps_refuse_web_only_projects(tmp_path):
+    with pytest.raises(pl.LauncherError) as excinfo:
+        pl.build_export_steps(pl.REPO_BY_KEY["behavior-mbti-game"], tmp_path)
+    assert "Flutter" in str(excinfo.value)
+
+
+def test_export_step_copies_the_apk_and_reveals_it(tmp_path, monkeypatch):
+    apk = tmp_path / "app" / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk"
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"PK\x03\x04payload")
+    folder = tmp_path / "바탕화면"
+    revealed: list[str] = []
+    monkeypatch.setattr(pl, "reveal_in_folder", lambda path: revealed.append(str(path)))
+
+    steps = [
+        pl.Step(
+            kind="export",
+            title="AI 소설 스튜디오",
+            args=[str(apk)],
+            export_dir=str(folder),
+            export_name="AI_소설_스튜디오_20261206_2310.apk",
+        )
+    ]
+    runner, events = _run_steps(tmp_path, steps)
+    assert runner.ok is True
+    target = folder / "AI_소설_스튜디오_20261206_2310.apk"
+    assert target.is_file() and target.read_bytes() == b"PK\x03\x04payload"
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("📦 공유용 APK를 저장했습니다" in line for line in logs)
+    exported = [payload for kind, payload in events if kind == "apk_exported"]
+    assert exported and exported[0][0] == str(target)
+    assert revealed == [str(target)]
+
+
+def test_export_step_sends_the_apk_to_telegram_when_configured(tmp_path, monkeypatch):
+    apk = tmp_path / "app-release.apk"
+    apk.write_bytes(b"PK\x03\x04")
+    folder = tmp_path / "out"
+    monkeypatch.setattr(pl, "reveal_in_folder", lambda path: None)
+    sent: list[tuple[str, str]] = []
+
+    step = pl.Step(
+        kind="export",
+        title="프로젝트",
+        args=[str(apk)],
+        export_dir=str(folder),
+        export_name="x_20261206_2310.apk",
+        telegram=True,
+    )
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([step], tmp_path, events.append, telegram=lambda path, caption: (sent.append((str(path), caption)) or (True, "보냈습니다")))
+    runner.start()
+    runner.join(20)
+    assert runner.ok is True
+    assert sent and sent[0][0].endswith("x_20261206_2310.apk")
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert any("보냈습니다" in line for line in logs)
+
+
+def test_export_step_skips_telegram_when_not_configured(tmp_path, monkeypatch):
+    apk = tmp_path / "app-release.apk"
+    apk.write_bytes(b"PK")
+    monkeypatch.setattr(pl, "reveal_in_folder", lambda path: None)
+    called: list[str] = []
+
+    step = pl.Step(kind="export", args=[str(apk)], export_dir=str(tmp_path / "out"), export_name="y.apk", telegram=False)
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([step], tmp_path, events.append, telegram=lambda path, caption: (called.append(str(path)) or (True, "")))
+    runner.start()
+    runner.join(20)
+    assert called == []
+    assert (tmp_path / "out" / "y.apk").is_file()
+
+
+def test_telegram_configured_requires_token_and_chat():
+    assert pl.telegram_configured("123:abc", "99") is True
+    assert pl.telegram_configured("", "99") is False
+    assert pl.telegram_configured("123:abc", "  ") is False
+    assert pl.telegram_configured(None, None) is False
+
+
+class _TelegramStub:
+    """Bot API 대신 받은 요청을 기록하는 작은 HTTP 서버."""
+
+    def __init__(self, status: int = 200, payload: Optional[dict] = None) -> None:
+        self.status = status
+        self.payload = payload if payload is not None else {"ok": True, "result": {"message_id": 1}}
+        self.requests: list[dict[str, object]] = []
+        self._httpd: object = None
+        self.port = 0
+
+    def __enter__(self):
+        import http.server
+
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                stub.requests.append({"path": self.path, "type": self.headers.get("Content-Type"), "body": body})
+                data = json.dumps(stub.payload).encode("utf-8")
+                self.send_response(stub.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd = httpd
+        self.port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+        except Exception:  # pragma: no cover
+            pass
+        return False
+
+
+def test_telegram_send_document_posts_multipart_with_the_file(tmp_path):
+    apk = tmp_path / "AI_소설_스튜디오_20261206_2310.apk"
+    apk.write_bytes(b"PK\x03\x04hello")
+    with _TelegramStub() as stub:
+        ok, message = pl.telegram_send_document(
+            "123:ABC", "777", apk, "새 APK", base_url=f"http://127.0.0.1:{stub.port}"
+        )
+    assert ok is True and "보냈습니다" in message
+    request = stub.requests[0]
+    assert request["path"] == "/bot123:ABC/sendDocument"
+    assert str(request["type"]).startswith("multipart/form-data; boundary=")
+    body = request["body"]
+    assert b'name="chat_id"' in body and b"777" in body
+    assert b'name="caption"' in body and "새 APK".encode("utf-8") in body
+    assert b'name="document"; filename="AI_' in body
+    assert b"PK\x03\x04hello" in body
+
+
+def test_telegram_send_document_reports_api_failure(tmp_path):
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"PK")
+    with _TelegramStub(status=401, payload={"ok": False, "description": "Unauthorized"}) as stub:
+        ok, message = pl.telegram_send_document("bad", "777", apk, "", base_url=f"http://127.0.0.1:{stub.port}")
+    assert ok is False
+    assert "401" in message and "Unauthorized" in message
+
+
+def test_telegram_send_document_refuses_files_over_the_limit(tmp_path):
+    apk = tmp_path / "big.apk"
+    apk.write_bytes(b"x" * 64)
+    ok, message = pl.telegram_send_document("123:ABC", "777", apk, "", max_bytes=32)
+    assert ok is False and "50" not in message or "한도" in message
+    assert "한도" in message
+
+
+def test_telegram_send_document_needs_token_and_chat(tmp_path):
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"PK")
+    ok, message = pl.telegram_send_document("", "777", apk)
+    assert ok is False and "토큰" in message
+
+
+def test_gui_has_the_apk_export_buttons(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    assert "공유용 APK 만들기" in app.export_button.cget("text")
+    assert "내보내기 설정" in app.export_settings_button.cget("text")
+    # 작업 버튼은 4개(2열 × 2줄) 그대로 — 칩·버튼이 겹치지 않게 줄을 나눠 놓았다
+    cells = [button.grid_info for button in app._action_buttons]
+    assert len({(cell.get("row"), cell.get("column")) for cell in cells}) == 4
+    assert app.export_button.grid_info.get("row") == 0
+    assert app.export_button.master is not app._action_buttons[0].master
+
+
+def test_gui_export_settings_dialog_saves_folder_and_telegram(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config["apk_export_dir"] = str(tmp_path / "old")
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    saved = tmp_path / "공유폴더"
+    app._open_export_settings()  # 창이 열리고 바로 닫힌다 (테스트 스텁)
+
+    # 창 안의 저장 동작을 직접 확인한다: 설정 값 → config → 파일
+    app.config["apk_export_dir"] = str(saved)
+    app.config["telegram_bot_token"] = "123:ABC"
+    app.config["telegram_chat_id"] = "777"
+    app.config["apk_export_telegram"] = True
+    app._save_state()
+    saved_config = pl.load_config(tmp_path / "config.json")
+    assert saved_config["apk_export_dir"] == str(saved)
+    assert saved_config["telegram_bot_token"] == "123:ABC"
+    assert app.export_telegram_enabled() is True
+
+
+def test_gui_export_button_builds_steps_with_saved_settings(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config["apk_export_dir"] = str(tmp_path / "out")
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    app.repo_var.set(pl.REPO_BY_KEY["ai-novel-st"].display)
+    app._on_repo_change()
+
+    launched: list = []
+    monkeypatch.setattr(app, "_launch_steps", lambda steps, *a, **k: launched.append((list(steps), k)))
+    app._start("export")
+    assert launched, "APK 내보내기 작업이 시작되지 않았습니다"
+    steps, kwargs = launched[0]
+    export = next(s for s in steps if s.kind == "export")
+    assert export.export_dir == str(tmp_path / "out")
+    assert export.telegram is False  # 기본은 꺼짐
+    assert kwargs.get("record") is False  # 저장된 모드를 바꾸지 않는다
+
+
+def test_gui_export_refuses_a_web_project(tmp_path, monkeypatch):
+    popups = fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    app.repo_var.set(pl.REPO_BY_KEY["behavior-mbti-game"].display)
+    app._on_repo_change()
+
+    app._start("export")
+    assert popups.last == "info"
+    assert "Flutter" in popups.calls[-1][1][1]
