@@ -5679,6 +5679,15 @@ def test_parse_firewall_rule_profile_reads_korean_and_english_output():
     assert pl.parse_firewall_rule_profile("", "Pickle Launcher 8000") == ""
 
 
+def test_decode_netsh_output_reads_korean_windows_cp949_bytes():
+    """한글 윈도우netsh 는 cp949 로 내보낸다 — 프로필 줄을 살려야 예전 규칙을 바꿀 수 있다 (v1.6.6)."""
+    text = pl.decode_netsh_output(FIREWALL_SHOW_EXISTS_KO.encode("cp949"))
+    assert "프로파일" in text
+    assert pl.parse_firewall_rule_profile(text, "Pickle Launcher 8000") == "private,domain"
+    assert pl.decode_netsh_output(FIREWALL_SHOW_ANY_EN.encode("utf-8")) == FIREWALL_SHOW_ANY_EN
+    assert pl.decode_netsh_output("이미 글자") == "이미 글자"
+
+
 def test_backend_firewall_rule_state_reads_the_profile_from_the_show_command():
     seen: list[str] = []
 
