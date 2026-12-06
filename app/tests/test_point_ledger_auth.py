@@ -385,3 +385,58 @@ def test_my_profile_imports_legacy_points() -> None:
     body = client.get("/api/chat/community/me", headers=account["headers"]).json()
     assert body["profile"]["points"] == 45
     assert body["storage"] == "ledger"
+
+
+# --- 공개 프로필 보안 (P1-2/P1-3) ---------------------------------------
+# 로그인 없이 부를 수 있는 프로필 경로가 이메일·UUID를 해석하면 외부인이
+# 가입 여부·닉네임·포인트를 열람할 수 있고, 미스마다 users 500행을 훑게 됩니다.
+# 공개 경로는 표시 이름이 정확히 일치하는 계정만 찾아야 합니다.
+
+def test_public_profile_does_not_reveal_member_by_email() -> None:
+    owner = make_account("관리자")
+    seed_ledger(owner, 99999)
+
+    response = client.get(
+        f"/api/chat/community/profile/{owner['email']}"
+    )
+
+    assert response.status_code == 200, response.text
+    profile = response.json()["profile"]
+    assert profile["nickname"] != owner["nickname"]
+    assert profile["points"] == 0
+    assert "99999" not in response.text
+    assert owner["nickname"] not in response.text
+
+
+def test_public_profile_does_not_reveal_member_by_user_uuid() -> None:
+    user_id = "8a1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d"  # 36자 UUID
+    DB.add_user(user_id, "uuid.profile@example.com", "유아이디개미")
+    DB.tables["point_ledger"].append(
+        {
+            "id": len(DB.tables["point_ledger"]) + 1,
+            "account_key": f"user:{user_id}",
+            "nickname": "유아이디개미",
+            "delta": 777,
+            "action": "seed",
+            "reason": "테스트 지급",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+
+    response = client.get(f"/api/chat/community/profile/{user_id}")
+
+    assert response.status_code == 200, response.text
+    profile = response.json()["profile"]
+    assert profile["nickname"] != "유아이디개미"
+    assert profile["points"] == 0
+    assert "유아이디개미" not in response.text
+
+
+def test_public_profile_still_works_by_exact_nickname() -> None:
+    owner = make_account("닉네임개미")
+    seed_ledger(owner, 120)
+
+    body = client.get(f"/api/chat/community/profile/{owner['nickname']}").json()
+
+    assert body["profile"]["nickname"] == owner["nickname"]
+    assert body["profile"]["points"] == 120
