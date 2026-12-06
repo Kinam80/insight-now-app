@@ -52,6 +52,15 @@
   분류돼 있어도 폰이 접속됩니다 (노출은 같은 와이파이 안으로 좁힘).
 - v1.6.5 에서 이미 만든 `profile=private,domain` 규칙은 [🖥️ PC 서버 켜기] 때 **지우고 새로 추가**(UAC 1회)합니다.
 
+포트 중복 방지 · USB 포트 전달 · 콘솔 인코딩 (v1.6.7)
+- [🖥️ PC 서버 켜기] 전에 `127.0.0.1:{port}` 에 **실제로 연결해 보고**, 이미 그 포트에서 서버가
+  돌고 있으면(`/health` 가 200) **새 uvicorn 을 띄우지 않고 기존 서버를 그대로 씁니다** —
+  두 서버가 겹쳐 `WinError 10048` 로 죽던 문제를 막습니다. `/health` 가 없으면 '다른 프로그램이
+  쓰는 포트'로 분명히 알려 주고 멈춥니다.
+- USB 로 폰이 붙어 있으면 `adb reverse tcp:{port} tcp:{port}` 를 자동으로 걸어
+  폰 앱에서 `http://127.0.0.1:{port}` 로도 바로 붙게 합니다 (없으면 조용히 건너뜀).
+- `--self-test`·`--check`·`--mobile-info` 가 한글 콘솔(cp949)에서도 기호 때문에 죽지 않습니다.
+
 서버별 로그 분리 (v1.6.4)
 - 하단 로그 헤더에 [📋 작업 로그] + 서버마다 [● 이름 :포트] 칩이 생깁니다.
 - 서버마다 500줄 링버퍼를 따로 두어 탭을 바꾸면 그 서버 로그만 보입니다 (작업 로그와 섞이지 않음).
@@ -110,7 +119,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.6"
+APP_VERSION = "1.6.7"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -836,6 +845,17 @@ def action_title(action: str, spec: Optional["RepoSpec"] = None) -> str:
     return ACTION_TITLES.get(action, action)
 
 
+def recorded_mode(action: str, spec: Optional["RepoSpec"] = None) -> str:
+    """[내 프로젝트] 목록에 남길 작업 이름 (v1.6.7).
+
+    백엔드 저장소(ai-novel-st 등)의 [🖥️ PC 서버 켜기] 는 'web' 이 아니라 'backend' 로 남겨야
+    다음에 카드를 눌렀을 때 또 백엔드 서버를 켜고, 카드에 '🖥️ PC 서버' 로 보인다.
+    """
+    if action == "web" and spec is not None and spec.server_action == "backend":
+        return "backend"
+    return action
+
+
 @dataclass
 class Probe:
     """환경 점검 한 항목."""
@@ -879,6 +899,9 @@ class Step:
     export_dir: str = ""  # 복사할 폴더 (비우면 바탕화면)
     export_name: str = ""  # 저장할 파일 이름 ({프로젝트명}_{YYYYMMDD_HHMM}.apk)
     telegram: bool = False  # 복사 뒤 텔레그램으로도 보낼지
+    # v1.6.7 — 포트 중복 방지 · USB 포트 전달
+    reuse_if_running: bool = False  # 그 포트에 이미 서버가 떠 있으면 새로 켜지 않고 재사용
+    adb_reverse: bool = False  # USB 로 붙은 폰에 adb reverse tcp:PORT 를 걸어 준다
 
     def resolved_args(self, cwd: Optional[str] = None) -> list[str]:
         """인자 목록의 `{apk}` 자리를 실제 APK 경로로 바꾼다 (실행 시점 cwd 기준)."""
@@ -1581,6 +1604,9 @@ def build_backend_steps(
                 server_key=project_key(spec, work_dir),
                 # 폰 접속(0.0.0.0 바인딩)일 때만 폰 주소·방화벽 안내를 한다 (v1.6.5)
                 phone_hint=bool(expose),
+                # v1.6.7 — 이미 그 포트에 서버가 있으면 재사용하고, USB 폰에는 adb reverse 를 건다
+                reuse_if_running=True,
+                adb_reverse=True,
                 hint=(
                     f"서버가 바로 종료되면 위 로그의 오류를 보세요. .venv 패키지가 빠졌으면 "
                     f"{Path(py).name} -m pip install -r {backend.requirements} 를 한 번 실행해 주세요."
@@ -1875,6 +1901,8 @@ def build_steps(
         return build_android_steps(spec, work_dir, device)
     if action == "web":
         return build_web_steps(spec, work_dir, expose=expose)
+    if action == "backend":
+        return build_backend_steps(spec, work_dir, expose=expose)
     if action == "sync":
         return build_sync_steps(spec.slug, work_dir)
     if action == "check":
@@ -2345,10 +2373,50 @@ class TaskRunner(threading.Thread):
         예전에는 서버 명령이 이 작업 안에서 계속 돌아 '작업 중'이 끝나지 않았지만,
         이제는 서버를 ServerManager 에 넘기고 이 작업은 바로 끝난다.
         그래서 서버를 띄운 뒤에도 다른 프로젝트를 받거나 실행할 수 있다.
+
+        v1.6.7 — 같은 포트에 이미 서버가 떠 있으면(uvicorn 재실행 → WinError 10048) 새로 켜지 않고
+        그 서버를 재사용하며, 그 포트가 다른 프로그램 것이면 분명한 충돌 안내로 멈춘다.
         """
         key = step.server_key or normalize_folder(step.cwd or self.base_dir)
         name = step.server_name or step.title or key
         wanted = step.server_port or port_from_args(step.args)
+
+        if step.reuse_if_running and wanted:
+            state = backend_port_state(wanted)
+            if state == BACKEND_PORT_RUNNING and not self._owns_server_port(key, wanted):
+                number = normalize_backend_port(wanted)
+                self.emit(
+                    (
+                        "log",
+                        (
+                            f"이미 포트 {number}에서 서버가 정상 실행 중입니다 — 새로 켜지 않고 기존 서버를 그대로 사용합니다",
+                            "ok",
+                        ),
+                    )
+                )
+                # [실행 중인 서버] 카드(열기·폰 주소·QR)를 그대로 쓰도록 목록에 붙인다.
+                record = self.servers.attach(key, port=number, name=name, url=f"http://127.0.0.1:{number}")
+                self.emit(("server", record))
+                self.emit(("web_url", (record.key, record.display_url)))
+                self.emit(
+                    (
+                        "log",
+                        (
+                            "   ↳ 이 실행기에서 켠 서버가 아니라 [실행 중인 서버]의 [■ 중지]는 목록에서만 빼고 서버는 그대로 둡니다.",
+                            "info",
+                        ),
+                    )
+                )
+                self._announce_backend_access(number, step)
+                return
+            if state == BACKEND_PORT_BUSY:
+                number = normalize_backend_port(wanted)
+                raise LauncherError(
+                    f"포트 {number}를 다른 프로그램이 사용 중입니다.\n"
+                    f"127.0.0.1:{number}/health 가 응답하지 않아 '{name}' 서버로 확인되지 않았습니다.\n"
+                    "그 포트를 쓰는 프로그램을 끄거나, 프로젝트의 서버 포트를 바꾸고 다시 눌러 주세요."
+                )
+
         port = self.servers.choose_port(wanted)
         args = replace_port_arg(step.args, port) if wanted else list(step.args)
 
@@ -2434,25 +2502,55 @@ class TaskRunner(threading.Thread):
                     ),
                 )
             )
-            if step.phone_hint:
-                live_port = record.port or port
-                try:
-                    access = detect_access_addresses(live_port)
-                except Exception:  # pragma: no cover - 방어용
-                    access = None
-                for index, line in enumerate(
-                    backend_phone_hints(live_port, prefer="lan", prefix="📱 폰에서 접속", addresses=access)
-                ):
-                    self.emit(("log", (line, "ok" if index == 0 else "info")))
-                self.emit(
-                    ("log", ("   ↳ 폰 카메라로 열려면 [실행 중인 서버] 카드의 [▣ QR 보기]를 누르세요.", "info"))
-                )
-                lan_host = access.lan[0] if access is not None and access.lan else ""
-                for line, style in backend_diagnosis_lines(live_port, lan_host=lan_host):
-                    self.emit(("log", (line, style)))
+            if step.phone_hint or step.adb_reverse:
+                self._announce_backend_access(record.port or port, step)
         finally:
             with self._lock:
                 self._serving = None
+
+    def _owns_server_port(self, key: str, port: object) -> bool:
+        """그 포트의 서버를 이 실행기가 켜서 직접 끌 수 있는지 (v1.6.7)."""
+        record = self.servers.get(str(key or ""))
+        return bool(
+            record is not None
+            and record.running
+            and not record.external
+            and record.port == normalize_backend_port(port)
+        )
+
+    def _announce_backend_access(self, port: object, step: Step) -> None:
+        """서버가 뜬(또는 이미 돌고 있는) 뒤 폰 접속 주소와 USB 포트 전달을 안내한다 (v1.6.5 · v1.6.7).
+
+        v1.6.7 — USB 로 폰이 붙어 있으면 `adb reverse tcp:PORT tcp:PORT` 를 걸고, 안 되면 말없이 건넌다.
+        """
+        live_port = normalize_backend_port(port)
+        try:
+            access = detect_access_addresses(live_port)
+        except Exception:  # pragma: no cover - 방어용
+            access = None
+        if step.phone_hint:
+            for index, line in enumerate(
+                backend_phone_hints(
+                    live_port,
+                    prefer="lan",
+                    prefix="📱 폰에서 접속",
+                    addresses=access,
+                    usb=bool(step.adb_reverse),
+                )
+            ):
+                self.emit(("log", (line, "ok" if index == 0 else "info")))
+            self.emit(("log", ("   ↳ 폰 카메라로 열려면 [실행 중인 서버] 카드의 [▣ QR 보기]를 누르세요.", "info")))
+        if step.adb_reverse:
+            ok, message = adb_reverse_port(live_port)
+            if ok:
+                self.emit(
+                    ("log", (f"🔌 USB 포트 전달 완료: 폰 앱에서 http://127.0.0.1:{live_port} 로도 바로 연결됩니다", "ok"))
+                )
+            # 기기가 없거나 adb 가 없으면 조용히 건넌다 — 와이파이(LAN IP) 접속은 그대로 쓸 수 있다.
+        lan_host = access.lan[0] if access is not None and access.lan else ""
+        if step.phone_hint:
+            for line, style in backend_diagnosis_lines(live_port, lan_host=lan_host):
+                self.emit(("log", (line, style)))
 
     def _ensure_firewall(self, port: int) -> "FirewallOutcome":
         """화면이 넘긴 방화벽 함수(설정 auto_firewall 반영)를 먼저 쓰고, 없으면 기본값."""
@@ -2588,6 +2686,68 @@ def adb_devices(timeout: float = 20.0) -> tuple[list[dict[str, str]], str]:
         return [], "adb 응답이 없습니다. USB 연결을 확인해 주세요."
     devices = parse_adb_devices(proc.stdout or "")
     return devices, ""
+
+
+def run_command_capture(args: Sequence[str], timeout: float = 20.0) -> tuple[int, str]:
+    """명령 한 번을 돌리고 (종료 코드, 출력) 을 돌려준다 (없는 명령은 127)."""
+    try:
+        proc = prepare_command(args).run(
+            **popen_kwargs(),  # type: ignore[arg-type]
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        return 127, f"'{args[0] if args else ''}' 명령을 찾지 못했습니다."
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return 1, str(exc)
+    return int(proc.returncode if proc.returncode is not None else 1), proc.stdout or ""
+
+
+def adb_reverse_args(port: object, serial: str = "") -> list[str]:
+    """`adb [-s serial] reverse tcp:PORT tcp:PORT` — 폰의 127.0.0.1:PORT 를 PC 로 넘긴다."""
+    number = normalize_backend_port(port)
+    args = ["adb"]
+    if serial:
+        args += ["-s", str(serial)]
+    args += ["reverse", f"tcp:{number}", f"tcp:{number}"]
+    return args
+
+
+def adb_reverse_port(
+    port: object,
+    *,
+    devices_fn: Optional[Callable[[], tuple[list[dict[str, str]], str]]] = None,
+    run_fn: Optional[Callable[[Sequence[str]], tuple[int, str]]] = None,
+    timeout: float = 20.0,
+) -> tuple[bool, str]:
+    """USB 로 연결된 기기에 `adb reverse tcp:{port} tcp:{port}` 를 걸어 준다 (v1.6.7).
+
+    폰 앱에 `http://127.0.0.1:{port}` 를 넣어도 PC 의 서버로 붙는다. adb 가 없거나
+    USB 기기가 없으면 (False, 이유) 만 돌려주고 서버 기동은 그대로 둔다 (와이파이 접속은 따로).
+    """
+    number = normalize_backend_port(port)
+    devices, error = (devices_fn or (lambda: adb_devices(timeout=8.0)))()
+    if error:
+        return False, error
+    ready = [
+        str(device.get("serial") or "")
+        for device in devices
+        if device.get("state") == "device" and device.get("serial")
+    ]
+    if not ready:
+        return False, "USB 로 연결된 기기가 없습니다."
+    runner = run_fn or (lambda items: run_command_capture(items, timeout))
+    done: list[str] = []
+    failed: list[str] = []
+    for serial in ready:
+        # 기기가 하나면 `adb reverse …` 그대로, 여러 대면 `-s 일련번호` 로 하나씩 건다.
+        code, output = runner(adb_reverse_args(number, serial if len(ready) > 1 else ""))
+        if code == 0:
+            done.append(serial)
+        else:
+            failed.append(f"{serial}: {(output or '').strip() or f'종료 코드 {code}'}")
+    if done:
+        return True, f"USB 기기 {len(done)}대에 포트 {number} 전달을 걸었습니다."
+    return False, "adb reverse 실패 — " + " / ".join(failed)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -3465,6 +3625,68 @@ def port_is_free(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
+def port_is_listening(port: object, host: str = "127.0.0.1", timeout: float = 0.6) -> bool:
+    """그 주소:포트에 지금 TCP 로 연결되는지 — '서버가 이미 떠 있는지'를 본다 (v1.6.7).
+
+    port_is_free 와 달리 **실제로 연결**해 본다. 윈도우는 SO_REUSEADDR 로 bind 하면
+    이미 쓰는 포트에도 성공해 버려 '비었다'고 잘못 볼 수 있어, 중복 실행 판단에는 이 함수를 쓴다.
+    """
+    try:
+        with socket.create_connection((host, int(port)), timeout=max(0.1, float(timeout))):
+            return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+# 로컬 주소 확인은 프록시를 타면 안 된다 (PC 에 프록시 설정이 있어도 127.0.0.1 은 그대로 본다).
+_LOCAL_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def http_status_code(url: str, timeout: float = 2.0) -> Optional[int]:
+    """GET 한 번의 HTTP 상태 코드 (연결 실패·시간 초과면 None)."""
+    try:
+        request = urllib.request.Request(
+            str(url),
+            # User-Agent 는 HTTP 헤더라 ASCII 만 된다 (앱 이름은 한글이라 쓰면 안 된다).
+            headers={"User-Agent": f"PickleLauncher/{APP_VERSION}", "Accept": "application/json, */*"},
+        )
+        with _LOCAL_HTTP_OPENER.open(request, timeout=max(0.2, float(timeout))) as response:
+            return int(getattr(response, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:  # 404·500 이라도 '응답은 했다'
+        return int(exc.code)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+BACKEND_PORT_FREE = "free"
+BACKEND_PORT_RUNNING = "running"
+BACKEND_PORT_BUSY = "busy"
+
+
+def backend_port_state(
+    port: object,
+    host: str = "127.0.0.1",
+    *,
+    listen: Optional[Callable[[int], bool]] = None,
+    status: Optional[Callable[[str], Optional[int]]] = None,
+    timeout: float = 2.0,
+) -> str:
+    """그 포트가 비었는지(free)·우리 서버가 도는지(running)·다른 프로그램인지(busy) (v1.6.7).
+
+    포트가 열려 있어도 `/health` 가 200 을 주면 같은 서버로 보고 **새로 켜지 않는다** —
+    uvicorn 두 개가 같은 포트에 붙어 `WinError 10048` 로 죽는 일을 막는다.
+    """
+    number = normalize_backend_port(port)
+    checker = listen or (lambda value: port_is_listening(value, host))
+    if not checker(number):
+        return BACKEND_PORT_FREE
+    reader = status or (lambda url: http_status_code(url, timeout))
+    code = reader(f"http://{host}:{number}/health")
+    if code is not None and 200 <= int(code) < 300:
+        return BACKEND_PORT_RUNNING
+    return BACKEND_PORT_BUSY
+
+
 def choose_port(
     preferred: Optional[int] = None,
     taken: Iterable[int] = (),
@@ -3494,7 +3716,7 @@ class ServerProcess:
 
     key: str
     name: str
-    proc: "subprocess.Popen[str]"
+    proc: Optional["subprocess.Popen[str]"] = None
     port: Optional[int] = None
     fallback_url: str = ""  # 서버가 주소를 알려 주기 전까지 쓸 기본 주소
     log_path: Optional[Path] = None
@@ -3504,9 +3726,14 @@ class ServerProcess:
     last_line: str = ""
     url: str = ""  # 서버 로그에서 확인한 실제 주소
     reader: Optional[threading.Thread] = None
+    # v1.6.7 — 이 실행기가 켜지 않았지만 그 포트에서 이미 돌고 있는 서버 (재사용)
+    external: bool = False
 
     @property
     def running(self) -> bool:
+        if self.external:
+            # 내 프로세스가 아니라 '그 포트가 아직 살아 있는지'로 본다
+            return bool(self.port) and port_is_listening(int(self.port or 0))
         try:
             return self.proc is not None and self.proc.poll() is None
         except (OSError, ValueError):  # pragma: no cover - 이미 정리된 프로세스
@@ -3529,6 +3756,8 @@ class ServerProcess:
         return max(0.0, time.time() - float(self.started or 0.0))
 
     def uptime_text(self) -> str:
+        if self.external:
+            return "이전부터 실행 중"
         seconds = int(self.uptime_seconds)
         if seconds < 60:
             return f"{seconds}초"
@@ -3622,6 +3851,27 @@ class ServerManager:
             for key in dead:
                 self._servers.pop(key, None)
         return dead
+
+    def attach(self, key: str, *, port: object, name: str = "", url: str = "") -> ServerProcess:
+        """이 실행기가 켜지 않은 서버(이미 그 포트에서 돌고 있음)를 목록에 붙인다 (v1.6.7).
+
+        포트 중복 방지로 기존 서버를 재사용할 때, [실행 중인 서버] 카드(열기·폰 주소·QR)를
+        그대로 쓰기 위해 등록한다. 프로세스는 우리 것이 아니라 ‘중지’는 목록에서만 뺀다.
+        """
+        number = normalize_backend_port(port)
+        record = ServerProcess(
+            key=str(key),
+            name=name or str(key),
+            proc=None,
+            port=number,
+            fallback_url=url or f"http://127.0.0.1:{number}",
+            external=True,
+        )
+        with self._lock:
+            self._servers[str(key)] = record
+        self.logs.register(str(key), label=name or str(key), port=number)
+        self._notify(str(key), record)
+        return record
 
     # ── 시작 ──
     def start(
@@ -3721,10 +3971,11 @@ class ServerManager:
         if record is None:
             return
         self.logs.mark_exited(str(key), record.proc.poll() if record.proc is not None else None)
-        try:
-            kill_tree(record.proc)
-        except OSError:  # pragma: no cover - 이미 끝난 프로세스
-            pass
+        if record.proc is not None:  # 재사용한 남의 서버는 프로세스를 건드리지 않는다 (v1.6.7)
+            try:
+                kill_tree(record.proc)
+            except OSError:  # pragma: no cover - 이미 끝난 프로세스
+                pass
         self._notify(str(key), record)
 
     def stop_all(self) -> None:
@@ -4344,6 +4595,7 @@ def relaunch_args(target_dir: Optional[Path | str] = None) -> list[str]:
 PROJECT_MODE_LABELS: dict[str, str] = {
     "android": "📱 폰에 설치",
     "web": "🌐 PC 웹",
+    "backend": "🖥️ PC 서버",
     "sync": "🔄 코드 받기",
     "check": "🛠️ 점검",
 }
@@ -5337,14 +5589,17 @@ def backend_phone_hints(
     prefer: str = "tailscale",
     prefix: str = "📱 폰 앱 연결 주소",
     addresses: Optional[AccessAddress] = None,
+    usb: bool = False,
 ) -> list[str]:
     """로컬 백엔드 서버를 켠 뒤 폰 앱이 연결할 주소를 안내하는 로그 줄 (v1.6.4).
 
     Tailscale(100.x) 주소가 있으면 그것을, 없으면 같은 Wi-Fi 주소를 알려 준다.
     prefer="lan" 이면 같은 와이파이 주소를 먼저 알려 준다 (v1.6.5 백엔드 서버 로그).
     host 를 넣으면 주소 탐색 없이 그 호스트로만 만든다 (테스트·원격 요청용).
+    usb=True 이면 USB 케이블로 붙였을 때의 `http://127.0.0.1:{port}` 도 함께 알려 준다 (v1.6.7).
     """
     number = normalize_backend_port(port)
+    usb_url = f"http://127.0.0.1:{number}"
     if host:
         hosts = [str(host)]
     else:
@@ -5356,11 +5611,17 @@ def backend_phone_hints(
         except Exception:  # pragma: no cover - 방어용
             hosts = []
     if not hosts:
-        return [
+        lines = [
             f"{prefix}: PC 주소를 찾지 못했습니다 — PC 와 폰을 같은 Wi-Fi 에 두거나 "
             f"Tailscale 을 켜고, 폰 앱 서버 주소에 http://PC-IP:{number} 를 넣어 주세요."
         ]
-    lines = [f"{prefix}: http://{hosts[0]}:{number}"]
+        if usb:
+            lines.append(f"   ↳ USB 케이블 연결 시: {usb_url} — 폰 앱 서버 주소에 그대로 넣으세요.")
+        return lines
+    first = f"{prefix}: http://{hosts[0]}:{number}"
+    if usb:
+        first += f" · USB 케이블 연결 시: {usb_url}"
+    lines = [first]
     for extra_host in hosts[1:3]:
         lines.append(f"   ↳ 또는 http://{extra_host}:{number}")
     lines.append(f"   ↳ 이 PC 에서는 http://127.0.0.1:{number}/docs 로 API 문서를 볼 수 있습니다.")
@@ -9328,7 +9589,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             record = self.servers.get(str(target or project or ""))
             if record is None or not record.running:
                 return False, "그 서버는 이미 꺼져 있습니다."
+            reused = record.external
             self._stop_server(record)
+            if reused:
+                return True, f"목록에서만 뺐습니다: {record.label} (이 실행기가 켠 서버가 아니라 그대로 둡니다)"
             return True, f"서버를 멈췄습니다: {record.label}"
         if action == "office_check":
             if not self.office.snapshot().get("url_set"):
@@ -9380,7 +9644,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         tk.Label(
             card,
-            text=record.label,
+            text=record.label + ("  (재사용)" if record.external else ""),
             bg=self._panel_bg(),
             font=(self.family, 10, "bold"),
             anchor="w",
@@ -9461,7 +9725,18 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     def _stop_server(self, record: ServerProcess) -> None:
         self.servers.stop(record.key)
-        self._append(f"■ 서버를 멈췄습니다: {record.label}" + (f" (포트 {record.port})" if record.port else ""), "warn")
+        if record.external:
+            # 이 실행기가 켜지 않은 서버 — 목록에서만 뺀다 (프로세스는 그대로) (v1.6.7)
+            self._append(
+                f"■ 목록에서 뺐습니다: {record.label}"
+                + (f" (포트 {record.port})" if record.port else "")
+                + " — 이 실행기가 켠 서버가 아니라 그대로 둡니다.",
+                "warn",
+            )
+        else:
+            self._append(
+                f"■ 서버를 멈췄습니다: {record.label}" + (f" (포트 {record.port})" if record.port else ""), "warn"
+            )
         self._refresh_servers()
         self._refresh_busy_state()
 
@@ -9476,7 +9751,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ):
             return
         self.servers.stop_all()
-        self._append(f"■ 서버 {len(running)}개를 모두 멈췄습니다.", "warn")
+        self._append(
+            f"■ 서버 {len(running)}개를 목록에서 정리했습니다"
+            + (" (이미 돌고 있던 서버는 그대로 둡니다)" if any(record.external for record in running) else "."),
+            "warn",
+        )
         self._refresh_servers()
         self._refresh_busy_state()
 
@@ -9911,7 +10190,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             title,
             extra=extra,
             spec=spec,
-            mode=action,
+            mode=recorded_mode(action, spec),
             record=action not in ("check", "export"),
             key=key,
         )
@@ -10237,11 +10516,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         결과만 돌려준다 (대화상자가 열려 있으면 폰 조작이 멈추기 때문).
         """
         chosen = dict(entry)
-        if mode:
-            chosen["mode"] = mode
         work_dir = Path(str(chosen.get("target_dir") or "")).expanduser()
         slug = str(chosen.get("slug") or "")
         spec = spec_for_slug(slug)
+        if mode:
+            # 카드·폰 리모콘은 'web' 으로 부르지만, 백엔드 저장소는 'backend' 로 남긴다 (v1.6.7)
+            chosen["mode"] = recorded_mode(mode, spec)
         key = project_key(spec, work_dir)
         # 이 프로젝트만 잠근다 — 다른 프로젝트가 돌고 있어도 이 줄은 누를 수 있다.
         allowed, why = self.jobs.can_start(key)
@@ -10626,7 +10906,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     def _on_close(self) -> None:
         busy = self.jobs.count() > 0
-        running_servers = self.servers.count()
+        # 이미 돌고 있던(재사용) 서버는 이 실행기가 끌 수 없으니 닫기 확인에서 뺐다 (v1.6.7)
+        running_servers = len([record for record in self.servers.snapshot() if not record.external])
         if busy or running_servers:
             lines = []
             if busy:
@@ -10655,29 +10936,62 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.destroy()
 
 
+def make_console_safe(*streams: object) -> None:
+    """한글 윈도우 콘솔(cp949)이 ⚪·✔·❌ 같은 기호를 못 써도 죽지 않게 만든다 (v1.6.7).
+
+    `reconfigure(errors="replace")` 가 되는 스트림(보통 sys.stdout/stderr)에는 그대로 걸고,
+    안 되는 스트림·오래된 파이썬은 console_print 의 대체 출력이 받아 준다.
+    """
+    targets = streams or (sys.stdout, sys.stderr)
+    for target in targets:
+        reconfigure = getattr(target, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):  # pragma: no cover - 이미 닫힌 스트림 등
+            pass
+
+
+def console_print(*args: object, sep: str = " ", end: str = "\n", file: object = None) -> None:
+    """콘솔이 그 글자를 못 써도 UnicodeEncodeError 로 죽지 않는 print (v1.6.7)."""
+    stream = sys.stdout if file is None else file
+    text = str(sep).join(str(item) for item in args) + str(end)
+    try:
+        stream.write(text)  # type: ignore[attr-defined]
+    except UnicodeEncodeError:
+        encoding = str(getattr(stream, "encoding", "") or "ascii")
+        safe = text.encode(encoding, "replace").decode(encoding, "replace")
+        stream.write(safe)  # type: ignore[attr-defined]
+    flush = getattr(stream, "flush", None)
+    if callable(flush):
+        flush()
+
+
 # ──────────────────────────────────────────────────────────────
 # 8. 진입점
 # ──────────────────────────────────────────────────────────────
 
 
 def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
-    print(f"{APP_NAME} v{APP_VERSION}")
-    print(f"파이썬     : {sys.version.split()[0]} ({sys.executable})")
-    print(f"운영체제   : {os.name} / {sys.platform}")
-    print(f"tkinter    : {'사용 가능' if TK_AVAILABLE else '없음 (GUI 실행 불가)'}")
-    print(f"설정 파일  : {resolve_config_path()}")
-    print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
+    make_console_safe()
+    console_print(f"{APP_NAME} v{APP_VERSION}")
+    console_print(f"파이썬     : {sys.version.split()[0]} ({sys.executable})")
+    console_print(f"운영체제   : {os.name} / {sys.platform}")
+    console_print(f"tkinter    : {'사용 가능' if TK_AVAILABLE else '없음 (GUI 실행 불가)'}")
+    console_print(f"설정 파일  : {resolve_config_path()}")
+    console_print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
     mobile_info_lines()
     config = load_config()
     office_url = normalize_office_url(config.get("office_server_url")) or "미설정 (⚪)"
     office_key = "있음" if str(config.get("office_api_key") or "").strip() else "없음"
-    print(f"사무실 서버: {office_url} · API 키 {office_key}")
-    print(f"   주기    : {normalize_office_poll_interval(config.get('office_poll_interval_sec'))}초")
-    print(f"   Render  : {normalize_office_url(config.get('office_render_url')) or OFFICE_DEFAULT_RENDER_URL}")
-    print("프로젝트   :")
+    console_print(f"사무실 서버: {office_url} · API 키 {office_key}")
+    console_print(f"   주기    : {normalize_office_poll_interval(config.get('office_poll_interval_sec'))}초")
+    console_print(f"   Render  : {normalize_office_url(config.get('office_render_url')) or OFFICE_DEFAULT_RENDER_URL}")
+    console_print("프로젝트   :")
     for spec in REPOS:
-        print(f"   - {spec.key:18s} {spec.slug:32s} ({spec.kind})")
-    print("환경 점검  :")
+        console_print(f"   - {spec.key:18s} {spec.slug:32s} ({spec.kind})")
+    console_print("환경 점검  :")
     for probe in env_probes():
         try:
             proc = prepare_command(probe.args).run(**popen_kwargs(), timeout=90)  # type: ignore[arg-type]
@@ -10686,34 +11000,37 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
             ok, message = summarize_probe(probe, 127, "")
         except subprocess.TimeoutExpired:
             ok, message = summarize_probe(probe, 124, "")
-        print(("   ✅ " if ok else "   ❌ ") + message)
+        console_print(("   ✅ " if ok else "   ❌ ") + message)
         if not ok:
-            print("      ↳ " + probe.hint)
+            console_print("      ↳ " + probe.hint)
     return 0
 
 
 def mobile_info_lines(path: Optional[Path | str] = None) -> None:  # pragma: no cover - 콘솔 진단용
     """--mobile-info · --self-test 가 보여 주는 폰 접속 정보."""
+    make_console_safe()
     config_path = Path(path) if path is not None else resolve_config_path(Path(__file__).resolve().parent)
     config = load_config(config_path)
     pin = ensure_mobile_pin(config, config_path)
     port = normalize_mobile_port(config.get("mobile_port"))
-    print(f"모바일 리모콘: {'켜짐' if bool(config.get('mobile_enabled')) else '꺼짐'} · 포트 {port}")
-    print(f"PIN          : {pin} ({len(pin)}자리)")
+    console_print(f"모바일 리모콘: {'켜짐' if bool(config.get('mobile_enabled')) else '꺼짐'} · 포트 {port}")
+    console_print(f"PIN          : {pin} ({len(pin)}자리)")
     access = detect_access_addresses(port)
     if access.tailscale:
-        print(f"Tailscale    : {', '.join(access.urls(port))}")
+        console_print(f"Tailscale    : {', '.join(access.urls(port))}")
     if access.lan:
-        print(f"같은 Wi-Fi   : {', '.join('http://' + host + ':' + str(port) for host in access.lan)}")
+        console_print(f"같은 Wi-Fi   : {', '.join('http://' + host + ':' + str(port) for host in access.lan)}")
     if not access.hosts:
-        print("접속 주소    : 찾지 못함 — 네트워크 연결을 확인해 주세요")
+        console_print("접속 주소    : 찾지 못함 — 네트워크 연결을 확인해 주세요")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # 한글 윈도우 콘솔(cp949)에서 --version 의 기호·이모지가 죽이지 않게 (v1.6.7)
+    make_console_safe()
 
     if "--version" in argv:
-        print(f"{APP_NAME} {APP_VERSION}")
+        console_print(f"{APP_NAME} {APP_VERSION}")
         return 0
     if "--mobile-info" in argv:
         mobile_info_lines()
@@ -10722,7 +11039,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cli_self_test()
 
     if not TK_AVAILABLE:
-        print("이 실행기는 화면(tkinter)이 필요합니다. 파이썬을 python.org 배포판으로 설치해 주세요.", file=sys.stderr)
+        console_print(
+            "이 실행기는 화면(tkinter)이 필요합니다. 파이썬을 python.org 배포판으로 설치해 주세요.",
+            file=sys.stderr,
+        )
         return 2
 
     config_path = resolve_config_path(Path(__file__).resolve().parent)
