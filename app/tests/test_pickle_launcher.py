@@ -1017,12 +1017,14 @@ def test_gui_assembles_without_display(tmp_path, monkeypatch):
     assert app.repo_var.get() == pl.REPOS[0].display
     assert str(tmp_path / "insight-now-app") in app.path_preview.cget("text")
 
-    # 직접 입력한 저장소는 APK 설치를 막고 안내한다.
+    # 직접 입력한 저장소: 이미 받아 둔 폴더에 Flutter 앱이 없으면 경고만 하고 시작하지 않는다 (v1.6.3).
+    (tmp_path / "insight-now-app" / ".git").mkdir(parents=True)
     app.repo_var.set(pl.CUSTOM_REPO_LABEL)
     app._on_repo_change()
     app.custom_var.set("Kinam80/insight-now-app")
     app._start("android")
-    assert popups.last == "info"
+    assert popups.last == "warning"
+    assert "Flutter 앱" in popups.calls[-1][1][1]
     assert app.runner is None
 
     # 잘못된 주소는 경고만 하고 실행하지 않는다.
@@ -1181,8 +1183,23 @@ def test_quick_life_tools_preset_registered():
     # 기존 3개 프로젝트는 그대로 남아 있다.
     for key in ("insight-now-app", "behavior-mbti-game", "webdrama-studio", "quick-life-tools"):
         assert key in pl.REPO_BY_KEY
-    assert len(pl.REPOS) == 4
+    assert len(pl.REPOS) == 5  # v1.6.3: ai-novel-st 추가
     assert pl.project_kind(spec, spec.slug) == "web"
+
+
+def test_ai_novel_st_preset_registered():
+    """v1.6.3 — mobile_app/ 하위에 Flutter 앱이 있는 저장소를 정식 프리셋으로 넣는다."""
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    assert spec.slug == "Kinam80/ai-novel-st"
+    assert spec.label == "AI 소설 스튜디오"
+    assert spec.kind == "flutter"
+    assert spec.project_dir == "mobile_app"
+    assert spec.package_id == "kr.kwon.ai_novel_studio"
+    assert spec.supports_android is True
+    # mobile_app 에는 web/ 폴더가 없어 PC 웹 실행은 지원하지 않는다.
+    assert spec.supports_web is False
+    assert spec.display in pl.repo_labels()
+    assert pl.repo_by_label(spec.display) is spec
 
 
 def test_default_config_has_watch_defaults():
@@ -4136,3 +4153,250 @@ def test_gui_office_and_mobile_buttons_do_not_overrun_the_tab(tmp_path, monkeypa
         for row_key, width in rows.items():
             assert width <= tab_width, f"버튼 줄 폭 {width}px > 탭 {tab_width}px — 오른쪽이 잘린다"
 
+
+
+# ──────────────────────────────────────────────
+# v1.6.3 — mobile_app/ 하위 Flutter 앱 · 직접 입력 저장소의 폰 설치
+# ──────────────────────────────────────────────
+
+
+def _flutter_app(folder: Path, *, pubspec: bool = True, android: bool = True) -> Path:
+    """테스트용 Flutter 앱 폴더 모양 (pubspec.yaml + android/)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if pubspec:
+        (folder / "pubspec.yaml").write_text("name: demo\n", encoding="utf-8")
+    if android:
+        (folder / "android").mkdir(exist_ok=True)
+    return folder
+
+
+def _downloaded_repo(tmp_path: Path, slug: str = "someone/novel-app", app_dir: str = "mobile_app") -> Path:
+    """이미 받아 둔 저장소 ( .git + mobile_app/Flutter 앱 )."""
+    root = tmp_path / slug.split("/")[-1]
+    (root / ".git").mkdir(parents=True)
+    _flutter_app(root / app_dir)
+    return root
+
+
+def test_looks_like_flutter_app_needs_pubspec_and_android_folder(tmp_path):
+    assert pl.looks_like_flutter_app(_flutter_app(tmp_path / "ok")) is True
+    assert pl.looks_like_flutter_app(_flutter_app(tmp_path / "web_only", android=False)) is False
+    assert pl.looks_like_flutter_app(_flutter_app(tmp_path / "no_pubspec", pubspec=False)) is False
+    assert pl.looks_like_flutter_app(tmp_path / "missing") is False
+
+
+def test_find_flutter_project_prefers_repo_root(tmp_path):
+    _flutter_app(tmp_path)
+    _flutter_app(tmp_path / "mobile_app")
+    assert pl.find_flutter_project(tmp_path) == tmp_path
+
+
+def test_find_flutter_project_finds_mobile_app_one_level_down(tmp_path):
+    _flutter_app(tmp_path / "mobile_app")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "main.py").write_text("", encoding="utf-8")
+    assert pl.find_flutter_project(tmp_path) == tmp_path / "mobile_app"
+
+
+def test_find_flutter_project_returns_none_for_web_or_python_repo(tmp_path):
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "backend").mkdir()
+    assert pl.find_flutter_project(tmp_path) is None
+    assert pl.find_flutter_project(tmp_path / "nope") is None
+
+
+def test_find_flutter_project_prefers_mobile_app_over_other_subfolders(tmp_path):
+    _flutter_app(tmp_path / "sample_app")
+    _flutter_app(tmp_path / "mobile_app")
+    assert pl.find_flutter_project(tmp_path) == tmp_path / "mobile_app"
+
+
+def test_flutter_project_in_repo_uses_preset_project_dir(tmp_path):
+    _flutter_app(tmp_path / "ai-novel-st" / "mobile_app")
+    assert pl.flutter_project_in_repo(tmp_path, "Kinam80/ai-novel-st") == tmp_path / "ai-novel-st" / "mobile_app"
+    assert pl.flutter_project_in_repo(tmp_path, "Kinam80/ai-novel-st").name == "mobile_app"
+
+
+def test_ai_novel_android_steps_build_inside_mobile_app(tmp_path):
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    steps = pl.build_android_steps(spec, tmp_path, device="R5CT1234567")
+
+    titles = [step.title for step in steps]
+    build = steps[next(i for i, t in enumerate(titles) if t.startswith("APK 만들기"))]
+    assert build.cwd == str(tmp_path / "ai-novel-st" / "mobile_app")
+    assert build.cwd_from_repo == ""
+
+    install = next(step for step in steps if step.title.startswith("폰에 설치"))
+    assert install.args[:6] == ["adb", "-s", "R5CT1234567", "install", "-r", install.args[5]]
+    assert install.args[5] == str(pl.apk_path(tmp_path / "ai-novel-st" / "mobile_app"))
+    assert install.require_file == install.args[5]
+
+    launch = steps[-1]
+    assert launch.args[-1] == "kr.kwon.ai_novel_studio/.MainActivity"
+
+
+def test_ai_novel_steps_switch_to_detected_folder_when_layout_changes(tmp_path):
+    """프리셋 project_dir 가 빗나가도 받은 저장소 안 Flutter 앱을 찾아 그곳에서 빌드한다."""
+    spec = pl.REPO_BY_KEY["ai-novel-st"]
+    root = tmp_path / "ai-novel-st"
+    _flutter_app(root / "app")  # mobile_app 이 아니라 app/ 으로 옮겨진 경우
+    steps = pl.build_android_steps(spec, tmp_path)
+    build = next(step for step in steps if step.title.startswith("APK 만들기"))
+    assert build.cwd == str(root / "app")
+
+
+def test_custom_repo_with_downloaded_flutter_app_can_build_apk(tmp_path):
+    spec = pl.custom_spec("someone/novel-app")
+    _downloaded_repo(tmp_path)
+    steps = pl.build_android_steps(spec, tmp_path, device="R5CT1234567")
+
+    names = [step.title for step in steps]
+    build = steps[next(i for i, t in enumerate(names) if t.startswith("APK 만들기"))]
+    # 직접 입력 저장소는 clone 뒤에야 폴더가 정해진다 → 실행 시점에 찾는다
+    assert build.cwd == ""
+    assert build.cwd_from_repo == "someone/novel-app"
+
+    install = next(step for step in steps if step.title.startswith("폰에 설치"))
+    assert pl.APK_PLACEHOLDER in install.args
+    assert install.require_file == pl.APK_PLACEHOLDER
+    # 앱 실행(패키지 이름)은 저장소마다 달라 알 수 없으므로 넣지 않는다
+    assert not any("am" in step.args for step in steps)
+    # 첫 작업은 여전히 저장소 맞추기(git) 다
+    assert steps[0].args[0] == "git"
+
+
+def test_custom_repo_not_downloaded_yet_is_allowed_then_detected_after_clone(tmp_path):
+    spec = pl.custom_spec("someone/novel-app")
+    steps = pl.build_android_steps(spec, tmp_path)
+    assert steps[0].args[:3] == ["git", "clone", "--depth"]
+    assert any(step.cwd_from_repo == "someone/novel-app" for step in steps)
+
+
+def test_custom_repo_without_flutter_app_says_why_after_download(tmp_path):
+    spec = pl.custom_spec("someone/web-app")
+    root = tmp_path / "web-app"
+    (root / ".git").mkdir(parents=True)
+    (root / "package.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(pl.LauncherError) as excinfo:
+        pl.build_android_steps(spec, tmp_path)
+    assert "Flutter 앱" in str(excinfo.value)
+
+
+def test_custom_repo_web_run_still_points_to_android_and_sync(tmp_path):
+    spec = pl.custom_spec("someone/novel-app")
+    with pytest.raises(pl.LauncherError) as excinfo:
+        pl.build_web_steps(spec, tmp_path)
+    message = str(excinfo.value)
+    assert "안드로이드" in message and "최신 코드만 받기" in message
+
+
+def test_android_ready_decides_the_phone_button(tmp_path):
+    custom = pl.custom_spec("someone/novel-app")
+    assert pl.android_ready(custom, tmp_path) is False
+    _downloaded_repo(tmp_path)
+    assert pl.android_ready(custom, tmp_path) is True
+    assert pl.android_ready(pl.REPO_BY_KEY["ai-novel-st"], tmp_path) is True
+    assert pl.android_ready(pl.REPO_BY_KEY["behavior-mbti-game"], tmp_path) is False
+    assert pl.android_ready(custom) is False  # 작업 폴더를 모르면 단정하지 않는다
+
+
+def test_can_try_android_covers_custom_but_not_node_or_python():
+    assert pl.can_try_android(pl.custom_spec("a/b")) is True
+    assert pl.can_try_android(pl.REPO_BY_KEY["ai-novel-st"]) is True
+    assert pl.can_try_android(pl.REPO_BY_KEY["behavior-mbti-game"]) is False
+    assert pl.can_try_android(pl.REPO_BY_KEY["webdrama-studio"]) is False
+
+
+def test_step_resolves_apk_placeholder_against_runtime_cwd(tmp_path):
+    folder = tmp_path / "novel-app" / "mobile_app"
+    step = pl.Step(kind="cmd", args=["adb", "install", "-r", pl.APK_PLACEHOLDER], require_file=pl.APK_PLACEHOLDER)
+    expected = str(pl.apk_path(folder))
+    assert step.resolved_args(str(folder)) == ["adb", "install", "-r", expected]
+    assert step.resolved_require_file(str(folder)) == expected
+    assert step.resolved_require_file("") == ""
+    # {apk} 가 없는 인자는 그대로 둔다 (기존 단계 영향 없음)
+    plain = pl.Step(kind="cmd", args=["flutter", "clean"])
+    assert plain.resolved_args(str(folder)) == ["flutter", "clean"]
+
+
+def test_task_runner_runs_inside_detected_flutter_folder(tmp_path):
+    _downloaded_repo(tmp_path)
+    steps = [
+        pl.Step(
+            kind="cmd",
+            title="현재 폴더 찍기",
+            args=[sys.executable, "-c", "import os; print('CWD=' + os.getcwd())"],
+            cwd_from_repo="someone/novel-app",
+        )
+    ]
+    events = []
+    runner = pl.TaskRunner(steps, tmp_path, events.append)
+    runner.start()
+    runner.join(60)
+
+    lines = [payload[0] for kind, payload in events if kind == "log"]
+    assert any(str(tmp_path / "novel-app" / "mobile_app") in line for line in lines)
+    assert runner.ok is True
+
+
+def test_task_runner_reports_missing_flutter_folder_instead_of_running(tmp_path):
+    events = []
+    steps = [
+        pl.Step(
+            kind="cmd",
+            title="안 도는 명령",
+            args=[sys.executable, "-c", "print('should not run')"],
+            cwd_from_repo="someone/missing-repo",
+        )
+    ]
+    runner = pl.TaskRunner(steps, tmp_path, events.append)
+    runner.start()
+    runner.join(60)
+
+    done = [payload for kind, payload in events if kind == "done"]
+    assert runner.ok is False
+    assert done and done[-1][0] is False
+    assert "Flutter 앱" in done[-1][1]
+    assert not any("should not run" in payload[0] for kind, payload in events if kind == "log")
+
+
+def test_mobile_snapshot_shows_phone_button_for_custom_flutter_project(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    _downloaded_repo(tmp_path)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    config["projects"] = [
+        {"name": "AI 소설", "slug": "someone/novel-app", "target_dir": str(tmp_path), "mode": "sync"},
+        {"name": "MBTI", "slug": "Kinam80/behavior-mbti-game", "target_dir": str(tmp_path), "mode": "web"},
+    ]
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    snapshot = app.mobile_snapshot()
+    by_slug = {item["slug"]: item for item in snapshot["projects"]}
+    assert by_slug["someone/novel-app"]["supports_android"] is True
+    assert by_slug["someone/novel-app"]["supports_web"] is False
+    assert by_slug["Kinam80/behavior-mbti-game"]["supports_android"] is False
+
+
+def test_ai_novel_st_web_button_is_refused_with_reason(tmp_path, monkeypatch):
+    popups = fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    app.repo_var.set(pl.REPO_BY_KEY["ai-novel-st"].display)
+    app._on_repo_change()
+    app._start("web")
+    assert popups.last == "info"
+    assert "web/" in popups.calls[-1][1][1]
+    assert app.runner is None
+
+
+def test_downloaded_preset_without_flutter_app_explains_instead_of_building(tmp_path):
+    root = tmp_path / "ai-novel-st"
+    (root / ".git").mkdir(parents=True)
+    (root / "README.md").write_text("no app here", encoding="utf-8")
+    with pytest.raises(pl.LauncherError) as excinfo:
+        pl.build_android_steps(pl.REPO_BY_KEY["ai-novel-st"], tmp_path)
+    assert "Flutter 앱" in str(excinfo.value)
