@@ -30,7 +30,7 @@ class CommunityTab extends StatefulWidget {
 }
 
 class _CommunityTabState extends State<CommunityTab>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const _background = Color(0xFF071221);
   static const _surface = Color(0xFF10233B);
   static const _gold = Color(0xFFF6C85F);
@@ -62,6 +62,7 @@ class _CommunityTabState extends State<CommunityTab>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _adService = AdService();
     _snapshot = _fetchFeed();
     _initializeLiveLounge();
@@ -72,7 +73,15 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _loadIdentity();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _refreshTimer?.cancel();
     _heartbeatTimer?.cancel();
     _liveSubscription?.cancel();
@@ -544,6 +553,10 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _reload({bool silent = false}) async {
+    if (mounted) {
+      await _loadIdentity();
+      if (!mounted) return;
+    }
     setState(() => _snapshot = _fetchFeed());
     try {
       await _snapshot;
