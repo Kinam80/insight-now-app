@@ -58,6 +58,12 @@ class FakeWidget:
     def create_window(self, *args, **kwargs):
         return "canvas-window"
 
+    def create_rectangle(self, *args, **kwargs):
+        # QR 창처럼 캔버스에 사각형을 그리는 코드를 검사할 수 있게 기록한다 (v1.6.5)
+        self.rectangles = getattr(self, "rectangles", [])
+        self.rectangles.append((args, dict(kwargs)))
+        return f"rect-{len(self.rectangles)}"
+
     def itemconfigure(self, *args, **kwargs):
         # 캔버스 안쪽 프레임 폭을 맞추는지 검사할 수 있게 기록한다 (v1.6.2)
         self.item_configs = getattr(self, "item_configs", [])

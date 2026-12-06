@@ -5523,3 +5523,321 @@ def test_gui_project_card_stop_also_stops_that_projects_server(tmp_path, monkeyp
     assert "서버를 멈췄습니다" in app.status_var.get()
     app._refresh_busy_state()
     assert app._project_rows[key]["stop"].cget("state") == "disabled"
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.5 — 백엔드 방화벽 자동 허용 · 폰 접속 QR
+# ──────────────────────────────────────────────────────────────
+
+FIREWALL_SHOW_EXISTS_KO = """
+규칙 이름:                             Pickle Launcher 8000
+----------------------------------------------------------------------
+사용:                                  예
+방향:                                  들어오기
+프로파일:                              개인, 도메인
+로컬포트:                              8000
+프로토콜:                              TCP
+작업:                                  허용
+"""
+
+FIREWALL_SHOW_MISSING_KO = "지정한 조건과 일치하는 규칙이 없습니다.\n"
+FIREWALL_SHOW_MISSING_EN = "No rules match the specified criteria.\n"
+
+
+def test_backend_firewall_rule_name_and_command():
+    assert pl.backend_firewall_rule_name(8000) == "Pickle Launcher 8000"
+    command = pl.backend_firewall_command(8000)
+    assert command.startswith("netsh advfirewall firewall add rule")
+    assert 'name="Pickle Launcher 8000"' in command
+    assert "dir=in" in command and "action=allow" in command
+    assert "protocol=TCP" in command and "localport=8000" in command
+    assert "profile=private,domain" in command  # 공용 와이파이는 열지 않는다
+    # 모바일 리모콘 규칙(8765)과 이름이 겹치지 않는다
+    assert pl.backend_firewall_rule_name(8765) != pl.firewall_rule_name(8765)
+    assert pl.backend_firewall_rule_name("엉뚱한 값") == "Pickle Launcher 8000"
+
+
+def test_parse_firewall_rule_output_finds_only_our_rule():
+    assert pl.parse_firewall_rule_output(FIREWALL_SHOW_EXISTS_KO, "Pickle Launcher 8000") is True
+    assert pl.parse_firewall_rule_output(FIREWALL_SHOW_MISSING_KO, "Pickle Launcher 8000") is False
+    assert pl.parse_firewall_rule_output(FIREWALL_SHOW_MISSING_EN, "Pickle Launcher 8000") is False
+    assert pl.parse_firewall_rule_output("", "Pickle Launcher 8000") is False
+    # 다른 규칙만 있으면 '없음'이다
+    assert pl.parse_firewall_rule_output(FIREWALL_SHOW_EXISTS_KO, "Pickle Launcher 8001") is False
+
+
+def test_backend_firewall_rule_exists_runs_the_show_command():
+    commands: list[str] = []
+
+    def runner(command: str):
+        commands.append(command)
+        return 0, FIREWALL_SHOW_EXISTS_KO
+
+    assert pl.backend_firewall_rule_exists(8000, runner=runner) is True
+    assert 'show rule name="Pickle Launcher 8000"' in commands[0]
+    assert pl.backend_firewall_rule_exists(8000, runner=lambda _c: (1, FIREWALL_SHOW_MISSING_KO)) is False
+
+
+def test_ensure_backend_firewall_skips_uac_when_the_rule_already_exists():
+    calls: list[str] = []
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        os_name="nt",
+        exists=lambda: True,
+        added=lambda command: (calls.append(command) or (True, "추가")),
+    )
+    assert outcome.status == "exists" and outcome.ok is True
+    assert calls == []  # 매번 UAC 가 뜨지 않는다
+    assert "Pickle Launcher 8000" in outcome.message
+    lines = pl.firewall_log_lines(outcome)
+    assert lines[0][1] == "info"  # 조용한 안내
+
+
+def test_ensure_backend_firewall_adds_the_rule_when_it_is_missing():
+    commands: list[str] = []
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        os_name="nt",
+        exists=lambda: False,
+        added=lambda command: (commands.append(command) or (True, "방화벽 규칙을 추가했습니다.")),
+    )
+    assert outcome.status == "added" and outcome.ok is True
+    assert len(commands) == 1
+    assert "profile=private,domain" in commands[0]
+    assert pl.firewall_log_lines(outcome)[0][1] == "ok"
+
+
+def test_ensure_backend_firewall_uac_refusal_keeps_a_copyable_command():
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        os_name="nt",
+        exists=lambda: False,
+        added=lambda _command: (False, "관리자 권한 창이 열리지 않았습니다(취소되었을 수 있습니다)."),
+    )
+    assert outcome.status == "declined"
+    assert outcome.ok is False  # 실패지만 예외로 죽지 않는다
+    assert outcome.command.startswith("netsh advfirewall firewall add rule")
+    lines = pl.firewall_log_lines(outcome)
+    logs = "\n".join(line for line, _style in lines)
+    assert "관리자 명령 프롬프트" in logs
+    assert "netsh advfirewall firewall add rule" in logs
+    assert "서버는 그대로 켭니다" in logs
+
+
+def test_auto_firewall_defaults_to_on_and_can_be_turned_off():
+    assert pl.DEFAULT_CONFIG["auto_firewall"] is True
+    calls: list[str] = []
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        enabled=False,
+        os_name="nt",
+        exists=lambda: (calls.append("exists") or True),
+        added=lambda _command: (calls.append("added") or (True, "")),
+    )
+    assert outcome.status == "disabled"
+    assert calls == []  # 꺼져 있으면 netsh 도 부르지 않는다
+    assert "auto_firewall" in outcome.message
+
+
+def test_ensure_backend_firewall_explains_other_platforms():
+    outcome = pl.ensure_backend_firewall(8000, os_name="posix")
+    assert outcome.status == "unsupported"
+    line = pl.firewall_log_lines(outcome)[0][0]
+    assert "윈도우" in line and "8000" in line
+
+
+def test_backend_phone_hints_prefer_lan_and_still_show_tailscale(monkeypatch):
+    monkeypatch.setattr(
+        pl,
+        "detect_access_addresses",
+        lambda *_a, **_k: pl.AccessAddress(tailscale=("100.1.1.1",), lan=("192.168.0.17",)),
+    )
+    lines = pl.backend_phone_hints(8000, prefer="lan", prefix="📱 폰에서 접속")
+    assert lines[0] == "📱 폰에서 접속: http://192.168.0.17:8000"
+    assert any("http://100.1.1.1:8000" in line for line in lines)
+    assert any("/docs" in line for line in lines)
+
+
+def test_lan_url_for_prefers_the_same_wifi_address():
+    info = pl.AccessAddress(tailscale=("100.9.9.9",), lan=("192.168.0.17",))
+    assert pl.lan_url_for(8000, info) == "http://192.168.0.17:8000"
+    assert pl.lan_url_for(8000, pl.AccessAddress(tailscale=("100.9.9.9",))) == "http://100.9.9.9:8000"
+    assert pl.lan_url_for(8000, pl.AccessAddress()) == ""
+
+
+def test_backend_diagnosis_flags_the_firewall_when_lan_is_closed():
+    def probe(host: str, port: int) -> bool:
+        assert port == 8000
+        return host == "127.0.0.1"
+
+    lines = pl.backend_diagnosis_lines(8000, lan_host="192.168.0.17", probe=probe, wait_seconds=0)
+    text = "\n".join(line for line, _style in lines)
+    assert "방화벽이 막고 있을 가능성" in text
+    assert "netsh advfirewall firewall add rule" in text
+    assert "192.168.0.17:8000" in text
+
+
+def test_backend_diagnosis_reports_a_healthy_port_without_overclaiming():
+    lines = pl.backend_diagnosis_lines(8000, lan_host="192.168.0.17", probe=lambda *_: True, wait_seconds=0)
+    text = lines[0][0]
+    assert "모두 응답합니다" in text
+    assert "보장하지는 않습니다" in text  # PC 자신의 확인은 폰 연결의 증거가 아니다
+
+
+def test_backend_diagnosis_reports_a_server_that_is_not_listening():
+    lines = pl.backend_diagnosis_lines(8000, lan_host="192.168.0.17", probe=lambda *_: False, wait_seconds=0)
+    assert "아직 응답하지 않습니다" in lines[0][0]
+
+
+def test_backend_diagnosis_waits_for_a_slow_server():
+    answers = [False, False, True]
+
+    def probe(_host: str, _port: int) -> bool:
+        return answers.pop(0) if answers else True
+
+    lines = pl.backend_diagnosis_lines(
+        8000, lan_host="", probe=probe, wait_seconds=2.0, sleep=lambda _seconds: None
+    )
+    assert "열렸습니다" in lines[0][0]
+
+
+QR_REFERENCE_URL = "http://192.168.0.17:8000"
+QR_REFERENCE_MASK3 = (
+    "#######.#.###.#...#######",
+    "#.....#.###.#.#...#.....#",
+    "#.###.#...##.###..#.###.#",
+    "#.###.#.#.##.#....#.###.#",
+    "#.###.#....##..#..#.###.#",
+    "#.....#...#...#.#.#.....#",
+    "#######.#.#.#.#.#.#######",
+    "........##...............",
+    "#.##.###..#.#.....#..#.##",
+    ".#.#.#..##.#.##..#.....#.",
+    ".##.#.#.##.####..#.##....",
+    "....#.......##.#..#####..",
+    "#...#.##..##.#....###.###",
+    "...#...##..#.#.#.##.#...#",
+    ".###..#.###.##..###...##.",
+    "#....#.#..#.#..#.....#..#",
+    "...#####...#.############",
+    "........##..#####...#...#",
+    "#######.#..##...#.#.#####",
+    "#.....#.#.#.#.#.#...#..#.",
+    "#.###.#....#....#####...#",
+    "#.###.#.#...#.###.###.###",
+    "#.###.#.##.#..##..#.####.",
+    "#.....#......#.#....#.#..",
+    "#######.##...#.#.########",
+)
+
+
+def test_qr_matrix_matches_the_reference_encoder():
+    """표준 라이브러리만 쓰는 QR 이 정규 구현과 모듈 단위로 같아야 한다 (v1.6.5)."""
+    matrix = pl.qr_matrix(QR_REFERENCE_URL, mask=3)
+    rows = ["".join("#" if value else "." for value in row) for row in matrix]
+    assert tuple(rows) == QR_REFERENCE_MASK3
+
+
+def test_qr_matrix_picks_the_smallest_version_for_the_text():
+    assert pl.qr_version_for("A") == 1
+    assert pl.qr_version_for("a" * 14) == 1
+    assert pl.qr_version_for("a" * 15) == 2
+    assert pl.qr_version_for(QR_REFERENCE_URL) == 2
+    assert pl.qr_version_for("http://100.101.102.103:8000") == 3
+    assert len(pl.qr_matrix("A")) == 21
+    assert len(pl.qr_matrix("http://100.101.102.103:8000")) == 29
+
+
+def test_qr_matrix_keeps_finder_patterns_and_timing():
+    matrix = pl.qr_matrix(QR_REFERENCE_URL)
+    size = len(matrix)
+    for x in range(7):
+        assert matrix[0][x] is True
+        assert matrix[x][0] is True
+    assert matrix[6][8] is (8 % 2 == 0)  # 타이밍 줄
+    assert matrix[8][6] is (8 % 2 == 0)
+    assert matrix[size - 8][8] is True  # 항상 검정인 모듈
+
+
+def test_qr_png_bytes_is_a_png_with_the_expected_size():
+    png = pl.qr_png_bytes(QR_REFERENCE_URL, scale=8, border=4)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height = pl.qr_png_size(png)
+    assert width == height == (25 + 8) * 8  # 25모듈 + 테두리 4칸 × 2
+    assert b"IHDR" in png[:40]
+
+
+def test_qr_save_png_writes_a_readable_file(tmp_path):
+    target = tmp_path / "phone.png"
+    path = pl.qr_save_png(QR_REFERENCE_URL, target)
+    assert path == target and target.is_file()
+    assert pl.qr_png_size(target.read_bytes())[0] > 0
+
+
+def test_task_runner_allows_the_firewall_before_starting_a_phone_server(monkeypatch, tmp_path):
+    monkeypatch.setattr(pl.subprocess, "Popen", lambda args, **kwargs: StreamingProc())
+    monkeypatch.setattr(
+        pl, "detect_access_addresses", lambda *_a, **_k: pl.AccessAddress(lan=("192.168.0.17",))
+    )
+    monkeypatch.setattr(pl, "backend_diagnosis_lines", lambda *_a, **_k: [("🩺 진단: 테스트", "info")])
+    seen: list[int] = []
+    outcome = pl.FirewallOutcome(
+        "added", True, "추가", port=8000, command="netsh advfirewall firewall add rule", rule_name="Pickle Launcher 8000"
+    )
+    step = pl.Step(
+        kind="serve",
+        title="백엔드 서버 실행",
+        args=["py", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"],
+        server_name="AI 소설 스튜디오",
+        server_port=8000,
+        server_key="ai-novel-st",
+        phone_hint=True,
+    )
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner(
+        [step], tmp_path, events.append, firewall=lambda port: (seen.append(port) or outcome)
+    )
+    runner.start()
+    runner.join(10)
+    assert not runner.is_alive()
+    logs = [payload[0] for kind, payload in events if kind == "log"]
+    assert seen == [8000]
+    assert any("방화벽: TCP 8000" in line for line in logs)
+    assert "📱 폰에서 접속: http://192.168.0.17:8000" in logs
+    serve_index = next(i for i, line in enumerate(logs) if line.startswith("$ "))
+    firewall_index = next(i for i, line in enumerate(logs) if "방화벽: TCP 8000" in line)
+    assert firewall_index < serve_index  # 서버를 켜기 전에 규칙을 확인한다
+
+
+def test_gui_server_card_shows_the_phone_url_and_qr_button(tmp_path, monkeypatch):
+    app, _projects = _gui_with_projects(tmp_path, monkeypatch)
+    app.mobile_access = pl.AccessAddress(lan=("192.168.0.17",))
+    app.servers._spawn = lambda args, cwd, log_path=None: StreamingProc()  # type: ignore[assignment]
+    app.servers._port_free = lambda port: True  # type: ignore[assignment]
+    app.servers.start(
+        "ai-novel-st", ["py", "-m", "uvicorn", "main:app", "--port", "8000"], str(tmp_path), name="AI 소설 스튜디오", port=8000
+    )
+    app._refresh_servers()
+
+    row = app._server_rows["ai-novel-st"]
+    assert row["phone_label"].cget("text") == "📱 http://192.168.0.17:8000"
+    assert "QR" in row["qr"].cget("text")
+    assert "폰 주소" in row["phone"].cget("text")
+    assert app._phone_url_for_port(8000) == "http://192.168.0.17:8000"
+
+
+def test_gui_show_qr_window_draws_the_requested_url(tmp_path, monkeypatch):
+    app, _projects = _gui_with_projects(tmp_path, monkeypatch)
+    assert app._show_qr_window(QR_REFERENCE_URL, title="테스트") is True
+    assert "QR 창을 열었습니다" in app.log.content
+    assert QR_REFERENCE_URL in app.log.content
+
+
+def test_gui_auto_firewall_checkbox_saves_the_setting(tmp_path, monkeypatch):
+    app, _projects = _gui_with_projects(tmp_path, monkeypatch)
+    assert app.auto_firewall_enabled() is True  # 기본 켜짐
+    app.auto_firewall_var.set(False)
+    app._toggle_auto_firewall()
+    assert app.auto_firewall_enabled() is False
+    assert pl.load_config(tmp_path / "config.json")["auto_firewall"] is False
+    assert app._firewall_for_server(8000).status == "disabled"
