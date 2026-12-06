@@ -4841,7 +4841,7 @@ def firewall_log_lines(outcome: FirewallOutcome) -> list[tuple[str, str]]:
         ]
     if outcome.status == "disabled":
         return [
-            ("🛡️ 방화벽 자동 허용이 꺼져 있습니다 (설정 auto_firewall). 폰에서 연결이 안 되면 [🛡️ 방화벽 허용]을 누르세요.", "info"),
+            ("🛡️ 방화벽 자동 허용이 꺼져 있습니다 (설정 auto_firewall). 폰에서 연결이 안 되면 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요.", "info"),
             ("   " + outcome.command, "cmd"),
         ]
     if outcome.status == "unsupported":
@@ -4849,7 +4849,8 @@ def firewall_log_lines(outcome: FirewallOutcome) -> list[tuple[str, str]]:
             (f"🛡️ 윈도우가 아니어서 방화벽 규칙은 건너뜁니다 — 공유기에서 TCP {number} 인바운드를 허용해 주세요.", "info")
         ]
     return [
-        (f"⚠ 방화벽 자동 허용이 되지 않았습니다 ({outcome.message}) — 서버는 그대로 켭니다.", "warn"),
+        ("⚠ 방화벽 자동 허용을 마치지 못했습니다 — 서버는 그대로 켭니다.", "warn"),
+        ("   " + (outcome.message or "방화벽 규칙을 추가하지 못했습니다."), "warn"),
         ("   폰에서 연결이 안 되면 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
         ("   " + outcome.command, "cmd"),
     ]
@@ -5208,7 +5209,8 @@ def backend_diagnosis_lines(
         ]
     return [
         (f"🩺 진단: {local}:{number} 는 열렸는데 같은 와이파이 주소 {host}:{number} 연결이 실패했습니다 — 방화벽이 막고 있을 가능성이 큽니다.", "warn"),
-        ("   ↳ [🛡️ 방화벽 허용]을 누르거나, 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
+        ("   ↳ [🖥️ PC 서버 켜기]를 다시 누르면(UAC 자동 허용) 규칙을 다시 확인합니다.", "warn"),
+        ("   ↳ 또는 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
         ("   " + backend_firewall_command(number), "cmd"),
     ]
 
