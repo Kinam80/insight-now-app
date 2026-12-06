@@ -4713,8 +4713,10 @@ def backend_firewall_rule_exists(
             return parse_firewall_rule_output(str(result[1] or ""), name)
         return parse_firewall_rule_output(str(result or ""), name)
     try:
+        # 문자열로 넘겨 사용자가 직접 치는 명령과 똑같이 실행한다
+        # (규칙 이름에 공백이 있어 리스트로 넘기면 인용부호가 netsh 까지 전달되지 않는다).
         proc = subprocess.run(
-            ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
+            command,
             timeout=timeout,
             **popen_kwargs(),  # type: ignore[arg-type]
         )
