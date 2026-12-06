@@ -5543,6 +5543,40 @@ FIREWALL_SHOW_EXISTS_KO = """
 FIREWALL_SHOW_MISSING_KO = "지정한 조건과 일치하는 규칙이 없습니다.\n"
 FIREWALL_SHOW_MISSING_EN = "No rules match the specified criteria.\n"
 
+FIREWALL_SHOW_EXISTS_EN = """
+Rule Name:                            Pickle Launcher 8000
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Private,Domain
+LocalIP:                              Any
+RemoteIP:                             LocalSubnet
+Protocol:                             TCP
+LocalPort:                            8000
+Action:                               Allow
+"""
+
+FIREWALL_SHOW_ANY_EN = FIREWALL_SHOW_EXISTS_EN.replace("Private,Domain", "Any")
+FIREWALL_SHOW_ANY_KO = FIREWALL_SHOW_EXISTS_KO.replace("개인, 도메인", "모든")
+
+FIREWALL_CURRENT_PROFILE_KO = """
+개인 프로필 설정:
+----------------------------------------------------------------------
+상태                                    사용
+방화벽 정책                             차단(기본 설정)
+
+로그 기록                               사용
+"""
+
+FIREWALL_CURRENT_PROFILE_EN = """
+Public Profile Settings:
+----------------------------------------------------------------------
+State                                 ON
+Firewall Policy                       BlockInbound
+
+Logging                               OFF
+"""
+
 
 def test_backend_firewall_rule_name_and_command():
     assert pl.backend_firewall_rule_name(8000) == "Pickle Launcher 8000"
@@ -5551,7 +5585,8 @@ def test_backend_firewall_rule_name_and_command():
     assert 'name="Pickle Launcher 8000"' in command
     assert "dir=in" in command and "action=allow" in command
     assert "protocol=TCP" in command and "localport=8000" in command
-    assert "profile=private,domain" in command  # 공용 와이파이는 열지 않는다
+    # v1.6.6 — 공용으로 분류된 와이파이에서도 적용되고, 노출은 같은 서브넷으로 좁힌다
+    assert "profile=any" in command and "remoteip=LocalSubnet" in command
     # 모바일 리모콘 규칙(8765)과 이름이 겹치지 않는다
     assert pl.backend_firewall_rule_name(8765) != pl.firewall_rule_name(8765)
     assert pl.backend_firewall_rule_name("엉뚱한 값") == "Pickle Launcher 8000"
@@ -5603,7 +5638,7 @@ def test_ensure_backend_firewall_adds_the_rule_when_it_is_missing():
     )
     assert outcome.status == "added" and outcome.ok is True
     assert len(commands) == 1
-    assert "profile=private,domain" in commands[0]
+    assert "profile=any" in commands[0] and "remoteip=LocalSubnet" in commands[0]
     assert pl.firewall_log_lines(outcome)[0][1] == "ok"
 
 
@@ -5622,6 +5657,149 @@ def test_ensure_backend_firewall_uac_refusal_keeps_a_copyable_command():
     assert "관리자 명령 프롬프트" in logs
     assert "netsh advfirewall firewall add rule" in logs
     assert "서버는 그대로 켭니다" in logs
+
+
+def test_backend_firewall_replace_command_is_one_uac_for_delete_and_add():
+    """v1.6.5 사용자의 예전 규칙(개인·도메인)을 지우고 새 규칙으로 — 창은 한 번 (v1.6.6)."""
+    replaced = pl.backend_firewall_replace_command(8000)
+    assert replaced.startswith(pl.backend_firewall_delete_command(8000))
+    assert 'delete rule name="Pickle Launcher 8000"' in replaced
+    assert " & " in replaced  # cmd 한 창에서 두 명령을 이어서
+    assert "profile=any" in replaced and "remoteip=LocalSubnet" in replaced
+
+
+def test_parse_firewall_rule_profile_reads_korean_and_english_output():
+    assert pl.parse_firewall_rule_profile(FIREWALL_SHOW_EXISTS_KO, "Pickle Launcher 8000") == "private,domain"
+    assert pl.parse_firewall_rule_profile(FIREWALL_SHOW_EXISTS_EN, "Pickle Launcher 8000") == "private,domain"
+    assert pl.parse_firewall_rule_profile(FIREWALL_SHOW_ANY_KO, "Pickle Launcher 8000") == "any"
+    assert pl.parse_firewall_rule_profile(FIREWALL_SHOW_ANY_EN, "Pickle Launcher 8000") == "any"
+    # 규칙이 없으면 빈 문자열 — 'any'(이미 좋음)와 구분해야 한다
+    assert pl.parse_firewall_rule_profile(FIREWALL_SHOW_MISSING_KO, "Pickle Launcher 8000") == ""
+    assert pl.parse_firewall_rule_profile(FIREWALL_SHOW_MISSING_EN, "Pickle Launcher 8000") == ""
+    assert pl.parse_firewall_rule_profile("", "Pickle Launcher 8000") == ""
+
+
+def test_backend_firewall_rule_state_reads_the_profile_from_the_show_command():
+    seen: list[str] = []
+
+    def runner(command: str):
+        seen.append(command)
+        return 0, FIREWALL_SHOW_EXISTS_EN
+
+    state = pl.backend_firewall_rule_state(8000, runner=runner)
+    assert state.present is True and state.profile == "private,domain"
+    assert 'show rule name="Pickle Launcher 8000"' in seen[0]
+    missing = pl.backend_firewall_rule_state(8000, runner=lambda _c: (1, FIREWALL_SHOW_MISSING_KO))
+    assert missing.present is False and missing.profile == ""
+
+
+def test_ensure_backend_firewall_replaces_an_old_profile_rule_with_one_uac():
+    commands: list[str] = []
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        os_name="nt",
+        state=lambda: pl.FirewallRuleState(True, "private,domain"),
+        added=lambda command: (commands.append(command) or (True, "바꿨습니다.")),
+    )
+    assert outcome.status == "updated" and outcome.ok is True
+    assert len(commands) == 1  # 삭제+추가를 묶어 UAC 는 한 번
+    assert commands[0].startswith("netsh advfirewall firewall delete rule")
+    assert "profile=any" in commands[0] and "remoteip=LocalSubnet" in commands[0]
+    line, style = pl.firewall_log_lines(outcome)[0]
+    assert style == "ok"
+    assert "공용" in line and "모든 프로필" in line
+
+
+def test_ensure_backend_firewall_leaves_an_any_profile_rule_alone():
+    calls: list[str] = []
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        os_name="nt",
+        state=lambda: (True, "any"),  # 튜플도 받는다
+        added=lambda command: (calls.append(command) or (True, "")),
+    )
+    assert outcome.status == "exists" and outcome.ok is True
+    assert calls == []  # 이미 모든 프로필이면 조용히 통과
+    assert pl.firewall_log_lines(outcome)[0][1] == "info"
+
+
+def test_ensure_backend_firewall_stays_quiet_when_the_profile_cannot_be_read():
+    """프로파일을 읽지 못했으면 괜한 UAC 를 띄우지 않는다 (v1.6.6)."""
+    calls: list[str] = []
+    outcome = pl.ensure_backend_firewall(
+        8000, os_name="nt", state=lambda: (True, ""), added=lambda command: (calls.append(command) or (True, ""))
+    )
+    assert outcome.status == "exists" and calls == []
+
+
+def test_ensure_backend_firewall_replace_uac_refusal_still_gives_one_line_to_copy():
+    outcome = pl.ensure_backend_firewall(
+        8000,
+        os_name="nt",
+        state=lambda: pl.FirewallRuleState(True, "private,domain"),
+        added=lambda _command: (False, "관리자 권한 창이 열리지 않았습니다(취소되었을 수 있습니다)."),
+    )
+    assert outcome.status == "declined" and outcome.ok is False
+    assert "delete rule" in outcome.command and "profile=any" in outcome.command
+    text = "\n".join(line for line, _style in pl.firewall_log_lines(outcome))
+    assert "관리자 명령 프롬프트" in text
+    assert "서버는 그대로 켭니다" in text
+
+
+def test_describe_firewall_profile_speaks_korean():
+    assert pl.describe_firewall_profile("any") == "모든 프로필"
+    assert pl.describe_firewall_profile("private,domain") == "개인·도메인"
+    assert pl.describe_firewall_profile("public") == "공용"
+    assert pl.describe_firewall_profile("") == "확인하지 못함"
+
+
+def test_parse_current_firewall_profile_reads_korean_and_english_output():
+    assert pl.parse_current_firewall_profile(FIREWALL_CURRENT_PROFILE_KO) == "private"
+    assert pl.parse_current_firewall_profile(FIREWALL_CURRENT_PROFILE_EN) == "public"
+    both = FIREWALL_CURRENT_PROFILE_KO + FIREWALL_CURRENT_PROFILE_EN.replace("Public", "Domain")
+    assert pl.parse_current_firewall_profile(both) == "domain,private"
+    assert pl.parse_current_firewall_profile("") == ""
+
+
+def test_current_firewall_profile_runs_the_netsh_show_command():
+    seen: list[str] = []
+
+    def runner(command: str):
+        seen.append(command)
+        return 0, FIREWALL_CURRENT_PROFILE_EN
+
+    assert pl.current_firewall_profile(runner=runner) == "public"
+    assert seen == ["netsh advfirewall show currentprofile"]  # 관리자 권한 없이 읽는다
+
+
+def test_backend_diagnosis_logs_the_network_profile_and_the_ap_isolation_hint():
+    lines = pl.backend_diagnosis_lines(
+        8000,
+        lan_host="192.168.0.17",
+        probe=lambda host, _port: host == "127.0.0.1",
+        wait_seconds=0,
+        profile_reader=lambda: "public",
+    )
+    text = "\n".join(line for line, _style in lines)
+    assert "방화벽이 막고 있을 가능성" in text
+    assert "네트워크 프로필: 공용" in text
+    assert "공용으로 분류돼 있어도 적용됩니다" in text
+    assert "AP 격리" in text
+    assert "profile=any" in text and "remoteip=LocalSubnet" in text
+
+
+def test_backend_diagnosis_still_explains_the_any_rule_when_the_profile_is_unknown():
+    lines = pl.backend_diagnosis_lines(
+        8000,
+        lan_host="192.168.0.17",
+        probe=lambda host, _port: host == "127.0.0.1",
+        wait_seconds=0,
+        profile_reader=lambda: "",
+    )
+    text = "\n".join(line for line, _style in lines)
+    assert "읽지 못했습니다" in text
+    assert "공용으로 분류돼 있어도 적용됩니다" in text
+    assert "AP 격리" in text
 
 
 def test_auto_firewall_defaults_to_on_and_can_be_turned_off():

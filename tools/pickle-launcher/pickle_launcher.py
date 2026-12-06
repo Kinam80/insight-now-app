@@ -44,7 +44,13 @@
   이미 규칙이 있으면 조용히 건너뛰고, UAC 를 취소하면 **복사할 명령 한 줄**만 남기고 서버는 그대로 뜹니다.
 - 서버가 뜨면 `📱 폰에서 접속: http://192.168.x.x:8000` 을 크게 남기고, [📋 폰 주소]·[▣ QR 보기]로
   폰 카메라에 바로 비출 수 있습니다 (QR 은 표준 라이브러리만으로 만듭니다).
-- 127.0.0.1 은 열리는데 같은 Wi-Fi 주소가 막히면 **방화벽 가능성**을 로그에 짚어 줍니다.
+- 127.0.0.1 은 열리는데 같은 Wi-Fi 주소가 막히면 **방화벽 가능성**을 로그에 짚어 주고,
+  지금 윈도우가 이 네트워크를 어떤 프로필(개인·공용)로 보는지와 다음 의심(공유기 AP 격리)을 함께 남깁니다.
+
+방화벽 규칙이 프로필을 가리지 않음 (v1.6.6)
+- 규칙을 `profile=any remoteip=LocalSubnet` 으로 만들어, 집 와이파이가 윈도우에서 **공용**으로
+  분류돼 있어도 폰이 접속됩니다 (노출은 같은 와이파이 안으로 좁힘).
+- v1.6.5 에서 이미 만든 `profile=private,domain` 규칙은 [🖥️ PC 서버 켜기] 때 **지우고 새로 추가**(UAC 1회)합니다.
 
 서버별 로그 분리 (v1.6.4)
 - 하단 로그 헤더에 [📋 작업 로그] + 서버마다 [● 이름 :포트] 칩이 생깁니다.
@@ -104,7 +110,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.5"
+APP_VERSION = "1.6.6"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -113,7 +119,14 @@ BACKEND_MAIN_FILES = ("main.py", "app.py", "server.py")
 BACKEND_VENV_DIR = ".venv"
 BACKEND_START_FILES = ("start_server.bat", "start.bat")
 BACKEND_FIREWALL_RULE_PREFIX = "Pickle Launcher"  # 예) Pickle Launcher 8000 (v1.6.5)
-BACKEND_FIREWALL_PROFILES = "private,domain"  # 집·회사 네트워크만 연다 (공용 와이파이는 열지 않음)
+# v1.6.6 — 프로필을 가리지 않고(any) '같은 서브넷(LocalSubnet)'만 연다.
+#   v1.6.5 는 profile=private,domain 이었는데, 윈도우는 새 와이파이를 기본 '공용(Public)'으로
+#   분류하는 경우가 많아 그 규칙을 아예 무시했다 → 폰이 계속 막히는 가장 흔한 원인이었다.
+#   profile=any 로 모든 프로필에 적용하면서 remoteip=LocalSubnet 로 노출을 같은 와이파이
+#   (로컬 서브넷) 안으로 좁힌다 — 공용으로 분류된 집 와이파이에서도 그대로 동작한다.
+BACKEND_FIREWALL_PROFILE = "any"
+BACKEND_FIREWALL_REMOTE_IP = "LocalSubnet"
+BACKEND_FIREWALL_PROFILES = BACKEND_FIREWALL_PROFILE  # (호환) v1.6.5 이름
 
 IS_WINDOWS = os.name == "nt"
 
@@ -4662,13 +4675,30 @@ def backend_firewall_rule_name(port: object = BACKEND_DEFAULT_PORT) -> str:
 
 
 def backend_firewall_command(port: object = BACKEND_DEFAULT_PORT) -> str:
-    """관리자 명령 프롬프트에 붙여넣을 방화벽 허용 명령 한 줄."""
+    """관리자 명령 프롬프트에 붙여넣을 방화벽 허용 명령 한 줄 (v1.6.6).
+
+    `profile=any` — 공용(Public)으로 분류된 와이파이에서도 규칙이 적용된다.
+    `remoteip=LocalSubnet` — 같은 와이파이(로컬 서브넷) 안에서만 열려 노출 범위는 좁다.
+    """
     number = normalize_backend_port(port)
     return (
         "netsh advfirewall firewall add rule "
         f'name="{backend_firewall_rule_name(number)}" dir=in action=allow protocol=TCP '
-        f"localport={number} profile={BACKEND_FIREWALL_PROFILES}"
+        f"localport={number} profile={BACKEND_FIREWALL_PROFILE} remoteip={BACKEND_FIREWALL_REMOTE_IP}"
     )
+
+
+def backend_firewall_delete_command(port: object = BACKEND_DEFAULT_PORT) -> str:
+    """같은 이름의 예전 규칙을 지우는 명령 (v1.6.5 사용자에게 이미 생긴 규칙)."""
+    return f'netsh advfirewall firewall delete rule name="{backend_firewall_rule_name(port)}"'
+
+
+def backend_firewall_replace_command(port: object = BACKEND_DEFAULT_PORT) -> str:
+    """예전 규칙(개인·도메인 전용)을 지우고 새 규칙으로 바꾸는 명령 — UAC 는 한 번만.
+
+    관리자 권한 창 하나에서 두 명령을 이어서 실행한다 (`&`).
+    """
+    return f"{backend_firewall_delete_command(port)} & {backend_firewall_command(port)}"
 
 
 def backend_firewall_show_command_text(port: object = BACKEND_DEFAULT_PORT) -> str:
@@ -4694,6 +4724,107 @@ def parse_firewall_rule_output(text: str, rule_name: str = "") -> bool:
     if not name:
         return False
     return name.lower() in lowered
+
+
+# 프로필 이름 — 한글·영문 netsh 출력을 같은 값으로 모은다 (v1.6.6).
+_FIREWALL_PROFILE_TOKENS = {
+    "any": "any",
+    "all": "any",
+    "모든": "any",
+    "private": "private",
+    "개인": "private",
+    "domain": "domain",
+    "도메인": "domain",
+    "public": "public",
+    "공용": "public",
+}
+_FIREWALL_PROFILE_KEYS = ("profiles", "profile", "프로파일")
+_FIREWALL_PROFILE_ORDER = ("domain", "private", "public")
+
+
+def _normalize_firewall_profile_value(value: object) -> str:
+    """'개인, 도메인' · 'Private,Domain' · 'Any' 같은 값을 'private,domain' / 'any' 로."""
+    tokens: list[str] = []
+    for raw in re.split(r"[,/&]+|\s+", str(value or "").strip().lower()):
+        mapped = _FIREWALL_PROFILE_TOKENS.get(raw.strip())
+        if mapped and mapped not in tokens:
+            tokens.append(mapped)
+    if "any" in tokens:
+        return "any"
+    return ",".join(tokens)
+
+
+def parse_firewall_rule_profile(text: str, rule_name: str = "") -> str:
+    """`netsh advfirewall firewall show rule` 출력에서 그 규칙의 `Profiles:` 값을 읽는다.
+
+    한글 윈도우는 '프로파일: 개인, 도메인', 영문 윈도우는 'Profiles: Private,Domain'.
+    규칙이 없으면 빈 문자열 — 'any' 와 구분해야 예전 규칙을 다시 만들 수 있다 (v1.6.6).
+    """
+    body = str(text or "")
+    name = str(rule_name or "").strip()
+    if not body.strip() or not parse_firewall_rule_output(body, name):
+        return ""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if ":" not in stripped:
+            continue
+        key, _sep, value = stripped.partition(":")
+        if key.strip().lower() not in _FIREWALL_PROFILE_KEYS:
+            continue
+        profile = _normalize_firewall_profile_value(value)
+        if profile:
+            return profile
+    return ""
+
+
+def describe_firewall_profile(profile: object) -> str:
+    """'private,domain' → '개인·도메인', 'any' → '모든 프로필' (로그 문구용)."""
+    tokens = [item for item in str(profile or "").split(",") if item]
+    if not tokens:
+        return "확인하지 못함"
+    if "any" in tokens:
+        return "모든 프로필"
+    labels = {"domain": "도메인", "private": "개인", "public": "공용"}
+    return "·".join(labels.get(item, item) for item in tokens)
+
+
+@dataclass(frozen=True)
+class FirewallRuleState:
+    """`netsh … show rule` 한 번의 결과 — 규칙이 있는지, 있으면 어떤 프로필인지 (v1.6.6)."""
+
+    present: bool = False
+    profile: str = ""  # 'any' · 'private,domain' · ''(읽지 못함)
+
+
+def backend_firewall_rule_state(
+    port: object = BACKEND_DEFAULT_PORT,
+    *,
+    runner: Optional[Callable[[str], object]] = None,
+    timeout: float = BACKEND_FIREWALL_SHOW_TIMEOUT,
+) -> FirewallRuleState:
+    """그 포트의 인바운드 규칙 유무와 프로필을 한 번의 `show rule` 로 읽는다.
+
+    runner(command) 는 (종료 코드, 출력) 또는 출력 문자열을 돌려주면 된다 (테스트용).
+    """
+    number = normalize_backend_port(port)
+    name = backend_firewall_rule_name(number)
+    command = backend_firewall_show_command_text(number)
+    if runner is not None:
+        result = runner(command)
+        text = str(result[1] or "") if isinstance(result, tuple) else str(result or "")
+    else:
+        try:
+            proc = subprocess.run(
+                command,
+                timeout=timeout,
+                **popen_kwargs(),  # type: ignore[arg-type]
+            )
+        except (OSError, subprocess.SubprocessError):
+            return FirewallRuleState(False, "")
+        text = (proc.stdout or "") + (proc.stderr or "")
+    if not parse_firewall_rule_output(text, name):
+        return FirewallRuleState(False, "")
+    return FirewallRuleState(True, parse_firewall_rule_profile(text, name))
 
 
 def backend_firewall_rule_exists(
@@ -4782,12 +4913,17 @@ def ensure_backend_firewall(
     enabled: bool = True,
     os_name: Optional[str] = None,
     exists: Optional[Callable[[], bool]] = None,
+    state: Optional[Callable[[], object]] = None,
     added: Optional[Callable[[str], tuple[bool, str]]] = None,
 ) -> FirewallOutcome:
-    """[🖥️ PC 서버 켜기] 직전에 부른다 — 규칙이 없을 때만 UAC 를 띄운다.
+    """[🖥️ PC 서버 켜기] 직전에 부른다 — 규칙이 없거나 프로필이 틀릴 때만 UAC 를 띄운다.
+
+    v1.6.6 — v1.6.5 사용자에게 이미 생긴 `profile=private,domain` 규칙은
+    공용으로 분류된 와이파이에서 무시되므로, 같은 이름 규칙을 **지우고 새로 추가**한다
+    (삭제+추가를 한 줄로 묶어 UAC 는 한 번만 뜬다). 이미 `Any` 면 조용히 통과한다.
 
     사용자가 UAC 를 취소해도 예외를 던지지 않는다 (서버는 그대로 켜고,
-    복사할 명령 한 줄을 남겨 사용자가 직접 열 수 있게 한다).
+    복사할 명령 한 줄을 남기면 사용자가 직접 열 수 있게 한다).
     """
     number = normalize_backend_port(port)
     name = backend_firewall_rule_name(number)
@@ -4801,19 +4937,33 @@ def ensure_backend_firewall(
         return FirewallOutcome(
             "unsupported", False, "윈도우에서만 방화벽 규칙을 자동으로 확인·추가합니다.", number, command, name
         )
+    error_text = ""
     try:
-        present = exists() if exists is not None else backend_firewall_rule_exists(number)
+        if state is not None:
+            current = _as_firewall_rule_state(state())
+        elif exists is not None:
+            current = FirewallRuleState(bool(exists()), "")
+        else:
+            current = backend_firewall_rule_state(number)
     except Exception as exc:  # pragma: no cover - netsh 실행 실패
-        present = False
+        current = FirewallRuleState(False, "")
         error_text = str(exc)
-    else:
-        error_text = ""
-    if present:
+    if current.present and current.profile in ("", "any"):
+        # 프로필을 읽지 못한 경우('')는 예전처럼 조용히 통과한다 — 괜한 UAC 를 띄우지 않는다.
+        detail = f" · {describe_firewall_profile(current.profile)}" if current.profile else ""
         return FirewallOutcome(
-            "exists", True, f"이미 허용 규칙이 있습니다 (규칙 이름: {name}) — UAC 를 다시 띄우지 않습니다.", number, command, name
+            "exists",
+            True,
+            f"이미 허용 규칙이 있습니다 (규칙 이름: {name}{detail}) — UAC 를 다시 띄우지 않습니다.",
+            number,
+            command,
+            name,
         )
     if error_text:
         return FirewallOutcome("error", False, f"방화벽 규칙을 확인하지 못했습니다: {error_text}", number, command, name)
+    target = "updated" if current.present else "added"
+    if current.present:
+        command = backend_firewall_replace_command(number)
     try:
         if added is not None:
             ok, message = added(command)
@@ -4822,6 +4972,16 @@ def ensure_backend_firewall(
     except Exception as exc:  # pragma: no cover - UAC 실행 실패
         ok, message = False, str(exc)
     if ok:
+        if target == "updated":
+            detail = describe_firewall_profile(current.profile)
+            return FirewallOutcome(
+                "updated",
+                True,
+                f"예전 규칙({detail})을 지우고 모든 프로필 · 같은 서브넷 규칙으로 바꿨습니다.",
+                number,
+                command,
+                name,
+            )
         return FirewallOutcome(
             "added", True, message or "방화벽 규칙을 추가했습니다.", number, command, name
         )
@@ -4830,14 +4990,37 @@ def ensure_backend_firewall(
     )
 
 
+def _as_firewall_rule_state(value: object) -> FirewallRuleState:
+    """state() 가 FirewallRuleState · (present, profile) · bool 중 무엇을 돌려줘도 받는다."""
+    if isinstance(value, FirewallRuleState):
+        return value
+    if isinstance(value, tuple):
+        present = bool(value[0]) if value else False
+        profile = str(value[1] or "") if len(value) > 1 else ""
+        return FirewallRuleState(present, profile)
+    return FirewallRuleState(bool(value), "")
+
+
+
 def firewall_log_lines(outcome: FirewallOutcome) -> list[tuple[str, str]]:
     """방화벽 결과를 작업 로그 줄 (문구, 스타일) 로 바꾼다."""
     number = outcome.port
     if outcome.status == "exists":
         return [(f"🛡️ 방화벽: TCP {number} 인바운드 허용 규칙이 이미 있습니다 — UAC 없이 넘어갑니다.", "info")]
+    if outcome.status == "updated":
+        return [
+            (
+                f"🛡️ 방화벽: {outcome.message} (TCP {number}) — 이제 집 와이파이가 '공용'으로 분류돼 있어도 폰이 접속됩니다.",
+                "ok",
+            )
+        ]
     if outcome.status == "added":
         return [
-            (f"🛡️ 방화벽: TCP {number} 인바운드 허용 규칙을 관리자 권한으로 추가했습니다 — 다음에 서버를 켜면 규칙이 확인됩니다.", "ok")
+            (
+                f"🛡️ 방화벽: TCP {number} 인바운드 허용 규칙을 관리자 권한으로 추가했습니다 "
+                "(모든 프로필 · 같은 서브넷) — 다음에 서버를 켜면 규칙이 확인됩니다.",
+                "ok",
+            )
         ]
     if outcome.status == "disabled":
         return [
@@ -5171,6 +5354,61 @@ def port_accepts_connections(host: str, port: object, timeout: float = 0.6) -> b
         return False
 
 
+def parse_current_firewall_profile(text: str) -> str:
+    """`netsh advfirewall show currentprofile` 출력에서 지금 활성인 네트워크 프로필을 뽑는다.
+
+    한글 윈도우는 '개인 프로필 설정:' · '공용 프로필 설정:', 영문은
+    'Private Profile Settings:' · 'Public Profile Settings:' 를 돌려준다 —
+    출력에 나온 프로필 머리줄이 곥 지금 붙어 있는 네트워크다 (v1.6.6).
+    """
+    body = str(text or "")
+    found: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        lowered = stripped.lower()
+        if "프로필 설정" not in stripped and "profile settings" not in lowered:
+            continue
+        for name, markers in (
+            ("domain", ("\ub3c4\uba54\uc778", "domain")),
+            ("private", ("\uac1c\uc778", "private")),
+            ("public", ("\uacf5\uc6a9", "public")),
+        ):
+            for marker in markers:
+                if (marker in stripped) or (marker in lowered and marker.isascii()):
+                    if name not in found:
+                        found.append(name)
+                    break
+    found.sort(key=lambda item: _FIREWALL_PROFILE_ORDER.index(item) if item in _FIREWALL_PROFILE_ORDER else 99)
+    return ",".join(found)
+
+
+def current_firewall_profile(
+    *,
+    runner: Optional[Callable[[str], object]] = None,
+    timeout: float = 8.0,
+) -> str:
+    """지금 윈도우 방화벽이 쓰는 네트워크 프로필 ('public' · 'private,domain' …).
+
+    관리자 권한이 필요 없다(`show` 만 한다). 읽지 못하면 빈 문자열.
+    """
+    command = "netsh advfirewall show currentprofile"
+    if runner is not None:
+        result = runner(command)
+        text = str(result[1] or "") if isinstance(result, tuple) else str(result or "")
+        return parse_current_firewall_profile(text)
+    try:
+        proc = subprocess.run(
+            command,
+            timeout=timeout,
+            **popen_kwargs(),  # type: ignore[arg-type]
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return parse_current_firewall_profile((proc.stdout or "") + (proc.stderr or ""))
+
+
 def backend_diagnosis_lines(
     port: object = BACKEND_DEFAULT_PORT,
     *,
@@ -5178,8 +5416,9 @@ def backend_diagnosis_lines(
     probe: Optional[Callable[[str, int], bool]] = None,
     wait_seconds: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
+    profile_reader: Optional[Callable[[], str]] = None,
 ) -> list[tuple[str, str]]:
-    """서버가 뜬 뒤 '이 PC 안에서' 두 주소를 찔러 보는 진단 로그 (v1.6.5).
+    """서버가 뜬 뒤 '이 PC 안에서' 두 주소를 찔러 보는 진단 로그 (v1.6.5 · 프로필 확인은 v1.6.6).
 
     한계를 분명히 적는다: 이 PC 자신에서 LAN 주소가 열린다고 폰이 연결된다는
     보장은 없다. 다만 127.0.0.1 은 되는데 LAN 주소가 막히면 방화벽 가능성이 크다.
@@ -5207,12 +5446,45 @@ def backend_diagnosis_lines(
         return [
             (f"🩺 진단: 이 PC 안에서는 {local}:{number} · {host}:{number} 모두 응답합니다 (폰 연결까지 보장하지는 않습니다).", "info")
         ]
-    return [
+    # 같은 와이파이 주소가 막혔다 — 지금 윈도우가 이 네트워크를 어떤 프로필로 보는지 남긴다 (v1.6.6).
+    reader = profile_reader or current_firewall_profile
+    try:
+        profile = str(reader() or "")
+    except Exception:  # pragma: no cover - netsh 실행 실패
+        profile = ""
+    lines: list[tuple[str, str]] = [
         (f"🩺 진단: {local}:{number} 는 열렸는데 같은 와이파이 주소 {host}:{number} 연결이 실패했습니다 — 방화벽이 막고 있을 가능성이 큽니다.", "warn"),
-        ("   ↳ [🖥️ PC 서버 켜기]를 다시 누르면(UAC 자동 허용) 규칙을 다시 확인합니다.", "warn"),
-        ("   ↳ 또는 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
-        ("   " + backend_firewall_command(number), "cmd"),
     ]
+    if profile:
+        lines.append(
+            (
+                f"   ↳ 윈도우 방화벽의 지금 네트워크 프로필: {describe_firewall_profile(profile)} "
+                "— v1.6.6 규칙은 모든 프로필(any) + 같은 서브넷(LocalSubnet)이라 "
+                "공용으로 분류돼 있어도 적용됩니다.",
+                "info",
+            )
+        )
+    else:
+        lines.append(
+            (
+                "   ↳ 네트워크 프로필을 읽지 못했습니다 — v1.6.6 규칙은 모든 프로필(any) + 같은 서브넷이라 "
+                "공용으로 분류돼 있어도 적용됩니다.",
+                "info",
+            )
+        )
+    lines.extend(
+        [
+            ("   ↳ [🖥️ PC 서버 켜기]를 다시 누르면(UAC 자동 허용) 규칙을 다시 확인합니다.", "warn"),
+            (
+                "   ↳ 그래도 안 되면 공유기의 'AP 격리(클라이언트 격리)'나 폰이 다른 와이파이(2.4/5GHz·게스트)에 "
+                "붙어 있는지 확인해 주세요.",
+                "warn",
+            ),
+            ("   ↳ 또는 아래 한 줄을 '관리자 명령 프롬프트'에 붙여넣어 주세요:", "warn"),
+            ("   " + backend_firewall_command(number), "cmd"),
+        ]
+    )
+    return lines
 
 
 # ────────────────────────────────────────────────────────────
