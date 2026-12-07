@@ -52,6 +52,15 @@
   분류돼 있어도 폰이 접속됩니다 (노출은 같은 와이파이 안으로 좁힘).
 - v1.6.5 에서 이미 만든 `profile=private,domain` 규칙은 [🖥️ PC 서버 켜기] 때 **지우고 새로 추가**(UAC 1회)합니다.
 
+공유용 APK 는 폴더에 딱 1개, 소스는 제자리에서 (v1.6.8)
+- [📦 공유용 APK 만들기] 로 고른 폴더에는 **완성된 .apk 파일 1개만** 생깁니다.
+  그 폴더에 저장소를 새로 받거나(clone) 빌드 폴더를 만들지 않습니다 — 소스 받기·`flutter build` 는
+  이미 있는 프로젝트 폴더(또는 런처 내부 작업 폴더 `~/pickle-launcher-work`)에서만 합니다.
+- 작업 폴더로 이미 프로젝트가 들어 있는 폴더(예: `...\앱\인사이트`)를 골랐으면 **그 폴더를 그대로 씁니다.**
+  이름이 같지 않아도 안에 이 저장소의 파일(`tools/pickle-launcher`·`runtime.txt`·`app/`,
+  `backend/main.py`+`mobile_app/`, `.git` 의 origin)이 있으면 거기서 git 을 맞추고,
+  그 안에 `insight-now-app` 같은 하위 폴더를 **또 만들지 않습니다.**
+
 포트 중복 방지 · USB 포트 전달 · 콘솔 인코딩 (v1.6.7)
 - [🖥️ PC 서버 켜기] 전에 `127.0.0.1:{port}` 에 **실제로 연결해 보고**, 이미 그 포트에서 서버가
   돌고 있으면(`/health` 가 200) **새 uvicorn 을 띄우지 않고 기존 서버를 그대로 씁니다** —
@@ -119,7 +128,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.7"
+APP_VERSION = "1.6.8"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -522,19 +531,141 @@ def same_repo_url(remote: str, slug: str) -> bool:
     return text.endswith("/" + target) or text.endswith(":" + target)
 
 
+# ── 저장소 폴더 판별 (v1.6.8) ────────────────────────────────
+#
+#  예전에는 사용자가 고른 폴더가 **Git 저장소(.git)일 때만** 그 폴더를 그대로 썼기 때문에,
+#  이미 프로젝트 파일이 들어 있는 폴더(예: `...\한컴\앱\인사이트`)를 작업 폴더로 골라도
+#  그 안에 `insight-now-app` 폴더를 **또 하나 만들고** 거기에 통째로 받아 버렸다.
+#  이제는 ① .git 이 없어도 프로젝트 파일이 있으면 그 폴더를 그대로 쓰고,
+#  ② 작업 폴더 안에 이미 받아 둔 이 저장소 폴더(이름이 달라도)가 있으면 그것을 쓴다.
+
+REPO_ROOT_MARKERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    # 이 저장소에만 있는 파일 조합 — 폴더 이름이 달라도 알아본다.
+    "kinam80/insight-now-app": (
+        ("runtime.txt", "app"),
+        ("insight_now_app/pubspec.yaml",),
+        ("tools/pickle-launcher/pickle_launcher.py",),
+    ),
+    "kinam80/ai-novel-st": (
+        ("backend/main.py", "mobile_app/pubspec.yaml"),
+    ),
+}
+
+
+def repo_markers(slug: str) -> tuple[tuple[str, ...], ...]:
+    """저장소를 알아보는 파일 조합 (모르는 저장소면 빈 값)."""
+    return REPO_ROOT_MARKERS.get((slug or "").strip().lower(), ())
+
+
+def has_repo_markers(folder: Path | str, slug: str) -> bool:
+    """이 폴더 안에 그 저장소의 고유한 파일 조합이 있는가."""
+    base = Path(folder)
+    groups = repo_markers(slug)
+    if not groups or not base.is_dir():
+        return False
+    try:
+        return any(all((base / part).exists() for part in group) for group in groups)
+    except OSError:  # pragma: no cover - 접근 불가 폴더
+        return False
+
+
+def looks_like_repo_root(folder: Path | str, slug: str = "") -> bool:
+    """이 폴더가 이미 받아 둔 프로젝트 폴더인가 (그 저장소 기준).
+
+    .git 이 있거나, 안에 Flutter 앱이 있거나, 그 저장소의 고유 파일 조합이 있으면 참.
+    (예: `인사이트` 폴더에 `runtime.txt` + `app/` 만 남아 있어도 프로젝트로 본다)
+    """
+    base = Path(folder)
+    if not base.is_dir():
+        return False
+    if is_git_repo(base):
+        return True
+    if looks_like_flutter_app(base):
+        return True
+    if slug and has_repo_markers(base, slug):
+        return True
+    return not slug and any(
+        all((base / part).exists() for part in group)
+        for groups in REPO_ROOT_MARKERS.values()
+        for group in groups
+    )
+
+
+def same_repo_folder_name(folder_name: str, repo_name: str) -> bool:
+    """폴더 이름이 저장소 이름과 같은가 (`insight-now-app` == `Insight Now App`)."""
+    def norm(text: object) -> str:
+        return re.sub(r"[^0-9a-z가-힣]", "", str(text or "").lower())
+
+    left, right = norm(folder_name), norm(repo_name)
+    return bool(left) and left == right
+
+
+def find_existing_repo_folder(base: Path | str, slug: str) -> Optional[Path]:
+    """작업 폴더 안에 이미 받아 둔 이 저장소 폴더를 찾는다 (이름이 달라도).
+
+    ① origin 주소가 이 저장소를 가리키는 폴더
+    ② 이름이 같은 폴더
+    ③ 이 저장소의 고유 파일 조합(tools/pickle-launcher 등)이 있는 폴더
+    """
+    root = Path(base)
+    if not root.is_dir():
+        return None
+    name = slug.split("/")[-1]
+    try:
+        children = sorted(
+            (child for child in root.iterdir() if child.is_dir() and not child.name.startswith(".")),
+            key=lambda child: child.name.lower(),
+        )
+    except OSError:  # pragma: no cover - 접근 불가 폴더
+        return None
+
+    for child in children:
+        if is_git_repo(child) and same_repo_url(git_origin_url(child), slug):
+            return child
+    for child in children:
+        if same_repo_folder_name(child.name, name):
+            return child
+    marked = [child for child in children if has_repo_markers(child, slug)]
+    if len(marked) == 1:
+        return marked[0]
+    if marked:
+        # 여러 개면 가장 최근에 건드린 폴더를 쓴다 (백업 사본보다 실제 작업 폴더)
+        try:
+            return max(marked, key=lambda child: child.stat().st_mtime)
+        except OSError:  # pragma: no cover - 접근 불가 폴더
+            return marked[0]
+    return None
+
+
 def repo_dir(work_dir: Path | str, slug: str) -> Path:
     """저장소가 놓일 폴더 (예: C:\\dev\\insight-now-app).
 
     사용자가 고른 폴더가 이미 그 저장소 자체(예: C:\\dev\\insight-now-app)라면
     그 폴더를 그대로 쓴다. 안에 같은 이름의 폴더를 또 만들지 않는다.
+    v1.6.8 — .git 이 없어도 프로젝트 파일이 있으면 그 폴더를 그대로 쓰고,
+    작업 폴더 안에 이미 받아 둔 이 저장소 폴더가 있으면 이름이 달라도 그것을 쓴다.
     """
     base = Path(work_dir).expanduser()
     name = slug.split("/")[-1]
     if is_git_repo(base):
         remote = git_origin_url(base)
-        if same_repo_url(remote, slug) or (not remote and base.name.lower() == name.lower()):
+        if same_repo_url(remote, slug) or (not remote and same_repo_folder_name(base.name, name)):
             return base
-    return base / name
+        # 다른 저장소 폴더 — 그 저장소 파일을 건드리지 않도록 안쪽에 받는다
+        return base / name
+
+    if looks_like_repo_root(base, slug):
+        # 이미 이 프로젝트 파일이 들어 있는 폴더 — 하위 폴더를 또 만들지 않는다
+        return base
+
+    direct = base / name
+    if direct.exists() and (is_git_repo(direct) or looks_like_repo_root(direct, slug)):
+        return direct
+
+    sibling = find_existing_repo_folder(base, slug)
+    if sibling is not None and not same_folder(sibling, direct):
+        return sibling
+    return direct
 
 
 
@@ -891,6 +1022,9 @@ class Step:
     open_server: bool = True  # 주소가 확인되면 브라우저까지 열지 (flutter 는 직접 연다)
     # 직접 입력한 저장소(kind="custom")는 저장소를 받은 뒤에 Flutter 폴더가 정해진다 (v1.6.3)
     cwd_from_repo: str = ""  # 저장소 slug — 실행 시점에 그 안 Flutter 앱 폴더를 찾아 cwd 로 쓴다
+    # v1.6.8 — cwd_from_repo 를 찾을 기준 폴더 (비우면 작업 폴더).
+    # 공유용 APK 는 내보낼 폴더 대신 런처 작업 폴더에서 빌드할 수 있다.
+    repo_root: str = ""
     # v1.6.4 — 로컬 백엔드 서버
     skip_if_file: str = ""  # 이 파일이 이미 있으면 이 작업을 건넌다 (예: .venv 파이썬 — 매번 pip install 방지)
     phone_hint: bool = False  # 서버가 뜬 뒤 폰에서 접속할 주소를 로그에 알린다
@@ -1141,6 +1275,61 @@ def export_dir_from(value: object = "") -> Path:
     """설정에 저장한 내보낼 폴더 (비어 있으면 바탕화면)."""
     text = str(value or "").strip()
     return expand_path(text) if text else default_export_dir()
+
+
+INTERNAL_WORK_DIR_NAME = "pickle-launcher-work"
+"""내보낼 폴더가 작업 폴더와 같을 때 소스를 받아 둘 런처 내부 폴더 (v1.6.8)."""
+
+
+def internal_work_dir() -> Path:
+    """런처가 혼자 쓰는 작업 폴더 (예: C:\\Users\\me\\pickle-launcher-work)."""
+    return Path.home() / INTERNAL_WORK_DIR_NAME
+
+
+def _compare_path(path: Path | str) -> str:
+    """폴더 비교용 경로 문자열 (절대경로·대소문자 정리, 없는 경로도 됨)."""
+    try:
+        text = os.path.abspath(os.path.expanduser(str(path)))
+    except (OSError, ValueError):  # pragma: no cover - 이상한 경로
+        text = str(path)
+    return os.path.normcase(text).rstrip("\\/")
+
+
+def same_folder(left: Path | str, right: Path | str) -> bool:
+    """두 경로가 같은 폴더를 가리키는가."""
+    return _compare_path(left) == _compare_path(right)
+
+
+def is_inside(child: Path | str, parent: Path | str) -> bool:
+    """child 가 parent 안(또는 같음)인가."""
+    child_text, parent_text = _compare_path(child), _compare_path(parent)
+    if not child_text or not parent_text:
+        return False
+    return child_text == parent_text or child_text.startswith(parent_text + os.sep)
+
+
+def export_build_dir(
+    spec: "RepoSpec", work_dir: Path | str, folder: Path | str
+) -> tuple[Path, bool]:
+    """공유용 APK 를 빌드할 폴더 — 내보낼 폴더 안에는 소스를 받지 않는다 (v1.6.8).
+
+    돌려주는 값: (빌드 기준 폴더, 런처 내부 폴더로 비켜 갔는지)
+
+    · 내보낼 폴더가 이미 프로젝트 폴더(또는 그 위)면: 원래대로 그 폴더의 프로젝트를 쓴다.
+      (이미 있던 파일을 새로 받는 것이 아니므로 폴더에 소스가 쌓이지 않는다)
+    · 내보낼 폴더 안에 저장소를 **새로 받게 되는** 경우에만 런처 내부 작업 폴더로 비켜 간다.
+      그래서 사용자가 고른 폴더에는 `앱이름_날짜_시간.apk` 한 개만 생긴다.
+    """
+    base = Path(work_dir).expanduser()
+    dest = repo_dir(base, spec.slug)
+    target = Path(folder).expanduser()
+    overlaps = same_folder(target, dest) or is_inside(dest, target)
+    if not overlaps:
+        return base, False
+    if is_git_repo(dest) or looks_like_repo_root(dest, spec.slug):
+        # 이미 그 자리에 프로젝트가 있다 — 새로 받지 않고 git 만 최신으로 맞춘다
+        return base, False
+    return internal_work_dir(), True
 
 
 def apk_export_name(label: object = "", slug: object = "", when: Optional[float] = None) -> str:
@@ -1651,18 +1840,35 @@ def build_export_steps(
             f"'{spec.label}' 은(는) 안드로이드 APK 를 만드는 프로젝트가 아닙니다.\n"
             "Flutter 앱(insight-now-app · ai-novel-st)에서만 [📦 공유용 APK 만들기]를 쓸 수 있습니다."
         )
-    found = flutter_project_in_repo(work_dir, spec.slug)
-    if found is None and repo_dir(work_dir, spec.slug).is_dir() and not spec.supports_android:
+    folder = export_dir_from(export_dir)
+    name = export_name or apk_export_name(spec.label, spec.slug)
+    # v1.6.8 — 내보낼 폴더 안에는 소스를 받지 않는다 (원래 있던 프로젝트 폴더는 그대로 쓴다)
+    build_dir, moved = export_build_dir(spec, work_dir, folder)
+
+    found = flutter_project_in_repo(build_dir, spec.slug)
+    if found is None and repo_dir(build_dir, spec.slug).is_dir() and not spec.supports_android:
         raise LauncherError(FLUTTER_NOT_FOUND_MESSAGE.format(slug=spec.slug))
     dynamic = not spec.supports_android
-    project = found or project_path(spec, work_dir)
+    project = found or project_path(spec, build_dir)
     cwd = "" if dynamic else str(project)
     cwd_from_repo = spec.slug if dynamic else ""
     apk = APK_PLACEHOLDER if dynamic else str(apk_path(project))
-    folder = export_dir_from(export_dir)
-    name = export_name or apk_export_name(spec.label, spec.slug)
+    repo_root = str(build_dir) if dynamic else ""
+    repo_here = repo_dir(build_dir, spec.slug)
 
-    steps = build_sync_steps(spec.slug, work_dir)
+    steps = build_sync_steps(spec.slug, build_dir)
+    if moved:
+        steps.insert(
+            0,
+            Step(
+                kind="note",
+                title="빌드는 런처 작업 폴더에서",
+                note=(
+                    f"내보낼 폴더 '{folder}' 에는 APK 파일만 저장합니다.\n"
+                    f"소스 받기·빌드는 런처 작업 폴더 '{repo_here}' 에서 합니다."
+                ),
+            ),
+        )
     steps.extend(
         [
             Step(
@@ -1679,6 +1885,7 @@ def build_export_steps(
                 args=["flutter", "clean"],
                 cwd=cwd,
                 cwd_from_repo=cwd_from_repo,
+                repo_root=repo_root,
                 allow_failure=True,
             ),
             Step(
@@ -1687,6 +1894,7 @@ def build_export_steps(
                 args=["flutter", "pub", "get"],
                 cwd=cwd,
                 cwd_from_repo=cwd_from_repo,
+                repo_root=repo_root,
             ),
             Step(
                 kind="cmd",
@@ -1694,6 +1902,7 @@ def build_export_steps(
                 args=["flutter", "build", "apk", "--release"],
                 cwd=cwd,
                 cwd_from_repo=cwd_from_repo,
+                repo_root=repo_root,
                 hint=(
                     "Android SDK·Java 가 필요합니다. 터미널에서 'flutter doctor' 를 실행해 "
                     "빨간 X 항목을 먼저 해결해 주세요."
@@ -1705,6 +1914,7 @@ def build_export_steps(
                 args=[apk],
                 cwd=cwd,
                 cwd_from_repo=cwd_from_repo,
+                repo_root=repo_root,
                 export_dir=str(folder),
                 export_name=name,
                 telegram=bool(telegram),
@@ -2262,7 +2472,8 @@ class TaskRunner(threading.Thread):
         """
         if not step.cwd_from_repo:
             return step.cwd or str(self.base_dir)
-        found = flutter_project_in_repo(self.base_dir, step.cwd_from_repo)
+        root = step.repo_root or str(self.base_dir)
+        found = flutter_project_in_repo(root, step.cwd_from_repo)
         if found is None:
             raise LauncherError(FLUTTER_NOT_FOUND_MESSAGE.format(slug=step.cwd_from_repo))
         return str(found)

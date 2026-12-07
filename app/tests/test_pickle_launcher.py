@@ -6089,7 +6089,7 @@ class VersionProc:
 
 def test_backend_port_state_uses_health_to_tell_our_server_from_another_program():
     """포트가 열려 있어도 /health 가 200 이면 '우리 서버', 아니면 '다른 프로그램' (v1.6.7)."""
-    assert str(pl.APP_VERSION) == "1.6.7"
+    assert str(pl.APP_VERSION) == "1.6.8"
     assert pl.backend_port_state(8000, listen=lambda _p: False) == pl.BACKEND_PORT_FREE
 
     seen: list[str] = []
@@ -6413,3 +6413,173 @@ def test_reused_backend_server_still_checks_the_firewall_rule(monkeypatch, tmp_p
     logs = [payload[0] for kind, payload in events if kind == "log"]
     assert any("방화벽: TCP 8000" in line for line in logs)
     assert any("📱 폰에서 접속: http://192.168.0.17:8000" in line for line in logs)
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.8 — 공유용 APK 는 내보낼 폴더에 딱 1개 · 작업 폴더를 두 번 만들지 않는다
+# ──────────────────────────────────────────────────────────────
+
+
+def _repo_root_copy(root: Path) -> Path:
+    """이미 받아 둔 insight-now-app 저장소 모양 ( .git 없이 파일만 있는 사본 )."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "runtime.txt").write_text("python-3.12\n", encoding="utf-8")
+    (root / "app").mkdir(exist_ok=True)
+    (root / "app" / "main.py").write_text("from fastapi import FastAPI\n", encoding="utf-8")
+    _flutter_app(root / "insight_now_app")
+    return root
+
+
+def test_repo_dir_keeps_the_chosen_folder_that_already_has_the_project(tmp_path):
+    """작업 폴더로 이미 프로젝트가 들어 있는 폴더를 골랐으면 그 폴더를 그대로 쓴다 (v1.6.8)."""
+    root = _repo_root_copy(tmp_path / "한컴" / "앱" / "인사이트")
+    assert pl.repo_dir(root, "Kinam80/insight-now-app") == root
+    # 안쪽에 insight-now-app 폴더를 또 만들지 않는다
+    assert not (root / "insight-now-app").exists()
+
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+    assert pl.project_path(spec, root) == root / "insight_now_app"
+
+    steps = pl.build_sync_steps("Kinam80/insight-now-app", root)
+    assert steps[0].args == ["git", "init", str(root)]
+    assert not any("clone" in step.args for step in steps)
+    assert all(str(root / "insight-now-app") not in step.args for step in steps)
+
+
+def test_repo_dir_reuses_an_existing_project_folder_with_another_name(tmp_path):
+    """작업 폴더 안에 이미 받아 둔 저장소 폴더가 있으면 이름이 달라도 그것을 쓴다 (v1.6.8)."""
+    work = tmp_path / "한컴" / "앱"
+    root = _repo_root_copy(work / "인사이트")
+    assert pl.repo_dir(work, "Kinam80/insight-now-app") == root
+    assert not (work / "insight-now-app").exists()
+
+
+def test_repo_dir_finds_the_flutter_folder_of_an_older_copy(tmp_path):
+    """runtime.txt·tools 가 없어도 insight_now_app/pubspec.yaml 이 있으면 그 저장소 사본이다."""
+    work = tmp_path / "앱"
+    root = work / "인사이트"
+    _flutter_app(root / "insight_now_app")
+    assert pl.repo_dir(work, "Kinam80/insight-now-app") == root
+
+
+def test_repo_dir_does_not_reuse_an_unrelated_folder(tmp_path):
+    """관계없는 폴더는 건드리지 않고 예전처럼 작업 폴더 안에 새로 받는다 (v1.6.8)."""
+    work = tmp_path / "앱"
+    unrelated = work / "사진"
+    unrelated.mkdir(parents=True)
+    (unrelated / "note.txt").write_text("사진 보관함", encoding="utf-8")
+    assert pl.repo_dir(work, "Kinam80/insight-now-app") == work / "insight-now-app"
+
+
+def test_repo_dir_keeps_using_the_folder_it_already_cloned(tmp_path):
+    """예전에 이미 받아 둔 같은 이름의 저장소는 그대로 쓴다."""
+    work = tmp_path / "앱"
+    folder = work / "insight-now-app"
+    (folder / ".git").mkdir(parents=True)
+    (folder / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://github.com/Kinam80/insight-now-app.git\n', encoding="utf-8"
+    )
+    _repo_root_copy(folder)
+    assert pl.repo_dir(work, "Kinam80/insight-now-app") == folder
+
+
+def test_export_build_dir_never_clones_into_the_export_folder(tmp_path, monkeypatch):
+    """내보낼 폴더에 소스를 받게 되는 경우에는 런처 작업 폴더에서 빌드한다 (v1.6.8)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(pl.Path, "home", classmethod(lambda cls: home))
+    share = tmp_path / "공유APK"
+    share.mkdir()
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+
+    build_dir, moved = pl.export_build_dir(spec, share, share)
+    assert moved is True
+    assert build_dir == home / pl.INTERNAL_WORK_DIR_NAME
+    # 내보낼 폴더는 그대로 비어 있다 — 소스도 빌드 폴더도 생기지 않는다
+    assert list(share.iterdir()) == []
+
+    steps = pl.build_export_steps(spec, share, export_dir=str(share))
+    clone = next(step for step in steps if step.kind == "cmd" and "clone" in step.args)
+    assert clone.args[:3] == ["git", "clone", "--depth"]
+    assert clone.args[-1] == str(home / pl.INTERNAL_WORK_DIR_NAME / "insight-now-app")
+    export = next(step for step in steps if step.kind == "export")
+    assert export.export_dir == str(share)
+    assert any("런처 작업 폴더" in (step.note or "") for step in steps if step.kind == "note")
+
+
+def test_export_build_dir_keeps_the_project_already_in_the_export_folder(tmp_path):
+    """내보낼 폴더가 이미 프로젝트 폴더면 그 자리에서 빌드한다 (새로 받지 않는다) — v1.6.8."""
+    root = _repo_root_copy(tmp_path / "한컴" / "앱" / "인사이트")
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+
+    build_dir, moved = pl.export_build_dir(spec, root, root)
+    assert (build_dir, moved) == (root, False)
+
+    steps = pl.build_export_steps(spec, root, export_dir=str(root))
+    assert not any("clone" in step.args for step in steps)
+    build = next(step for step in steps if "build apk" in step.title)
+    assert build.cwd == str(root / "insight_now_app")
+    # 폴더 안에 하위 저장소 폴더를 만들지 않는다
+    assert not (root / "insight-now-app").exists()
+
+
+def test_export_build_dir_is_unaffected_when_the_folder_is_separate(tmp_path):
+    """내보낼 폴더가 작업 폴더와 별개면 예전과 똑같이 작업 폴더 안에 받는다."""
+    spec = pl.REPO_BY_KEY["insight-now-app"]
+    work = tmp_path / "앱"
+    share = work / "공유APK"
+    share.mkdir(parents=True)
+    build_dir, moved = pl.export_build_dir(spec, work, share)
+    assert (build_dir, moved) == (work, False)
+    steps = pl.build_export_steps(spec, work, export_dir=str(share))
+    clone = steps[0]
+    assert clone.args[-1] == str(work / "insight-now-app")
+    assert not pl.is_inside(clone.args[-1], share)
+
+
+def test_export_folder_ends_up_with_only_the_apk(tmp_path, monkeypatch):
+    """빌드 트리가 다른 곳에 있어도 지정 폴더에는 .apk 파일 하나만 생긴다 (v1.6.8)."""
+    monkeypatch.setattr(pl, "reveal_in_folder", lambda path: None)
+    build = tmp_path / "pickle-launcher-work" / "insight-now-app" / "insight_now_app"
+    apk = pl.apk_path(build)
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"PK\x03\x04apk")
+    share = tmp_path / "공유APK"
+    share.mkdir()
+
+    step = pl.Step(
+        kind="export",
+        title="인사이트 나우 앱",
+        args=[str(apk)],
+        export_dir=str(share),
+        export_name="인사이트_나우_앱_20261207_1400.apk",
+    )
+    runner, _events = _run_steps(tmp_path, [step])
+    assert runner.ok is True
+
+    entries = sorted(share.iterdir())
+    assert [entry.name for entry in entries] == ["인사이트_나우_앱_20261207_1400.apk"]
+    assert all(entry.is_file() and entry.suffix == ".apk" for entry in entries)
+    # 소스·빌드 폴더는 내보낼 폴더에 생기지 않는다
+    assert not (share / "insight_now_app").exists()
+    assert not (share / ".git").exists()
+
+
+def test_export_twice_only_adds_apk_files(tmp_path, monkeypatch):
+    """같은 폴더로 두 번 만들어도 그 폴더에는 .apk 만 늘어난다."""
+    monkeypatch.setattr(pl, "reveal_in_folder", lambda path: None)
+    apk = tmp_path / "out" / "app-release.apk"
+    apk.parent.mkdir(parents=True)
+    apk.write_bytes(b"PK\x03\x04")
+    share = tmp_path / "공유APK"
+
+    for name in ("첫번째_20261207_1400.apk", "두번째_20261207_1405.apk"):
+        step = pl.Step(kind="export", title="앱", args=[str(apk)], export_dir=str(share), export_name=name)
+        runner, _events = _run_steps(tmp_path, [step])
+        assert runner.ok is True
+
+    assert sorted(entry.name for entry in share.iterdir()) == [
+        "두번째_20261207_1405.apk",
+        "첫번째_20261207_1400.apk",
+    ]
+    assert all(entry.is_file() for entry in share.iterdir())
