@@ -265,16 +265,158 @@ def _supabase_client() -> Client:
     return create_client(url, key)
 
 
+# Gemini 키를 담는 환경변수 이름 후보. Render·GitHub Actions 모두 이 두 이름을 씁니다.
+GEMINI_KEY_ENV_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+
+
+def _gemini_api_key() -> tuple[str | None, str | None]:
+    """Gemini 키와 그 키가 들어 있던 환경변수 이름을 돌려줍니다.
+
+    키 값 자체는 로그·응답 어디에도 남기지 않고, 어느 이름으로 들어왔는지만 씁니다.
+    값 앞뒤 공백은 잘라 냅니다(대시보드 붙여넣기 실수 방지).
+    """
+    for name in GEMINI_KEY_ENV_NAMES:
+        value = (os.getenv(name) or "").strip()
+        if value:
+            return name, value
+    return None, None
+
+
+def _import_genai() -> Any:
+    """`google-genai` SDK를 가져옵니다(테스트에서 대체할 수 있게 분리)."""
+    from google import genai
+
+    return genai
+
+
 def _gemini_client() -> Any | None:
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    _, api_key = _gemini_api_key()
     if not api_key:
         return None
     try:
-        from google import genai
+        genai = _import_genai()
 
         return genai.Client(api_key=api_key)
     except Exception:
         return None
+
+
+def _gemini_unavailable_diagnosis() -> dict[str, Any]:
+    """Gemini 클라이언트를 만들지 못한 이유를 구분합니다.
+
+    예전에는 키가 없든 SDK가 없든 초기화가 실패하든 모두 `client_unavailable`
+    하나로 뭉개서, Render 로그만 보고는 무엇을 고쳐야 하는지 알 수 없었습니다
+    (2026-12-07 12:05 장중 브리핑 실패). 이제 실패를 세 가지로 나눕니다.
+
+    - `missing_key`: `GEMINI_API_KEY`·`GOOGLE_API_KEY`가 모두 비어 있음
+    - `sdk_import_failed`: `google-genai` 패키지를 불러오지 못함(미설치·버전 충돌)
+    - `client_init_failed`: 키는 있는데 클라이언트 생성 중 예외
+    """
+    env_name, api_key = _gemini_api_key()
+    info: dict[str, Any] = {
+        "reason": "missing_key",
+        "key_env": env_name,
+        "key_present": bool(api_key),
+        "checked_env": list(GEMINI_KEY_ENV_NAMES),
+    }
+    if not api_key:
+        return info
+    try:
+        genai = _import_genai()
+    except Exception as exc:  # noqa: BLE001 - 원인을 문자열로 남기기 위해 모두 잡습니다.
+        info["reason"] = "sdk_import_failed"
+        info["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return info
+    try:
+        genai.Client(api_key=api_key)
+    except Exception as exc:  # noqa: BLE001
+        info["reason"] = "client_init_failed"
+        info["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return info
+    # 직접 만들면 되는데 `_gemini_client()`가 None을 돌려준 경우(테스트 대체 등).
+    info["reason"] = "unknown"
+    return info
+
+
+def _gemini_diagnosis_hint(info: dict[str, Any]) -> str:
+    """진단 코드를 예약 실행 로그에서 바로 읽을 수 있는 한 줄로 바꿉니다."""
+    reason = str(info.get("reason") or "unknown")
+    if reason == "missing_key":
+        return (
+            "서버에 GEMINI_API_KEY(또는 GOOGLE_API_KEY)가 없습니다"
+            " — 호스팅 대시보드 환경변수에 키를 넣어야 합니다."
+        )
+    if reason == "sdk_import_failed":
+        return (
+            "google-genai 패키지를 불러오지 못했습니다"
+            f" ({info.get('error')}) — requirements.txt 설치 여부를 확인해야 합니다."
+        )
+    if reason == "client_init_failed":
+        return f"키는 있으나 클라이언트 생성이 실패했습니다 ({info.get('error')})."
+    return "클라이언트 생성 경로가 비정상입니다(테스트 대체 여부 확인)."
+
+
+def _gemini_readiness() -> dict[str, Any]:
+    """Gemini 쪽이 지금도 쓸 수 있는 상태인지 키·SDK·클라이언트로 나눠 점검합니다."""
+    env_name, api_key = _gemini_api_key()
+    info: dict[str, Any] = {
+        "key_env": env_name,
+        "key_present": bool(api_key),
+        "sdk": "unchecked",
+        "client": "unchecked",
+        "reason": "missing_key",
+    }
+    if not api_key:
+        info["client"] = "unavailable"
+        return info
+    try:
+        genai = _import_genai()
+        info["sdk"] = "ok"
+    except Exception as exc:  # noqa: BLE001
+        info["sdk"] = "import_failed"
+        info["client"] = "unavailable"
+        info["reason"] = "sdk_import_failed"
+        info["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return info
+    try:
+        genai.Client(api_key=api_key)
+    except Exception as exc:  # noqa: BLE001
+        info["client"] = "init_failed"
+        info["reason"] = "client_init_failed"
+        info["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return info
+    info["client"] = "ok"
+    info["reason"] = "ok"
+    return info
+
+
+READINESS_CACHE_SECONDS = 60.0
+_readiness_cache: dict[str, Any] = {"at": 0.0, "value": None}
+
+
+def provider_readiness(refresh: bool = False) -> dict[str, Any]:
+    """브리핑·뉴스 생성 경로가 실제로 쓸 AI 제공자를 **비밀값 없이** 요약합니다.
+
+    배포 직후 `/api/automation/status`에서 이 값을 읽으면 예약 실행을 기다리지 않고도
+    "키가 없다"와 "SDK가 없다"를 구분할 수 있습니다(문의 코드·존재 여부만 노출).
+    60초 동안은 계산 결과를 재사용합니다.
+    """
+    now = time.time()
+    cached = _readiness_cache.get("value")
+    if (
+        not refresh
+        and cached is not None
+        and now - float(_readiness_cache.get("at") or 0.0) < READINESS_CACHE_SECONDS
+    ):
+        return cached
+    value = {
+        "gemini": _gemini_readiness(),
+        "groq": {"key_present": bool((os.getenv("GROQ_API_KEY") or "").strip())},
+        "report_models": _gemini_model_chain(),
+    }
+    _readiness_cache["at"] = now
+    _readiness_cache["value"] = value
+    return value
 
 
 def _log(message: str) -> None:
@@ -355,8 +497,13 @@ def _generate_with_gemini(prompt: str, diagnostics: dict[str, Any]) -> dict[str,
     models = _gemini_model_chain()
     diagnostics["gemini_models"] = models
     if client is None:
-        diagnostics["errors"]["gemini"] = "client_unavailable"
-        _log("Gemini 클라이언트 없음(GEMINI_API_KEY 미설정 또는 SDK 오류) — Groq 폴백으로 넘어갑니다.")
+        diagnosis = _gemini_unavailable_diagnosis()
+        diagnostics["gemini_client"] = diagnosis
+        diagnostics["errors"]["gemini"] = f"client_unavailable:{diagnosis['reason']}"
+        _log(
+            f"Gemini 클라이언트 없음({diagnosis['reason']}) — "
+            f"{_gemini_diagnosis_hint(diagnosis)} Groq 폴백으로 넘어갑니다."
+        )
         return None
 
     attempts_per_model = _env_int("GEMINI_REPORT_ATTEMPTS_PER_MODEL", 3)
@@ -1244,6 +1391,7 @@ def _ai_report(
         "provider": None,
         "attempts": [],
         "gemini_models": [],
+        "gemini_client": None,
         "groq_status": "not_attempted",
         "errors": {},
         "unverified_numbers": [],
@@ -1489,6 +1637,7 @@ def generate_and_upload_report(
                 "news_items": len(recent_news),
                 "gemini_models": provider_diagnostics.get("gemini_models", []),
                 "gemini_error": provider_diagnostics.get("errors", {}).get("gemini"),
+                "gemini_client": provider_diagnostics.get("gemini_client"),
                 "groq_status": provider_diagnostics.get("groq_status"),
                 "groq_error": provider_diagnostics.get("errors", {}).get("groq"),
                 "attempts": provider_diagnostics.get("attempts", [])[-12:],

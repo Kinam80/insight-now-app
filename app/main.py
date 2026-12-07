@@ -345,8 +345,13 @@ async def get_automation_status():
     """
     from app.database import supabase_admin
     from app.services import automation_status as automation_status_service
+    from app.services.report_generator import provider_readiness
 
-    return automation_status_service.snapshot(automation_status, supabase_admin)
+    result = automation_status_service.snapshot(automation_status, supabase_admin)
+    # 브리핑이 실패했을 때 "키가 없다 / SDK가 없다"를 바로 구분할 수 있게 함께 보여 줍니다.
+    # 비밀값은 담지 않고, 환경변수 이름과 준비 상태 코드만 담습니다.
+    result["providers"] = provider_readiness()
+    return result
 
 
 
