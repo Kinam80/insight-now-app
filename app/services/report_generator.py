@@ -46,6 +46,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+from app.services import gemini_api  # noqa: E402
 from app.services.news_dedup import is_same_story, normalize_title, title_key  # noqa: E402
 
 KST = ZoneInfo("Asia/Seoul")
@@ -206,11 +207,21 @@ load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"))
 # 모델을 바꿔가며 재시도한 뒤 마지막으로 Groq를 시도합니다.
 GEMINI_DEFAULT_FALLBACK_MODELS = (
     "gemini-2.5-flash",
+    "gemini-flash-latest",
     "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
 )
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_DEFAULT_MODEL = "llama-3.3-70b-versatile"
+# 2026-12-08 실측: `llama-3.3-70b-versatile`는 Groq에서 404(모델 없음)가 났고,
+# 사무실 서버 `office-server-v2`가 같은 시각 `openai/gpt-oss-20b`로 정상 응답했습니다.
+# Groq는 모델을 자주 내리므로 위에서부터 시도하고, 404면 다음 모델로 넘어갑니다.
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-20b"
+GROQ_DEFAULT_FALLBACK_MODELS = (
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3.8-27b",
+)
 GROQ_AUTH_ERROR_CODES = {401, 403}
 TRANSIENT_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
 TRANSIENT_ERROR_NAMES = {
@@ -275,123 +286,60 @@ def _gemini_api_key() -> tuple[str | None, str | None]:
     키 값 자체는 로그·응답 어디에도 남기지 않고, 어느 이름으로 들어왔는지만 씁니다.
     값 앞뒤 공백은 잘라 냅니다(대시보드 붙여넣기 실수 방지).
     """
-    for name in GEMINI_KEY_ENV_NAMES:
-        value = (os.getenv(name) or "").strip()
-        if value:
-            return name, value
-    return None, None
+    return gemini_api.api_key()
 
 
-def _import_genai() -> Any:
-    """`google-genai` SDK를 가져옵니다(테스트에서 대체할 수 있게 분리)."""
-    from google import genai
+def _gemini_generate_text(prompt: str, model: str, endpoint: str, api_key: str) -> str:
+    """Gemini 한 번 호출(테스트에서 대체할 수 있게 분리).
 
-    return genai
-
-
-def _gemini_client() -> Any | None:
-    _, api_key = _gemini_api_key()
-    if not api_key:
-        return None
-    try:
-        genai = _import_genai()
-
-        return genai.Client(api_key=api_key)
-    except Exception:
-        return None
+    SDK 대신 v1beta REST를 씁니다. 자세한 이유는 `app/services/gemini_api.py` 참고
+    (2026-12-08 08:05 Render 장전 브리핑이 SDK 호출에서 400·404로 비었습니다).
+    """
+    return gemini_api.generate_text(
+        prompt,
+        api_key=api_key,
+        model=model,
+        endpoint=endpoint,
+        timeout=_env_float("GEMINI_REPORT_TIMEOUT_SECONDS", 120.0),
+        temperature=0.25,
+    )
 
 
-def _gemini_unavailable_diagnosis() -> dict[str, Any]:
-    """Gemini 클라이언트를 만들지 못한 이유를 구분합니다.
+def _gemini_readiness() -> dict[str, Any]:
+    """Gemini 쪽 준비 상태를 비밀값 없이 요약합니다.
 
-    예전에는 키가 없든 SDK가 없든 초기화가 실패하든 모두 `client_unavailable`
-    하나로 뭉개서, Render 로그만 보고는 무엇을 고쳐야 하는지 알 수 없었습니다
-    (2026-12-07 12:05 장중 브리핑 실패). 이제 실패를 세 가지로 나눕니다.
-
-    - `missing_key`: `GEMINI_API_KEY`·`GOOGLE_API_KEY`가 모두 비어 있음
-    - `sdk_import_failed`: `google-genai` 패키지를 불러오지 못함(미설치·버전 충돌)
-    - `client_init_failed`: 키는 있는데 클라이언트 생성 중 예외
+    이제 SDK 설치 여부는 문제가 되지 않으므로, (1) 키가 어느 이름으로 들어왔는지
+    (2) 어떤 종류의 키인지 (3) 어떤 주소를 어떤 순서로 부르는지 (4) 최근 호출
+    결과를 보여 줍니다. 그래서 `/api/automation/status`만 읽어도 "키가 없다"와
+    "키는 있는데 이 주소·모델이 거부한다"를 구분할 수 있습니다.
     """
     env_name, api_key = _gemini_api_key()
     info: dict[str, Any] = {
-        "reason": "missing_key",
         "key_env": env_name,
         "key_present": bool(api_key),
-        "checked_env": list(GEMINI_KEY_ENV_NAMES),
+        "key_kind": gemini_api.key_kind(api_key),
+        "transport": "rest_v1beta",
+        "reason": "ok" if api_key else "missing_key",
+        "endpoints": gemini_api.endpoint_plan(api_key) if api_key else [],
+        "disabled_models": sorted(
+            f"{endpoint}:{model}" for endpoint, model in gemini_api._DISABLED  # noqa: SLF001
+        ),
+        "last_attempts": gemini_api.failure_summary(),
     }
-    if not api_key:
-        return info
-    try:
-        genai = _import_genai()
-    except Exception as exc:  # noqa: BLE001 - 원인을 문자열로 남기기 위해 모두 잡습니다.
-        info["reason"] = "sdk_import_failed"
-        info["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        return info
-    try:
-        genai.Client(api_key=api_key)
-    except Exception as exc:  # noqa: BLE001
-        info["reason"] = "client_init_failed"
-        info["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        return info
-    # 직접 만들면 되는데 `_gemini_client()`가 None을 돌려준 경우(테스트 대체 등).
-    info["reason"] = "unknown"
     return info
 
 
 def _gemini_diagnosis_hint(info: dict[str, Any]) -> str:
-    """진단 코드를 예약 실행 로그에서 바로 읽을 수 있는 한 줄로 바꿉니다."""
-    reason = str(info.get("reason") or "unknown")
-    if reason == "missing_key":
+    """진단 정보를 예약 실행 로그에서 바로 읽을 수 있는 한 줄로 바꿉니다."""
+    if info.get("reason") == "missing_key":
         return (
             "서버에 GEMINI_API_KEY(또는 GOOGLE_API_KEY)가 없습니다"
             " — 호스팅 대시보드 환경변수에 키를 넣어야 합니다."
         )
-    if reason == "sdk_import_failed":
-        return (
-            "google-genai 패키지를 불러오지 못했습니다"
-            f" ({info.get('error')}) — requirements.txt 설치 여부를 확인해야 합니다."
-        )
-    if reason == "client_init_failed":
-        return f"키는 있으나 클라이언트 생성이 실패했습니다 ({info.get('error')})."
-    return "클라이언트 생성 경로가 비정상입니다(테스트 대체 여부 확인)."
-
-
-def _gemini_readiness() -> dict[str, Any]:
-    """Gemini 쪽이 지금도 쓸 수 있는 상태인지 키·SDK·클라이언트로 나눠 점검합니다.
-
-    키가 없어도 SDK 임포트는 확인합니다. 그래야 "키만 넣으면 되는 상황"과
-    "키를 넣어도 패키지가 없어 실패하는 상황"을 구분할 수 있습니다.
-    """
-    env_name, api_key = _gemini_api_key()
-    info: dict[str, Any] = {
-        "key_env": env_name,
-        "key_present": bool(api_key),
-        "sdk": "unchecked",
-        "client": "unchecked",
-        "reason": "missing_key",
-    }
-    try:
-        genai = _import_genai()
-        info["sdk"] = "ok"
-    except Exception as exc:  # noqa: BLE001
-        info["sdk"] = "import_failed"
-        info["client"] = "unavailable"
-        info["reason"] = "sdk_import_failed"
-        info["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
-        return info
-    if not api_key:
-        info["client"] = "unavailable"
-        return info
-    try:
-        genai.Client(api_key=api_key)
-    except Exception as exc:  # noqa: BLE001
-        info["client"] = "init_failed"
-        info["reason"] = "client_init_failed"
-        info["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
-        return info
-    info["client"] = "ok"
-    info["reason"] = "ok"
-    return info
+    kind = info.get("key_kind") or "unknown"
+    attempts = info.get("last_attempts") or []
+    tail = attempts[-1]["outcome"] if attempts else "시도 기록 없음"
+    return f"키 종류={kind}, 마지막 호출 결과={tail}."
 
 
 READINESS_CACHE_SECONDS = 60.0
@@ -402,7 +350,7 @@ def provider_readiness(refresh: bool = False) -> dict[str, Any]:
     """브리핑·뉴스 생성 경로가 실제로 쓸 AI 제공자를 **비밀값 없이** 요약합니다.
 
     배포 직후 `/api/automation/status`에서 이 값을 읽으면 예약 실행을 기다리지 않고도
-    "키가 없다"와 "SDK가 없다"를 구분할 수 있습니다(문의 코드·존재 여부만 노출).
+    "키가 없다"와 "키는 있는데 이 모델·주소가 거부한다"를 구분할 수 있습니다.
     60초 동안은 계산 결과를 재사용합니다.
     """
     now = time.time()
@@ -415,7 +363,10 @@ def provider_readiness(refresh: bool = False) -> dict[str, Any]:
         return cached
     value = {
         "gemini": _gemini_readiness(),
-        "groq": {"key_present": bool((os.getenv("GROQ_API_KEY") or "").strip())},
+        "groq": {
+            "key_present": bool((os.getenv("GROQ_API_KEY") or "").strip()),
+            "models": _groq_model_chain(),
+        },
         "report_models": _gemini_model_chain(),
     }
     _readiness_cache["at"] = now
@@ -465,6 +416,26 @@ def _gemini_model_chain() -> list[str]:
     return chain
 
 
+def _groq_model_chain() -> list[str]:
+    """Groq 모델 후보. 주 모델을 앞에 두고, 404(모델 없음)면 다음으로 넘어갑니다.
+
+    Groq는 예고 없이 모델을 내립니다(2026-12-08 `llama-3.3-70b-versatile` → 404).
+    그래서 한 이름에 매달리지 않고, 사무실 서버에서 실측으로 통한 모델을 잇습니다.
+    """
+    primary = (os.getenv("GROQ_REPORT_MODEL") or "").strip()
+    configured = (os.getenv("GROQ_REPORT_MODELS") or "").strip()
+    extras = (
+        [name.strip() for name in configured.split(",") if name.strip()]
+        if configured
+        else list(GROQ_DEFAULT_FALLBACK_MODELS)
+    )
+    chain: list[str] = []
+    for name in [primary or GROQ_DEFAULT_MODEL, *extras]:
+        if name and name not in chain:
+            chain.append(name)
+    return chain
+
+
 def _exception_status(exc: BaseException) -> int | None:
     """SDK마다 다른 오류 상태 표현(code·status_code·status)을 int로 통일합니다."""
     for attr in ("code", "status_code", "status", "http_status"):
@@ -495,72 +466,115 @@ def _is_transient(exc: BaseException) -> bool:
     return any(hint in text for hint in TRANSIENT_MESSAGE_HINTS)
 
 
+def _gemini_endpoint_level_error(note: str) -> bool:
+    """키·권한 문제인지 판단합니다. 그렇다면 남은 모델을 부르지 않고 주소를 바꿉니다."""
+    markers = ("API_KEY_INVALID", "UNAUTHENTICATED", "PERMISSION_DENIED", "SERVICE_DISABLED")
+    return any(marker in note for marker in markers)
+
+
 def _generate_with_gemini(prompt: str, diagnostics: dict[str, Any]) -> dict[str, str] | None:
-    """Gemini 모델 체인을 돌며 transient 오류는 백오프 재시도합니다."""
-    client = _gemini_client()
+    """Gemini 모델 체인을 돌며 transient 오류는 백오프 재시도합니다.
+
+    키 형식에 따라 주소 순서가 정해지고(`gemini_api.endpoint_plan`), 한 주소에서
+    모든 모델이 실패하면 다음 주소도 시도합니다. 404(모델 없음)는 그 조합을
+    프로세스에서 비활성화해 다음 실행부터는 부르지 않습니다.
+    """
+    env_name, api_key = _gemini_api_key()
     models = _gemini_model_chain()
     diagnostics["gemini_models"] = models
-    if client is None:
-        diagnosis = _gemini_unavailable_diagnosis()
+    if not api_key:
+        diagnosis = _gemini_readiness()
         diagnostics["gemini_client"] = diagnosis
-        diagnostics["errors"]["gemini"] = f"client_unavailable:{diagnosis['reason']}"
+        diagnostics["errors"]["gemini"] = "client_unavailable:missing_key"
         _log(
-            f"Gemini 클라이언트 없음({diagnosis['reason']}) — "
+            f"Gemini 클라이언트 없음(missing_key) — "
             f"{_gemini_diagnosis_hint(diagnosis)} Groq 폴백으로 넘어갑니다."
         )
         return None
 
+    endpoints = gemini_api.endpoint_plan(api_key)
+    diagnostics["gemini_endpoints"] = endpoints
+    diagnostics["gemini_key_kind"] = gemini_api.key_kind(api_key)
     attempts_per_model = _env_int("GEMINI_REPORT_ATTEMPTS_PER_MODEL", 3)
     base_delay = _env_float("REPORT_RETRY_BASE_SECONDS", 2.0)
+    deadline = time.monotonic() + _env_float("GEMINI_REPORT_BUDGET_SECONDS", 180.0)
 
-    for model in models:
-        for attempt in range(1, attempts_per_model + 1):
-            error_name = "invalid_response"
-            status: int | None = None
-            retryable = True
-            try:
-                response = client.models.generate_content(
-                    model=model,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json", "temperature": 0.25},
+    for endpoint in endpoints:
+        key_problem = False
+        for model in models:
+            if gemini_api.model_disabled(endpoint, model):
+                _log(f"Gemini {model}@{endpoint} 건너뜀: 이전에 404(모델 없음)였습니다.")
+                continue
+            for attempt in range(1, attempts_per_model + 1):
+                if time.monotonic() >= deadline:
+                    _log("Gemini 전체 시간 예산을 다 써서 중단합니다.")
+                    return None
+                error_name = "invalid_response"
+                status: int | None = None
+                retryable = True
+                note = ""
+                try:
+                    text = _gemini_generate_text(prompt, model, endpoint, api_key)
+                    parsed = _clean_json(text or "")
+                    if parsed is not None:
+                        parsed["provider"] = f"gemini:{model}"
+                        parsed["model"] = model
+                        diagnostics["attempts"].append(
+                            {
+                                "provider": "gemini",
+                                "model": model,
+                                "endpoint": endpoint,
+                                "attempt": attempt,
+                                "ok": True,
+                            }
+                        )
+                        _log(f"Gemini 성공: {model}@{endpoint} (시도 {attempt}/{attempts_per_model})")
+                        return parsed
+                except Exception as exc:  # noqa: BLE001 - 제공자 오류를 모두 폴백으로 흡수합니다.
+                    error_name = type(exc).__name__
+                    status = _exception_status(exc)
+                    retryable = _is_transient(exc)
+                    note = str(getattr(exc, "note", "") or "")
+
+                diagnostics["attempts"].append(
+                    {
+                        "provider": "gemini",
+                        "model": model,
+                        "endpoint": endpoint,
+                        "attempt": attempt,
+                        "ok": False,
+                        "error": error_name,
+                        "status": status,
+                        "reason": note or None,
+                        "retryable": retryable,
+                    }
                 )
-                parsed = _clean_json(getattr(response, "text", "") or "")
-                if parsed is not None:
-                    parsed["provider"] = f"gemini:{model}"
-                    parsed["model"] = model
-                    diagnostics["attempts"].append(
-                        {"provider": "gemini", "model": model, "attempt": attempt, "ok": True}
-                    )
-                    _log(f"Gemini 성공: {model} (시도 {attempt}/{attempts_per_model})")
-                    return parsed
-            except Exception as exc:  # noqa: BLE001 - 제공자 오류를 모두 폴백으로 흡수합니다.
-                error_name = type(exc).__name__
-                status = _exception_status(exc)
-                retryable = _is_transient(exc)
-
-            diagnostics["attempts"].append(
-                {
-                    "provider": "gemini",
-                    "model": model,
-                    "attempt": attempt,
-                    "ok": False,
-                    "error": error_name,
-                    "status": status,
-                    "retryable": retryable,
-                }
-            )
-            detail = f"{error_name}({status})" if status else error_name
-            diagnostics["errors"]["gemini"] = f"{model}:{detail}"
-            next_step = (
-                "재시도" if retryable and attempt < attempts_per_model else "다음 모델로 이동"
-            )
-            _log(
-                f"Gemini {model} 실패(시도 {attempt}/{attempts_per_model}): {detail} — {next_step}"
-            )
-            if not retryable:
+                detail = f"{error_name}({status})" if status else error_name
+                if note:
+                    detail = f"{detail}:{note}"
+                diagnostics["errors"]["gemini"] = f"{model}@{endpoint}:{detail}"
+                if status == 404:
+                    gemini_api.disable_model(endpoint, model)
+                if note and _gemini_endpoint_level_error(note):
+                    retryable = False
+                    key_problem = True
+                next_step = (
+                    "재시도"
+                    if retryable and attempt < attempts_per_model
+                    else "다음 모델로 이동"
+                )
+                _log(
+                    f"Gemini {model}@{endpoint} 실패(시도 {attempt}/{attempts_per_model}):"
+                    f" {detail} — {next_step}"
+                )
+                if not retryable:
+                    break
+                if attempt < attempts_per_model:
+                    _sleep(base_delay * attempt)
+            if key_problem:
+                # 이 주소가 키를 거부했습니다. 남은 모델은 같은 결과이므로 다음 주소로.
+                _log(f"Gemini {gemini_api.endpoint_label(endpoint)} 주소가 키를 거부해 다음 주소로 넘어갑니다.")
                 break
-            if attempt < attempts_per_model:
-                _sleep(base_delay * attempt)
     return None
 
 
@@ -580,8 +594,23 @@ def _groq_post_json(payload: dict[str, Any], api_key: str, timeout: float = 90.0
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - 고정 주소
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # Groq도 오류 본문에 이유를 담아 줍니다(모델 없음·구조화 출력 거부 등).
+        # 본문 원문은 남기지 않고 오류 코드만 진단에 씁니다.
+        note = f"http_{exc.code}"
+        try:
+            body = json.loads(exc.read().decode("utf-8", "replace")[:2000])
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict):
+                code = error.get("code") or error.get("type")
+                if isinstance(code, str) and code:
+                    note += ":" + code[:40]
+        except (ValueError, OSError):
+            pass
+        raise gemini_api.GeminiError(exc.code, note, f"HTTP {exc.code}") from exc
 
 
 def _groq_content(body: dict[str, Any]) -> str:
@@ -591,10 +620,31 @@ def _groq_content(body: dict[str, Any]) -> str:
         return ""
 
 
+def _groq_payload(model: str, messages: list[dict[str, str]], structured: bool) -> dict[str, Any]:
+    """Groq 요청 본문. 추론 모델(gpt-oss·qwen)은 토큰 필드 이름이 다릅니다."""
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.25,
+    }
+    if model.startswith(("openai/gpt-oss", "qwen/")):
+        payload["max_completion_tokens"] = 4096
+        payload["reasoning_effort"] = "low"
+    else:
+        payload["max_tokens"] = 4096
+    if structured:
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
 def _generate_with_groq(prompt: str, diagnostics: dict[str, Any]) -> dict[str, str] | None:
     """Gemini가 전부 실패했을 때 Groq로 같은 프롬프트를 한 번 더 시도합니다.
 
-    키가 없거나 만료(401/403)면 조용히 건너뛰고, 그 사실을 진단정보에 남깁니다.
+    Groq는 모델을 자주 내리므로(`llama-3.3-70b-versatile` → 2026-12-08 404) 후보를
+    차례로 시도하고 404면 다음 모델로 넘어갑니다. 일부 모델(gpt-oss 등)은
+    `response_format=json_object`를 받지 않으므로, 400이면 같은 모델을 구조화 출력
+    없이 한 번 더 부릅니다(사무실 서버 `office-server-v2`와 같은 방식).
+    키가 없거나 만료(401/403)면 조용히 건너뛰고 그 사실을 진단정보에 남깁니다.
     """
     api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     if not api_key:
@@ -602,7 +652,8 @@ def _generate_with_groq(prompt: str, diagnostics: dict[str, Any]) -> dict[str, s
         _log("Groq 폴백 건너뜀: GROQ_API_KEY 미설정 — Gemini 오류만 보고합니다.")
         return None
 
-    model = (os.getenv("GROQ_REPORT_MODEL") or "").strip() or GROQ_DEFAULT_MODEL
+    models = _groq_model_chain()
+    diagnostics["groq_models"] = models
     attempts = _env_int("GROQ_REPORT_ATTEMPTS", 2)
     base_delay = _env_float("REPORT_RETRY_BASE_SECONDS", 2.0)
     messages = [
@@ -613,41 +664,70 @@ def _generate_with_groq(prompt: str, diagnostics: dict[str, Any]) -> dict[str, s
         {"role": "user", "content": prompt},
     ]
 
-    for attempt in range(1, attempts + 1):
-        error_name = "invalid_response"
-        status: int | None = None
-        retryable = True
-        try:
-            body = _groq_post_json(
-                {
-                    "model": model,
-                    "messages": messages,
-                    "temperature": 0.25,
-                    "response_format": {"type": "json_object"},
-                },
-                api_key,
-            )
-            parsed = _clean_json(_groq_content(body))
-            if parsed is not None:
-                parsed["provider"] = f"groq:{model}"
-                parsed["model"] = model
-                diagnostics["groq_status"] = "success"
-                diagnostics["attempts"].append(
-                    {"provider": "groq", "model": model, "attempt": attempt, "ok": True}
-                )
-                _log(f"Groq 폴백 성공: {model} (시도 {attempt}/{attempts})")
-                return parsed
-        except Exception as exc:  # noqa: BLE001 - 만료 키·네트워크 오류를 모두 흡수합니다.
-            error_name = type(exc).__name__
-            status = _exception_status(exc)
-            retryable = _is_transient(exc)
-            if status in GROQ_AUTH_ERROR_CODES or error_name in {
-                "AuthenticationError",
-                "PermissionDeniedError",
-            }:
+    for model in models:
+        skip_model = False
+        for structured in (True, False):
+            if skip_model:
+                break
+            for attempt in range(1, attempts + 1):
+                error_name = "invalid_response"
+                status: int | None = None
+                retryable = True
+                note = ""
+                try:
+                    body = _groq_post_json(
+                        _groq_payload(model, messages, structured),
+                        api_key,
+                    )
+                    parsed = _clean_json(_groq_content(body))
+                    if parsed is not None:
+                        parsed["provider"] = f"groq:{model}"
+                        parsed["model"] = model
+                        diagnostics["groq_status"] = "success"
+                        diagnostics["attempts"].append(
+                            {
+                                "provider": "groq",
+                                "model": model,
+                                "attempt": attempt,
+                                "ok": True,
+                            }
+                        )
+                        _log(f"Groq 폴백 성공: {model} (시도 {attempt}/{attempts})")
+                        return parsed
+                except Exception as exc:  # noqa: BLE001 - 만료 키·네트워크 오류를 모두 흡수합니다.
+                    error_name = type(exc).__name__
+                    status = _exception_status(exc)
+                    retryable = _is_transient(exc)
+                    note = str(getattr(exc, "note", "") or "")
+                    if status in GROQ_AUTH_ERROR_CODES or error_name in {
+                        "AuthenticationError",
+                        "PermissionDeniedError",
+                    }:
+                        detail = f"{error_name}({status})" if status else error_name
+                        diagnostics["groq_status"] = "auth_error"
+                        diagnostics["errors"]["groq"] = detail
+                        diagnostics["attempts"].append(
+                            {
+                                "provider": "groq",
+                                "model": model,
+                                "attempt": attempt,
+                                "ok": False,
+                                "error": error_name,
+                                "status": status,
+                                "retryable": False,
+                            }
+                        )
+                        _log(
+                            f"Groq 폴백 건너뜀: GROQ_API_KEY 미설정 또는 만료({status or error_name})"
+                            " — Gemini 오류는 위 로그에 그대로 남아 있습니다."
+                        )
+                        return None
+
                 detail = f"{error_name}({status})" if status else error_name
-                diagnostics["groq_status"] = "auth_error"
-                diagnostics["errors"]["groq"] = detail
+                if note:
+                    detail = f"{detail}:{note}"
+                diagnostics["groq_status"] = "failed"
+                diagnostics["errors"]["groq"] = f"{model}:{detail}"
                 diagnostics["attempts"].append(
                     {
                         "provider": "groq",
@@ -656,34 +736,21 @@ def _generate_with_groq(prompt: str, diagnostics: dict[str, Any]) -> dict[str, s
                         "ok": False,
                         "error": error_name,
                         "status": status,
-                        "retryable": False,
+                        "reason": note or None,
+                        "retryable": retryable,
                     }
                 )
-                _log(
-                    f"Groq 폴백 건너뜀: GROQ_API_KEY 미설정 또는 만료({status or error_name})"
-                    " — Gemini 오류는 위 로그에 그대로 남아 있습니다."
-                )
-                return None
-
-        detail = f"{error_name}({status})" if status else error_name
-        diagnostics["groq_status"] = "failed"
-        diagnostics["errors"]["groq"] = detail
-        diagnostics["attempts"].append(
-            {
-                "provider": "groq",
-                "model": model,
-                "attempt": attempt,
-                "ok": False,
-                "error": error_name,
-                "status": status,
-                "retryable": retryable,
-            }
-        )
-        _log(f"Groq {model} 실패(시도 {attempt}/{attempts}): {detail}")
-        if not retryable:
-            break
-        if attempt < attempts:
-            _sleep(base_delay * attempt)
+                _log(f"Groq {model} 실패(시도 {attempt}/{attempts}, structured={structured}): {detail}")
+                if status == 404:
+                    skip_model = True  # 모델이 없습니다. 다음 모델로.
+                    break
+                if status in (400, 422) and structured:
+                    break  # 구조화 출력만 문제일 수 있으니 일반 출력으로 다시.
+                if not retryable:
+                    skip_model = True
+                    break
+                if attempt < attempts:
+                    _sleep(base_delay * attempt)
     return None
 
 
@@ -1444,6 +1511,45 @@ def _ai_report(
             f"{('(' + str(diagnostics['errors']['groq']) + ')') if diagnostics['errors'].get('groq') else ''}"
         )
     return report, diagnostics
+
+PROBE_PROMPT = (
+    '{"ok": true} 만 담은 JSON 하나를 반환하세요. 설명이나 다른 키는 넣지 마세요.'
+)
+
+
+def probe_providers() -> dict[str, Any]:
+    """발행하지 않고 AI 호출 경로만 점검합니다(관리자 진단용).
+
+    정시 브리핑이 비었을 때 "키가 없다 / 키가 거부된다 / 모델이 없다"를 사람이
+    피드를 건드리지 않고 바로 확인할 수 있게, 실제 생성과 **같은 함수**를 아주 짧은
+    프롬프트로 한 번 돌립니다. 결과를 DB에 쓰지 않으므로 발행·중복 가드에 영향이 없습니다.
+    """
+    started = time.monotonic()
+    diagnostics: dict[str, Any] = {
+        "attempts": [],
+        "errors": {},
+        "gemini_models": _gemini_model_chain(),
+        "gemini_client": None,
+        "gemini_endpoints": [],
+        "groq_status": "not_attempted",
+    }
+    gemini = _generate_with_gemini(PROBE_PROMPT, diagnostics)
+    groq = None
+    if gemini is None:
+        groq = _generate_with_groq(PROBE_PROMPT, diagnostics)
+    return {
+        "gemini_ok": gemini is not None,
+        "groq_ok": groq is not None,
+        "provider": (gemini or groq or {}).get("provider"),
+        "groq_status": diagnostics.get("groq_status"),
+        "gemini_models": diagnostics.get("gemini_models"),
+        "gemini_endpoints": diagnostics.get("gemini_endpoints"),
+        "errors": diagnostics.get("errors"),
+        "attempts": diagnostics.get("attempts", [])[-16:],
+        "readiness": provider_readiness(refresh=True),
+        "took_seconds": round(time.monotonic() - started, 2),
+    }
+
 
 def _is_manual_run() -> bool:
     """사람이 직접 돌린 실행(workflow_dispatch)인지 판단합니다.

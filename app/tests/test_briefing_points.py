@@ -80,32 +80,16 @@ FAKE_REPORT_BODY = "\n".join(
 )
 
 
-class _FakeResponse:
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-
-class _FakeModels:
-    def generate_content(self, model, contents, config=None):  # noqa: ANN001
-        return _FakeResponse(
-            json.dumps(
-                {
-                    "title": "코스피 급락 속 다음 거래일 점검",
-                    "preview": "직전 거래일 국내 증시가 큰 폭으로 하락했습니다. 다음 거래일 확인 항목을 정리합니다.",
-                    "content": FAKE_REPORT_BODY,
-                },
-                ensure_ascii=False,
-            )
-        )
-
-
-class _FakeGemini:
-    def __init__(self) -> None:
-        self.models = _FakeModels()
-
-
-def _fake_gemini():
-    return _FakeGemini()
+def _fake_gemini_text(prompt, model, endpoint, api_key):  # noqa: ANN001
+    """Gemini REST 호출 대체 — 브리핑 JSON 하나를 돌려줍니다."""
+    return json.dumps(
+        {
+            "title": "코스피 급락 속 다음 거래일 점검",
+            "preview": "직전 거래일 국내 증시가 큰 폭으로 하락했습니다. 다음 거래일 확인 항목을 정리합니다.",
+            "content": FAKE_REPORT_BODY,
+        },
+        ensure_ascii=False,
+    )
 
 
 def make_user(nickname: str, *, role: str = "free") -> dict:
@@ -209,7 +193,8 @@ def test_point_cost_defaults_to_ten_and_env_can_change_it(monkeypatch):
 
 def test_new_briefing_is_published_as_points_paid(monkeypatch):
     monkeypatch.setattr(report_generator, "_now_kst", lambda: NOW)
-    monkeypatch.setattr(report_generator, "_gemini_client", _fake_gemini)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", _fake_gemini_text)
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: DB)
     monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: False)
     monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)
@@ -241,7 +226,8 @@ def test_publish_survives_missing_point_cost_column(monkeypatch):
     DB.post_point_cost_column = False
     post_access.reset_probe()
     monkeypatch.setattr(report_generator, "_now_kst", lambda: NOW)
-    monkeypatch.setattr(report_generator, "_gemini_client", _fake_gemini)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", _fake_gemini_text)
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: DB)
     monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: False)
     monkeypatch.setattr(report_generator, "_latest_quality_report", lambda c: None)

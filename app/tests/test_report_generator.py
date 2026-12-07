@@ -25,6 +25,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from app.services import report_generator  # noqa: E402
+from app.services.gemini_api import GeminiError  # noqa: E402
 
 NOW = datetime(2026, 12, 4, 8, 5, tzinfo=ZoneInfo("Asia/Seoul"))
 REPORT_BODY = "\n".join(
@@ -76,17 +77,25 @@ class FakeResponse:
 
 
 class FakeGeminiClient:
-    """모델별 호출 횟수를 세면서 지정한 동작을 수행합니다."""
+    """Gemini REST 호출(`_gemini_generate_text`)을 대신하는 가짜.
+
+    실제 코드는 (prompt, model, endpoint, api_key)로 부르고, 모델이 404면 그 조합을
+    프로세스에서 비활성화합니다. 테스트는 `calls`(모델 이름)와 `endpoints`(주소)로
+    어떤 순서로 불렸는지 확인합니다.
+    """
 
     def __init__(self, handler):
         self.handler = handler
         self.calls: list[str] = []
-        self.models = self
+        self.endpoints: list[str] = []
 
-    def generate_content(self, model, contents, config=None):
+    def __call__(self, prompt, model, endpoint, api_key):  # noqa: ANN001
         self.calls.append(model)
+        self.endpoints.append(endpoint)
         count = self.calls.count(model)
-        return self.handler(model, count)
+        result = self.handler(model, count)
+        # 예전 테스트는 response.text 를 돌려주므로 그대로 받아 텍스트만 넘깁니다.
+        return getattr(result, "text", result)
 
 
 class _InsertBuilder:
@@ -135,6 +144,12 @@ def _report_env(monkeypatch):
     monkeypatch.setenv("GROQ_REPORT_ATTEMPTS", "2")
     monkeypatch.setenv("REPORT_RETRY_BASE_SECONDS", "0")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    # 실제 생성 경로는 키 존재를 먼저 확인합니다(예전에는 SDK 클라이언트를 패치해
+    # 이 검사를 건너뛰었습니다). 키가 없는 경우를 보는 테스트는 지웁니다.
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_ENDPOINT_ORDER", raising=False)
+    report_generator.gemini_api.clear_cache()
     monkeypatch.setattr(report_generator, "_sleep", lambda seconds: None)
 
 
@@ -148,6 +163,7 @@ def test_gemini_model_chain_deduplicates_primary(monkeypatch):
     assert report_generator._gemini_model_chain() == [
         "gemini-2.0-flash",
         "gemini-2.5-flash",
+        "gemini-flash-latest",
         "gemini-2.5-flash-lite",
     ]
 
@@ -159,7 +175,7 @@ def test_gemini_transient_server_error_retries_then_succeeds(monkeypatch):
         return FakeResponse(_valid_report_json())
 
     client = FakeGeminiClient(handler)
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: client)
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", client)
 
     report, diagnostics = _generate()
 
@@ -178,14 +194,14 @@ def test_gemini_primary_fails_secondary_model_succeeds(monkeypatch):
         return FakeResponse(_valid_report_json())
 
     client = FakeGeminiClient(handler)
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: client)
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", client)
 
     report, diagnostics = _generate()
 
     assert report is not None
-    assert report["provider"] == "gemini:gemini-2.5-flash-lite"
+    assert report["provider"] == "gemini:gemini-flash-latest"
     # 재시도해도 같은 404이므로 주 모델은 한 번만 호출하고 다음 모델로 넘어갑니다.
-    assert client.calls == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert client.calls == ["gemini-2.5-flash", "gemini-flash-latest"]
     assert diagnostics["attempts"][0]["retryable"] is False
 
 
@@ -193,7 +209,7 @@ def test_all_gemini_models_fail_groq_fallback_succeeds(monkeypatch):
     def handler(model, count):
         raise ServerError(429, "quota exceeded")
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
     monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
 
     payloads: list[dict] = []
@@ -207,13 +223,13 @@ def test_all_gemini_models_fail_groq_fallback_succeeds(monkeypatch):
     report, diagnostics = _generate()
 
     assert report is not None
-    assert report["provider"] == "groq:llama-3.3-70b-versatile"
+    assert report["provider"] == "groq:openai/gpt-oss-20b"
     assert report["title"] == "Groq 폴백 브리핑"
     assert diagnostics["groq_status"] == "success"
     assert "gemini" in diagnostics["errors"]
-    assert len(diagnostics["gemini_models"]) == 3
+    assert len(diagnostics["gemini_models"]) == 4
     assert payloads[0]["response_format"] == {"type": "json_object"}
-    assert payloads[0]["model"] == "llama-3.3-70b-versatile"
+    assert payloads[0]["model"] == "openai/gpt-oss-20b"
     # 같은 프롬프트(연속성 서식)를 Groq에도 그대로 전달합니다.
     assert "[직전 브리핑 (가장 최근 발행분)]" in payloads[0]["messages"][1]["content"]
 
@@ -222,7 +238,7 @@ def test_groq_expired_key_is_skipped_without_masking_gemini_error(monkeypatch, c
     def handler(model, count):
         raise ServerError(503)
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
     monkeypatch.setenv("GROQ_API_KEY", "gsk_expired_key")
 
     def fake_post(payload, api_key, timeout=90.0):
@@ -236,7 +252,7 @@ def test_groq_expired_key_is_skipped_without_masking_gemini_error(monkeypatch, c
     assert diagnostics["groq_status"] == "auth_error"
     assert diagnostics["errors"]["groq"] == "GroqAuthError(401)"
     # Gemini 쪽 실패 원인은 Groq 건너뜀에 가려지지 않고 남습니다.
-    assert diagnostics["errors"]["gemini"] == "gemini-2.0-flash:ServerError(503)"
+    assert diagnostics["errors"]["gemini"].startswith("gemini-2.0-flash@")
     logs = capsys.readouterr().out
     assert "만료(401)" in logs
     assert "Groq 폴백 건너뜀" in logs
@@ -257,7 +273,7 @@ def test_gemini_missing_key_diagnosis_says_missing_key(monkeypatch, capsys):
     assert diagnostics["errors"]["gemini"] == "client_unavailable:missing_key"
     assert diagnostics["gemini_client"]["reason"] == "missing_key"
     assert diagnostics["gemini_client"]["key_present"] is False
-    assert diagnostics["gemini_client"]["checked_env"] == ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+    assert diagnostics["gemini_client"]["endpoints"] == []
     logs = capsys.readouterr().out
     assert "missing_key" in logs
     assert "GEMINI_API_KEY" in logs
@@ -273,43 +289,72 @@ def test_gemini_google_api_key_alias_is_used(monkeypatch):
     assert key == "test-google-key"  # 붙여넣기 공백은 잘라 냅니다.
 
 
-def test_gemini_sdk_import_failure_is_named(monkeypatch):
-    """`google-genai`가 설치되지 않은 배포라면 그 사실이 코드로 드러나야 합니다."""
-    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+def test_gemini_key_kind_and_endpoint_plan(monkeypatch):
+    """`AQ.A…`(Vertex Express) 키도 두 주소를 모두 시도합니다.
 
-    def broken_import():
-        raise ImportError("No module named 'google'")
+    2026-12-08 08:05 KST Render 장전 브리핑은 새 `AQ.A…` 키로 AI Studio(v1)에서
+    400/404를 받아 비었습니다. 사무실 서버 실측에서는 같은 종류의 키가 v1beta
+    REST로 정상 동작했으므로, 어느 콘솔에서 만든 키든 살아 있는 주소를 찾습니다.
+    """
+    monkeypatch.setenv("GEMINI_ENDPOINT_ORDER", "")
+    assert report_generator.gemini_api.key_kind("AQ.Ab8RN6example") == "vertex_express"
+    assert report_generator.gemini_api.key_kind("AIzaSyExample") == "ai_studio"
+    assert report_generator.gemini_api.endpoint_plan("AQ.Ab8RN6example") == [
+        "ai_studio",
+        "vertex",
+    ]
+    assert report_generator.gemini_api.endpoint_plan("AIzaSyExample") == [
+        "ai_studio",
+        "vertex",
+    ]
 
-    monkeypatch.setattr(report_generator, "_import_genai", broken_import)
+
+def test_gemini_key_rejection_moves_to_next_endpoint(monkeypatch):
+    """한 주소가 키를 거부(400 API_KEY_INVALID)하면 남은 모델을 부르지 않고 다음 주소로 갑니다."""
+    calls: list[tuple[str, str]] = []
+
+    def fake_generate(prompt, model, endpoint, api_key):
+        calls.append((endpoint, model))
+        if endpoint == "ai_studio":
+            raise GeminiError(400, "http_400:INVALID_ARGUMENT:API_KEY_INVALID")
+        return _valid_report_json("Vertex 응답")
+
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", fake_generate)
 
     diagnostics = {"attempts": [], "errors": {}}
-    assert report_generator._generate_with_gemini("prompt", diagnostics) is None
+    report = report_generator._generate_with_gemini("prompt", diagnostics)
 
-    assert diagnostics["errors"]["gemini"] == "client_unavailable:sdk_import_failed"
-    assert diagnostics["gemini_client"]["reason"] == "sdk_import_failed"
-    assert diagnostics["gemini_client"]["key_present"] is True
-    assert "No module named" in diagnostics["gemini_client"]["error"]
-    assert "requirements.txt" in report_generator._gemini_diagnosis_hint(
-        diagnostics["gemini_client"]
-    )
+    assert report is not None
+    assert report["provider"] == "gemini:gemini-2.5-flash"
+    # 주소당 첫 모델에서만 실패하고 곧바로 다음 주소로 넘어갑니다.
+    assert calls == [("ai_studio", "gemini-2.5-flash"), ("vertex", "gemini-2.5-flash")]
+    assert diagnostics["attempts"][0]["reason"] == "http_400:INVALID_ARGUMENT:API_KEY_INVALID"
 
 
-def test_gemini_client_init_failure_is_named(monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+def test_gemini_retired_model_is_skipped_after_404(monkeypatch):
+    """404(모델 없음)를 받은 모델은 다음 실행에서 부르지 않습니다.
 
-    class ExplodingGenai:
-        @staticmethod
-        def Client(api_key):
-            raise ValueError("bad key format")
+    2026-12-08 실측에서 `gemini-2.5-flash-lite`·`gemini-2.0-flash`가 404였습니다.
+    """
+    calls: list[str] = []
 
-    monkeypatch.setattr(report_generator, "_import_genai", lambda: ExplodingGenai())
+    def fake_generate(prompt, model, endpoint, api_key):
+        calls.append(f"{endpoint}:{model}")
+        if model == "gemini-2.5-flash":
+            raise GeminiError(404, "http_404:NOT_FOUND")
+        return _valid_report_json("대체 모델")
 
-    diagnostics = {"attempts": [], "errors": {}}
-    assert report_generator._generate_with_gemini("prompt", diagnostics) is None
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", fake_generate)
 
-    assert diagnostics["errors"]["gemini"] == "client_unavailable:client_init_failed"
-    assert diagnostics["gemini_client"]["reason"] == "client_init_failed"
-    assert "bad key format" in diagnostics["gemini_client"]["error"]
+    first = {"attempts": [], "errors": {}}
+    assert report_generator._generate_with_gemini("prompt", first) is not None
+    assert "ai_studio:gemini-2.5-flash" in calls
+    calls.clear()
+
+    second = {"attempts": [], "errors": {}}
+    assert report_generator._generate_with_gemini("prompt", second) is not None
+    # 두 번째 실행에서는 404였던 모델을 다시 부르지 않습니다.
+    assert f"ai_studio:gemini-2.5-flash" not in calls
 
 
 def test_provider_readiness_reports_missing_key_without_secret(monkeypatch):
@@ -321,15 +366,29 @@ def test_provider_readiness_reports_missing_key_without_secret(monkeypatch):
 
     assert readiness["gemini"]["key_present"] is False
     assert readiness["gemini"]["reason"] == "missing_key"
-    assert readiness["gemini"]["client"] == "unavailable"
-    assert readiness["groq"] == {"key_present": True}
+    assert readiness["gemini"]["transport"] == "rest_v1beta"
+    assert readiness["groq"]["key_present"] is True
+    assert "openai/gpt-oss-20b" in readiness["groq"]["models"]
     assert readiness["report_models"] == [
         "gemini-2.5-flash",
+        "gemini-flash-latest",
         "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
     ]
     # 비밀값이 응답에 새지 않습니다.
     assert "gsk_old_key" not in json.dumps(readiness, ensure_ascii=False)
+
+
+def test_provider_readiness_shows_vertex_express_key_kind(monkeypatch):
+    """`AQ.A…` 키를 넣었을 때 어떤 키로 인식했는지 응답에서 바로 보입니다."""
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.Ab8RN6exampleKey")
+
+    readiness = report_generator.provider_readiness(refresh=True)
+
+    assert readiness["gemini"]["key_present"] is True
+    assert readiness["gemini"]["key_kind"] == "vertex_express"
+    assert readiness["gemini"]["endpoints"] == ["ai_studio", "vertex"]
+    assert "AQ.Ab8RN6exampleKey" not in json.dumps(readiness, ensure_ascii=False)
 
 
 def test_deferred_result_explains_missing_gemini_key(monkeypatch):
@@ -358,11 +417,86 @@ def test_deferred_result_explains_missing_gemini_key(monkeypatch):
     assert result["groq_status"] == "auth_error"
 
 
+class GroqNotFound(Exception):
+    """Groq가 모델을 내렸을 때의 404."""
+
+    def __init__(self, code: int = 404, message: str = "model_not_found"):
+        super().__init__(message)
+        self.code = code
+
+
+def test_groq_retired_model_falls_through_to_next(monkeypatch):
+    """Groq 404(모델 없음)면 다음 모델로 넘어갑니다.
+
+    2026-12-08 실측: `llama-3.3-70b-versatile` → 404. 사무실 서버는 같은 시각
+    `openai/gpt-oss-20b`로 정상 응답했습니다.
+    """
+    def handler(model, count):
+        raise ServerError(503)
+
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
+
+    payloads: list[dict] = []
+
+    def fake_post(payload, api_key, timeout=90.0):
+        payloads.append(payload)
+        if payload["model"] == report_generator.GROQ_DEFAULT_MODEL:
+            raise GroqNotFound(404)
+        return {"choices": [{"message": {"content": _valid_report_json("차선 모델 브리핑")}}]}
+
+    monkeypatch.setattr(report_generator, "_groq_post_json", fake_post)
+
+    report, diagnostics = _generate()
+
+    assert report is not None
+    assert report["provider"] == "groq:openai/gpt-oss-120b"
+    assert [item["model"] for item in payloads][:2] == [
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+    ]
+    # gpt-oss 계열은 추론 모델이라 max_completion_tokens 를 씁니다.
+    assert payloads[1]["max_completion_tokens"] == 4096
+    assert "max_tokens" not in payloads[1]
+    assert diagnostics["groq_status"] == "success"
+
+
+def test_groq_structured_output_rejection_retries_plain(monkeypatch):
+    """`response_format=json_object`를 거부(400)하면 같은 모델을 일반 출력으로 다시 부릅니다."""
+    def handler(model, count):
+        raise ServerError(503)
+
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
+
+    payloads: list[dict] = []
+
+    class _BadRequest(Exception):
+        def __init__(self):
+            super().__init__("response_format is not supported")
+            self.code = 400
+
+    def fake_post_400(payload, api_key, timeout=90.0):
+        payloads.append(payload)
+        if "response_format" in payload:
+            raise _BadRequest()
+        return {"choices": [{"message": {"content": _valid_report_json("일반 출력")}}]}
+
+    monkeypatch.setattr(report_generator, "_groq_post_json", fake_post_400)
+
+    report, _ = _generate()
+
+    assert report is not None
+    assert "response_format" in payloads[0]
+    assert "response_format" not in payloads[1]
+    assert payloads[0]["model"] == payloads[1]["model"]
+
+
 def test_groq_missing_key_is_skipped(monkeypatch):
     def handler(model, count):
         raise ServerError(503)
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
 
     report, diagnostics = _generate()
 
@@ -377,7 +511,7 @@ def test_all_providers_fail_returns_clean_deferred(monkeypatch):
     def handler(model, count):
         raise ServerError(503)
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
     monkeypatch.setenv("GROQ_API_KEY", "gsk_expired_key")
 
     def fake_post(payload, api_key, timeout=90.0):
@@ -406,7 +540,7 @@ def test_published_report_records_provider_and_time_slot_prefix(monkeypatch):
     def handler(model, count):
         return FakeResponse(_valid_report_json("주식 시장 브리핑"))
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
     client = FakeReportClient()
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: client)
     monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: False)
@@ -435,7 +569,7 @@ def test_published_report_after_groq_fallback(monkeypatch):
     def handler(model, count):
         raise ServerError(503)
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
     monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
     monkeypatch.setattr(
         report_generator,
@@ -455,7 +589,7 @@ def test_published_report_after_groq_fallback(monkeypatch):
     result = report_generator.generate_and_upload_report(force=True, edition="closing_next_day")
 
     assert result["status"] == "published"
-    assert result["provider"] == "groq:llama-3.3-70b-versatile"
+    assert result["provider"] == "groq:openai/gpt-oss-20b"
     assert result["quality"] == "groq_continuity"
     assert result["title"].startswith("[장마감]")
     assert client.inserted[0]["content"] == REPORT_BODY.strip()
@@ -607,8 +741,8 @@ def test_closed_day_report_is_published_with_closed_prefix(monkeypatch):
     )
     monkeypatch.setattr(
         report_generator,
-        "_gemini_client",
-        lambda: FakeGeminiClient(lambda model, count: FakeResponse(_valid_report_json("주말 점검"))),
+        "_gemini_generate_text",
+        FakeGeminiClient(lambda model, count: FakeResponse(_valid_report_json("주말 점검"))),
     )
     client = FakeReportClient()
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: client)
@@ -642,7 +776,7 @@ def test_unknown_number_in_draft_is_repaired_once(monkeypatch):
             return FakeResponse(bad)
         return FakeResponse(_valid_report_json("코스피 급락"))
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
 
     report, diagnostics = report_generator._ai_report(
         None, datetime(2026, 12, 4, 15, 35, tzinfo=ZoneInfo("Asia/Seoul")),
@@ -662,7 +796,7 @@ def test_known_numbers_do_not_trigger_a_repair_call(monkeypatch):
         calls.append(model)
         return FakeResponse(_valid_report_json("코스피 5% 급락"))
 
-    monkeypatch.setattr(report_generator, "_gemini_client", lambda: FakeGeminiClient(handler))
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
 
     report, diagnostics = report_generator._ai_report(
         None, datetime(2026, 12, 4, 15, 35, tzinfo=ZoneInfo("Asia/Seoul")),
@@ -837,8 +971,8 @@ def test_manual_run_republishes_and_hides_previous_same_day_report(monkeypatch):
     )
     monkeypatch.setattr(
         report_generator,
-        "_gemini_client",
-        lambda: FakeGeminiClient(
+        "_gemini_generate_text",
+        FakeGeminiClient(
             lambda model, count: FakeResponse(_valid_report_json("코스피 5,241.55 급락"))
         ),
     )
@@ -913,8 +1047,8 @@ def test_late_run_crossing_midnight_does_not_republish_closed_day_briefing(monke
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
     monkeypatch.setattr(
         report_generator,
-        "_gemini_client",
-        lambda: FakeGeminiClient(
+        "_gemini_generate_text",
+        FakeGeminiClient(
             lambda model, count: FakeResponse(
                 _valid_report_json("코스피 5,241로 급락, 오픈AI 충격…개장 전 점검할 3가지")
             )
@@ -960,8 +1094,8 @@ def test_next_closed_day_after_more_than_dedupe_window_publishes_dated_title(mon
     monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
     monkeypatch.setattr(
         report_generator,
-        "_gemini_client",
-        lambda: FakeGeminiClient(
+        "_gemini_generate_text",
+        FakeGeminiClient(
             lambda model, count: FakeResponse(_valid_report_json("주말 이후 첫 거래일 준비"))
         ),
     )
@@ -1003,8 +1137,8 @@ def test_same_title_within_window_is_blocked_even_with_another_edition(monkeypat
     monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
     monkeypatch.setattr(
         report_generator,
-        "_gemini_client",
-        lambda: FakeGeminiClient(
+        "_gemini_generate_text",
+        FakeGeminiClient(
             lambda model, count: FakeResponse(
                 _valid_report_json("코스피 5,241로 급락, 오픈AI 충격")
             )
@@ -1049,8 +1183,8 @@ def test_different_title_still_publishes(monkeypatch):
     monkeypatch.setattr(report_generator, "_hide_legacy_placeholder_reports", lambda c: 0)
     monkeypatch.setattr(
         report_generator,
-        "_gemini_client",
-        lambda: FakeGeminiClient(
+        "_gemini_generate_text",
+        FakeGeminiClient(
             lambda model, count: FakeResponse(_valid_report_json("오후 수급과 환율이 변수"))
         ),
     )

@@ -58,26 +58,44 @@ GitHub Actions의 `schedule`은 부하가 몰리면 수십 분에서 수 시간 
 - Pickle의 GitHub 연결은 `.github/workflows/`에 쓸 수 없어, 워크플로 파일만은 GitHub 웹에서
   직접 반영합니다. 복사본·적용 방법은 `docs/workflows/README.md`에 있습니다.
 
-## AI 제공자 키 진단 (2026-12-07~)
+## AI 제공자 키 진단 (2026-12-08~)
 
 브리핑은 Gemini(주) → Groq(보조) 순서로 시도합니다. Render에는 `.env`가 없고
 대시보드 Environment로만 키가 들어오므로, **키가 없으면 발행이 `deferred`로 남습니다.**
-2026-12-07 12:05 장중 브리핑이 `gemini_error: client_unavailable` + `groq_error: 401`로
-실패했는데, 기존 코드는 이유를 하나로 뭉개 원인을 알 수 없었습니다. 지금은 이유를
-세 가지로 나눠 로그·상태에 남깁니다.
 
-| 코드 | 뜻 | 고칠 곳 |
+### 2026-12-08 08:05 장전 브리핑이 비었던 이유와 수정
+
+| 증상 | 원인 | 수정 |
 | --- | --- | --- |
-| `client_unavailable:missing_key` | `GEMINI_API_KEY`·`GOOGLE_API_KEY`가 모두 비어 있음 | 호스팅 대시보드 Environment에 키 추가 |
-| `client_unavailable:sdk_import_failed` | `google-genai`를 불러오지 못함 | `requirements.txt` 설치(빌드 로그 확인) |
-| `client_unavailable:client_init_failed` | 키는 있는데 클라이언트 생성 예외 | 키 형식·SDK 버전 확인(오류 메시지 동봉) |
-| `groq_status: auth_error` + `HTTPError(401)` | `GROQ_API_KEY`가 폐기·만료된 키 | 새 키로 교체(없으면 Groq 폴백만 건너뜀) |
+| `gemini-2.5-flash` → 400(`retryable:false`) | `google-genai` SDK가 부르는 AI Studio **v1** 엔드포인트에 새 `AQ.A…`(Vertex Express) 키를 보냄. 같은 키가 사무실 서버(`office-server-v2`)에서는 **v1beta REST**로 정상 동작 | SDK 대신 `app/services/gemini_api.py`의 v1beta REST로 호출 |
+| `gemini-2.5-flash-lite`·`gemini-2.0-flash` → 404 | 구글이 내린 모델 이름. 404는 인증보다 먼저 판정됩니다 | 모델 체인에 `gemini-flash-latest` 추가, 404 모델은 프로세스에서 비활성화 |
+| `groq llama-3.3-70b-versatile` → 404 | Groq가 내린 모델 | `openai/gpt-oss-20b` → `gpt-oss-120b` → `llama-3.1-8b-instant` → `qwen/qwen3.8-27b` 순으로 시도, 404면 다음 모델 |
+| 뉴스 한국어화(`translated_count: 0`) | 같은 SDK·같은 키를 쓰던 `app/news_service.py`도 같이 실패 | 같은 `gemini_api` 경로 사용 |
 
-- 키 이름은 `GEMINI_API_KEY`를 우선 쓰고, 없으면 `GOOGLE_API_KEY`를 씁니다. 값 앞뒤
-  공백은 잘라 냅니다.
-- 배포 직후 예약 실행을 기다리지 않고 상태를 볼 수 있습니다.
-  `GET /api/automation/status`의 `providers`가 `gemini.key_present`·`gemini.sdk`·
-  `gemini.client`·`groq.key_present`를 **비밀값 없이** 알려 줍니다(60초 캐시).
+- **키 종류별 주소**: `AIza…`(AI Studio)와 `AQ.…`(Vertex Express) 모두
+  `generativelanguage.googleapis.com/v1beta` → `aiplatform.googleapis.com/v1`
+  순으로 시도합니다. 한 주소가 키를 거부(`API_KEY_INVALID`·`UNAUTHENTICATED`·
+  `PERMISSION_DENIED`·`SERVICE_DISABLED`)하면 남은 모델을 부르지 않고 다음 주소로 넘어갑니다.
+- **요청 모양**은 사무실 서버에서 실측으로 통과한 것과 같습니다
+  (`contents`/`generationConfig{temperature,maxOutputTokens,responseMimeType}`).
+  실험적 필드(`thinkingConfig` 등)는 넣지 않습니다 — 모델·키에 따라 400을 만듭니다.
+- **진단 코드**: `client_unavailable:missing_key`(키 없음), `groq_status: auth_error`(Groq 키 만료)는
+  그대로이고, 모델·주소별 실패는 `attempts[].reason`에 `http_400:INVALID_ARGUMENT:API_KEY_INVALID`
+  처럼 남습니다. 키 값은 어디에도 남기지 않습니다.
+
+### 발행 없이 지금 상태 확인 (관리자)
+
+예약 시각을 기다리지 않고, 피드에 시험 글을 올리지도 않고 AI 경로만 점검합니다.
+관리자 토큰이 필요하고 DB에 쓰지 않습니다.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://insight-now-app.onrender.com/api/automation/provider-check | python3 -m json.tool
+```
+
+- `gemini_ok`·`groq_ok`·`provider`, 그리고 모델·주소별 `attempts`(상태코드·사유)를 돌려줍니다.
+- `GET /api/automation/status`의 `providers`도 `gemini.key_kind`·`gemini.endpoints`·
+  `gemini.last_attempts`·`groq.models`를 **비밀값 없이** 보여 줍니다(60초 캐시).
 
 ```bash
 curl -s https://insight-now-app.onrender.com/api/automation/status \
