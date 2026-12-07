@@ -357,7 +357,11 @@ def _gemini_diagnosis_hint(info: dict[str, Any]) -> str:
 
 
 def _gemini_readiness() -> dict[str, Any]:
-    """Gemini 쪽이 지금도 쓸 수 있는 상태인지 키·SDK·클라이언트로 나눠 점검합니다."""
+    """Gemini 쪽이 지금도 쓸 수 있는 상태인지 키·SDK·클라이언트로 나눠 점검합니다.
+
+    키가 없어도 SDK 임포트는 확인합니다. 그래야 "키만 넣으면 되는 상황"과
+    "키를 넣어도 패키지가 없어 실패하는 상황"을 구분할 수 있습니다.
+    """
     env_name, api_key = _gemini_api_key()
     info: dict[str, Any] = {
         "key_env": env_name,
@@ -366,9 +370,6 @@ def _gemini_readiness() -> dict[str, Any]:
         "client": "unchecked",
         "reason": "missing_key",
     }
-    if not api_key:
-        info["client"] = "unavailable"
-        return info
     try:
         genai = _import_genai()
         info["sdk"] = "ok"
@@ -377,6 +378,9 @@ def _gemini_readiness() -> dict[str, Any]:
         info["client"] = "unavailable"
         info["reason"] = "sdk_import_failed"
         info["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return info
+    if not api_key:
+        info["client"] = "unavailable"
         return info
     try:
         genai.Client(api_key=api_key)
