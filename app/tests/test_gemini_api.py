@@ -132,3 +132,45 @@ def test_blocked_response_reports_reason(monkeypatch):
 
     assert raised.value.code == 400
     assert raised.value.note == "blocked:SAFETY"
+
+
+def test_text_of_ignores_thought_parts():
+    """2.5 계열이 함께 보내는 사고(thought) 조각은 본문에서 뺍니다.
+
+    사고 문장이 JSON 앞에 붙으면 파싱이 깨집니다.
+    """
+    data = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"text": "먼저 시장을 살펴보자. ", "thought": True},
+                        {"text": '{"title": "요약"}'},
+                    ]
+                }
+            }
+        ]
+    }
+
+    assert gemini_api.text_of(data) == '{"title": "요약"}'
+
+
+def test_output_budget_respects_model_limit():
+    assert gemini_api.output_budget("gemini-2.5-flash") == gemini_api.DEFAULT_MAX_OUTPUT_TOKENS
+    # 2.0-flash는 최대 출력이 8192라 더 큰 값을 보내면 400이 납니다.
+    assert gemini_api.output_budget("gemini-2.0-flash") == 8192
+
+
+def test_generate_text_uses_model_output_limit(monkeypatch):
+    captured: dict = {}
+
+    def fake_post(url, payload, api_key, timeout):  # noqa: ANN001
+        captured.update(payload)
+        return {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}
+
+    monkeypatch.setattr(gemini_api, "post_json", fake_post)
+    gemini_api.generate_text(
+        "x", api_key="AQ.example", model="gemini-2.0-flash", endpoint="ai_studio", timeout=5
+    )
+
+    assert captured["generationConfig"]["maxOutputTokens"] == 8192
