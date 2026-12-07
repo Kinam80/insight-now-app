@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.database import supabase_admin as supabase
-from app.services import arcade_engine, chips
+from app.services import arcade_engine, chips, stage_catalog
 from app.services.points import Account
 
 CHARACTER_TABLE = "arena_characters"
@@ -1387,7 +1387,15 @@ def _charge_wager(account: Account, wager: int, battle_id: str, kind: str) -> in
     return amount
 
 
-def _pay_out(account: Account, battle_id: str, payout: int, wager: int, reason: str) -> None:
+def _pay_out(
+    account: Account,
+    battle_id: str,
+    payout: int,
+    wager: int,
+    reason: str,
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> None:
     if payout <= 0:
         return
     try:
@@ -1402,6 +1410,7 @@ def _pay_out(account: Account, battle_id: str, payout: int, wager: int, reason: 
             session_id=battle_id,
             stage="settle",
             dedupe_key=f"arena:{battle_id}:settle",
+            metadata=metadata,
         )
     except chips.DuplicateChipEntry:
         pass
@@ -1838,3 +1847,417 @@ def leaderboard(limit: int = 20) -> dict[str, Any]:
             }
         )
     return {"storage": storage_mode(), "standings": standings}
+
+
+# ---------------------------------------------------------------------------
+# 스테이지 — 100단계 주식 테마 사다리 + 101층 무한 도전 + 승리 보상 2배 광고
+# ---------------------------------------------------------------------------
+# 저장
+#   · 진행도는 새 테이블 없이 칩 원장(chip_ledger)의 **delta 0 표식**으로 남깁니다.
+#     `arena:{account}:stageclear:{stage}` dedupe 키 → 같은 층은 한 번만 남습니다.
+#     잔액 합(delta 합)에는 영향이 없고, 서버가 재시작돼도 유지되며, SQL 미적용
+#     환경(메모리 폴백)에서는 메모리에 같은 형태로 남습니다.
+#   · 전투 기록은 기존 `arena_battles`에 kind='stage'로 남깁니다.
+#     (phase7 SQL을 실행하지 않은 DB에서는 제약조건 때문에 저장이 실패해 메모리에만
+#     남을 수 있어, 보상 2배 검증은 전투 기록이 아니라 **칩 원장**을 근거로 합니다.)
+# 재화
+#   · 참가비(베팅)와 승리 보상은 기존 AI 대전과 같은 엔진(`estimate_matchup`)을 쓰므로
+#     기대 환수율은 어떤 층에서도 94%를 넘지 않습니다.
+#   · 보상 2배는 승리 보상(정산액)을 **딱 한 번** 더 지급합니다(dedupe로 재호출 차단).
+
+STAGE_CLEAR_ACTION = "arena_stage_clear"
+STAGE_DOUBLE_ACTION = "arena_stage_double"
+STAGE_AD_ACTION = "arena_stage_ad"
+STAGE_MAX_WAGER = ARENA_MAX_WAGER
+
+
+class StageLocked(ArenaError):
+    """아직 열리지 않은 층입니다(최고 기록 +1층까지만 도전할 수 있습니다)."""
+
+    def __init__(self, highest: int) -> None:
+        self.highest = int(highest)
+        super().__init__(
+            f"{int(highest) + 1}층부터 도전할 수 있습니다. "
+            f"현재 최고 기록은 {int(highest)}층입니다."
+        )
+
+
+class StageProgressMissing(ArenaError):
+    """승리 기록이 없어 보상 2배를 지급할 수 없습니다."""
+
+
+class DuplicateStageReward(ArenaError):
+    """이미 보상 2배를 받았거나 이미 쓴 광고입니다."""
+
+
+def _stage_clear_key(account: Account, stage: int) -> str:
+    return f"arena:{account.key}:stageclear:{int(stage)}"
+
+
+def stage_progress(account: Account) -> dict[str, Any]:
+    """내 최고 클리어 층과 다음 도전 층(칩 원장 delta 0 표식 기준)."""
+    rows = chips.action_events(account, [STAGE_CLEAR_ACTION], limit=2000)
+    highest = 0
+    clears = 0
+    last_at: str | None = None
+    for row in rows:
+        meta = row.get("metadata")
+        stage_value = 0
+        if isinstance(meta, dict):
+            try:
+                stage_value = int(meta.get("stage") or 0)
+            except (TypeError, ValueError):
+                stage_value = 0
+        if stage_value <= 0:
+            continue
+        clears += 1
+        highest = max(highest, stage_value)
+        if last_at is None:
+            last_at = row.get("created_at")
+    return {
+        "highest_cleared_stage": highest,
+        "next_stage": highest + 1,
+        "clears": clears,
+        "last_cleared_at": last_at,
+        "max_designed_stage": stage_catalog.MAX_DESIGNED_STAGE,
+        "infinite": True,
+    }
+
+
+def _record_stage_clear(account: Account, stage: int, battle_id: str) -> bool:
+    """층 클리어를 원장에 한 번만 남깁니다(이미 있으면 False)."""
+    try:
+        chips.append(
+            account,
+            0,
+            STAGE_CLEAR_ACTION,
+            reason=f"아레나 스테이지 {int(stage)}층 클리어",
+            game="arena",
+            session_id=battle_id,
+            stage="clear",
+            dedupe_key=_stage_clear_key(account, stage),
+            metadata={"stage": int(stage), "battle_id": battle_id},
+        )
+    except chips.DuplicateChipEntry:
+        return False
+    return True
+
+
+def _stage_detail(
+    account: Account, stage: int, *, wager: int, highest: int, player: dict[str, Any]
+) -> dict[str, Any]:
+    """층 하나의 표시용 상세(능력치 + 예상 승률·보상)."""
+    info = stage_catalog.stage_info(stage)
+    matchup = estimate_matchup(player, {**info["stats"], "name": info["name"]})
+    multiplier = float(matchup["win_payout_multiplier"])
+    expected = int(round(int(wager) * multiplier))
+    return {
+        **info,
+        **matchup,
+        "cleared": int(stage) <= int(highest),
+        "playable": int(stage) <= int(highest) + 1,
+        "first_clear": int(stage) == int(highest) + 1,
+        "expected_win_chips": expected,
+        "expected_double_chips": expected * 2,
+        "wager": int(wager),
+    }
+
+
+def stage_dashboard(account: Account, wager: int = ARENA_MIN_WAGER, stage: int | None = None) -> dict[str, Any]:
+    """앱 스테이지 탭이 쓰는 상태 — 현재 층·구역·다음 보스·예상 보상·진행도."""
+    amount = int(wager)
+    if amount < ARENA_MIN_WAGER or amount > STAGE_MAX_WAGER:
+        amount = ARENA_MIN_WAGER
+    progress = stage_progress(account)
+    highest = int(progress["highest_cleared_stage"])
+    next_stage = highest + 1
+    character = _character_row(account)
+    stats = effective_stats(account)["stats"]
+    player = {**stats, "name": character["name"]}
+    boss_stage = ((next_stage - 1) // 10 + 1) * 10
+    if stage is not None:
+        try:
+            wanted = int(stage)
+        except (TypeError, ValueError):
+            wanted = next_stage
+        current_stage = max(1, min(stage_catalog.MAX_STAGE_INDEX, wanted))
+        if current_stage > highest + 1:
+            current_stage = next_stage
+    else:
+        current_stage = next_stage
+    return {
+        "progress": progress,
+        "highest_cleared_stage": highest,
+        "next_stage": next_stage,
+        "current": _stage_detail(
+            account, current_stage, wager=amount, highest=highest, player=player
+        ),
+        "next_boss": _stage_detail(
+            account, boss_stage, wager=amount, highest=highest, player=player
+        ),
+        "zones": stage_catalog.zone_list(),
+        "max_designed_stage": stage_catalog.MAX_DESIGNED_STAGE,
+        "infinite_after": stage_catalog.MAX_DESIGNED_STAGE,
+        "reward_rules": {
+            "engine": "arena_matchup_v1",
+            "target_rtp": REWARD_TARGET_RTP,
+            "max_multiplier": REWARD_MAX_MULTIPLIER,
+            "double_by_ad": True,
+            "double_limit_per_win": 1,
+        },
+        "wager": {"min": ARENA_MIN_WAGER, "max": STAGE_MAX_WAGER, "max_by_balance": True},
+        "daily": daily_status(account),
+        "chips": chips.balance(account),
+        "storage": {"arena": storage_mode(), "chips": chips.storage_mode()},
+        "currency": "game_chips",
+    }
+
+
+def battle_stage(
+    account: Account,
+    stage: int,
+    wager: int,
+    *,
+    rng: random.Random | None = None,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """스테이지 1회 도전 — 기존 AI 대전과 같은 전투 엔진·도전권·정산 규칙을 씁니다."""
+    try:
+        stage_no = int(stage)
+    except (TypeError, ValueError):
+        raise ArenaError("스테이지 번호가 올바르지 않습니다.") from None
+    if stage_no < 1 or stage_no > stage_catalog.MAX_STAGE_INDEX:
+        raise ArenaError(
+            f"스테이지는 1층부터 {stage_catalog.MAX_STAGE_INDEX}층까지 도전할 수 있습니다."
+        )
+    progress = stage_progress(account)
+    highest = int(progress["highest_cleared_stage"])
+    if stage_no > highest + 1:
+        raise StageLocked(highest)
+
+    character = _character_row(account)
+    battle_id = request_id or uuid.uuid4().hex
+    # 보유 칩·베팅 범위를 먼저 확인한 뒤 도전권을 소모합니다(실패가 도전권을 먹지 않게).
+    _validate_wager(account, wager)
+    info = stage_catalog.stage_info(stage_no)
+    _consume_battle_ticket(account, battle_id, "stage", opponent=f"stage:{stage_no}")
+    wager = _charge_wager(account, wager, battle_id, f"스테이지 {stage_no}층")
+    stats_view = effective_stats(account)
+    player = {**stats_view["stats"], "name": character["name"]}
+    opponent = {**info["stats"], "name": info["name"]}
+    matchup = estimate_matchup(player, opponent)
+    battle = simulate_battle(player, opponent, rng=rng)
+
+    if battle["result"] == "win":
+        payout = int(round(wager * float(matchup["win_payout_multiplier"])))
+    elif battle["result"] == "draw":
+        payout = wager
+    else:
+        payout = 0
+
+    _pay_out(
+        account,
+        battle_id,
+        payout,
+        wager,
+        f"아레나 스테이지 {stage_no}층 · {info['name']} {battle['result']}",
+        metadata={
+            "kind": "stage",
+            "stage": stage_no,
+            "result": battle["result"],
+            "is_boss": bool(info["is_boss"]),
+        },
+    )
+    first_clear = False
+    if battle["result"] == "win":
+        first_clear = _record_stage_clear(account, stage_no, battle_id)
+
+    rating = int(character["rating"])
+    battle.update(
+        {
+            "battle_id": battle_id,
+            "wager": wager,
+            "payout": payout,
+            "rating_before": rating,
+            "rating_after": rating,
+        }
+    )
+    _save_battle(
+        account,
+        {
+            "battle_id": battle_id,
+            "opponent_key": f"stage:{stage_no}",
+            "opponent_name": info["name"],
+            "kind": "stage",
+            "difficulty": None,
+            "result": battle["result"],
+            "wager": wager,
+            "payout": payout,
+            "rating_before": rating,
+            "rating_after": rating,
+            "turns": battle["turns"],
+            "log": battle["log"],
+            "stage": stage_no,
+            "is_boss": bool(info["is_boss"]),
+            "zone": info["zone_name"],
+        },
+    )
+    response = _battle_response(
+        account,
+        character,
+        battle,
+        opponent={
+            "key": f"stage:{stage_no}",
+            "name": info["name"],
+            "emoji": info["emoji"],
+            "stats": dict(info["stats"]),
+            "stage": stage_no,
+            "is_boss": bool(info["is_boss"]),
+            "zone_name": info["zone_name"],
+            "difficulty": "boss" if info["is_boss"] else "stage",
+            "reward_multiplier": matchup["win_payout_multiplier"],
+            "win_chance": matchup["win_chance"],
+        },
+        kind="stage",
+    )
+    after = stage_progress(account)
+    doubled_ready = bool(battle["result"] == "win" and payout > 0)
+    response.update(
+        {
+            "stage": stage_no,
+            "stage_info": info,
+            "is_boss": bool(info["is_boss"]),
+            "zone_name": info["zone_name"],
+            "zone_emoji": info["zone_emoji"],
+            "first_clear": first_clear,
+            "highest_cleared_stage": int(after["highest_cleared_stage"]),
+            "next_stage": int(after["next_stage"]),
+            "progress": after,
+            "reward_token": battle_id if doubled_ready else None,
+            "double_available": doubled_ready,
+            "double_bonus_chips": payout if doubled_ready else 0,
+        }
+    )
+    return response
+
+
+def claim_stage_double(
+    account: Account, battle_id: str, ad_session: str, ad_unit: str | None = None
+) -> dict[str, Any]:
+    """스테이지 승리 보상을 광고 시청 후 한 번만 2배로 지급합니다."""
+    token = " ".join(str(battle_id or "").split())
+    session = " ".join(str(ad_session or "").split())
+    if len(token) < 4:
+        raise StageProgressMissing("보상 2배를 받을 전투 기록이 올바르지 않습니다.")
+    if len(session) < 4:
+        raise ArenaError("광고 시청 정보가 올바르지 않습니다. 광고를 다시 봐 주세요.")
+    settle = chips.entry_by_dedupe(account, f"arena:{token}:settle")
+    meta = settle.get("metadata") if settle else None
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    if not settle or str(meta.get("kind") or "") != "stage":
+        raise StageProgressMissing(
+            "스테이지 승리 기록을 찾을 수 없습니다. 새로 도전해 주세요."
+        )
+    if str(meta.get("result") or "") != "win":
+        raise StageProgressMissing("스테이지에서 이긴 전투만 보상을 2배로 받을 수 있습니다.")
+    try:
+        payout = int(settle.get("delta") or 0)
+    except (TypeError, ValueError):
+        payout = 0
+    if payout <= 0:
+        raise StageProgressMissing("이 전투에는 2배로 받을 보상이 없습니다.")
+
+    double_key = f"arena:{account.key}:stage_double:{token}"
+    ad_key = f"arena:{account.key}:stage_ad:{session}"
+    if chips.has_dedupe(account, double_key):
+        raise DuplicateStageReward("이미 보상 2배를 받은 전투입니다. 새 승리에서 다시 받아 보세요.")
+    if chips.has_dedupe(account, ad_key):
+        raise DuplicateStageReward("이미 사용된 광고입니다. 새 광고를 보고 신청해 주세요.")
+    try:
+        outcome = chips.append(
+            account,
+            payout,
+            STAGE_DOUBLE_ACTION,
+            reason=f"스테이지 {int(meta.get('stage') or 0)}층 승리 보상 2배",
+            game="arena",
+            session_id=token,
+            stage="double",
+            dedupe_key=double_key,
+            metadata={
+                "battle_id": token,
+                "stage": int(meta.get("stage") or 0),
+                "ad_session": session,
+                "bonus": payout,
+            },
+        )
+    except chips.DuplicateChipEntry:
+        raise DuplicateStageReward(
+            "이미 보상 2배를 받은 전투입니다. 새 승리에서 다시 받아 보세요."
+        ) from None
+    try:
+        chips.append(
+            account,
+            0,
+            STAGE_AD_ACTION,
+            reason="스테이지 보상 2배 광고 시청",
+            game="arena",
+            session_id=token,
+            stage="double",
+            dedupe_key=ad_key,
+            metadata={
+                "battle_id": token,
+                "ad_unit": (str(ad_unit or "")[:40] or None),
+            },
+        )
+    except chips.DuplicateChipEntry:
+        pass
+    total = payout * 2
+    return {
+        "battle_id": token,
+        "stage": int(meta.get("stage") or 0),
+        "awarded": payout,
+        "reward_total": total,
+        "doubled": True,
+        "chips": outcome.balance,
+        "message": (
+            f"🎬 광고 시청 완료! 승리 보상 +{payout}칩을 한 번 더 받아 "
+            f"이번 승리 총 보상 {total}칩"
+        ),
+    }
+
+
+def stage_double_status(account: Account, battle_id: str) -> dict[str, Any]:
+    """해당 전투의 2배 수령 여부(결과 시트를 다시 열어도 상태를 맞춥니다)."""
+    token = " ".join(str(battle_id or "").split())
+    if len(token) < 4:
+        return {"battle_id": token, "doubled": False, "available": False}
+    settle = chips.entry_by_dedupe(account, f"arena:{token}:settle")
+    meta = settle.get("metadata") if settle else None
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    is_stage_win = bool(
+        settle and str(meta.get("kind") or "") == "stage" and str(meta.get("result") or "") == "win"
+    )
+    doubled = chips.has_dedupe(account, f"arena:{account.key}:stage_double:{token}")
+    return {
+        "battle_id": token,
+        "doubled": doubled,
+        "available": bool(is_stage_win and not doubled),
+    }
+
+
+def stage_health() -> dict[str, Any]:
+    """스테이지 시스템 요약(진단·운영 화면용)."""
+    return {
+        "max_designed_stage": stage_catalog.MAX_DESIGNED_STAGE,
+        "infinite": True,
+        "zones": len(stage_catalog.ZONES),
+        "boss_every": 10,
+        "progress_storage": "chip_ledger_delta0",
+        "clear_action": STAGE_CLEAR_ACTION,
+        "double_action": STAGE_DOUBLE_ACTION,
+        "double_limit_per_win": 1,
+        "reward_engine": "arena_matchup_v1",
+        "target_rtp": REWARD_TARGET_RTP,
+        "currency": "game_chips",
+        "reward_points_used": False,
+    }

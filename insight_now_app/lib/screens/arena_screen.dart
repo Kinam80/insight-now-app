@@ -10,9 +10,11 @@ import '../constants/api_constants.dart';
 import '../constants/ad_config.dart';
 import '../models/ad_reward.dart';
 import '../services/ad_service.dart';
+import '../services/arena_audio.dart';
 import '../services/session.dart';
 import '../widgets/arena_art.dart';
 import '../widgets/arena_daily.dart';
+import '../widgets/arena_stage.dart';
 import '../widgets/bet_controls.dart';
 
 /// 아레나 API 오류(HTTP 상태 + 서버가 준 한국어 안내).
@@ -39,6 +41,8 @@ class ArenaScreen extends StatefulWidget {
     required this.initialChips,
     this.onBalanceChanged,
     this.httpClient,
+    this.audio,
+    this.stageAdWatcher,
   });
 
   final int initialChips;
@@ -46,6 +50,13 @@ class ArenaScreen extends StatefulWidget {
 
   /// 테스트에서 가짜 서버를 주입할 때만 씁니다(앱에서는 null → 기본 http.Client).
   final http.Client? httpClient;
+
+  /// 테스트에서 오디오를 주입하거나 끌 때 씁니다(앱에서는 null → 기본 컨트롤러).
+  final ArenaAudio? audio;
+
+  /// 테스트에서 보상형 광고 시청을 흉내 낼 때 씁니다(앱에서는 null → AdMob).
+  /// `true`를 돌려주면 "광고를 끝까지 봤다"로 보고 서버에 보상 2배를 요청합니다.
+  final Future<bool> Function()? stageAdWatcher;
 
   @override
   State<ArenaScreen> createState() => _ArenaScreenState();
@@ -89,6 +100,8 @@ class _ArenaScreenState extends State<ArenaScreen>
   late final TabController _tabController;
   final math.Random _random = math.Random();
   final AdService _adService = AdService();
+  late final ArenaAudio _audio = widget.audio ?? ArenaAudio();
+  late final bool _ownsAudio = widget.audio == null;
   late final http.Client _client = widget.httpClient ?? http.Client();
   bool get _ownsClient => widget.httpClient == null;
 
@@ -105,6 +118,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   List<dynamic> _opponents = const [];
   List<dynamic> _standings = const [];
   List<dynamic> _battles = const [];
+  Map<String, dynamic>? _stage;
 
   int _wager = 10;
   bool _busy = false;
@@ -114,14 +128,33 @@ class _ArenaScreenState extends State<ArenaScreen>
   void initState() {
     super.initState();
     _chips = widget.initialChips;
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
+    _startAudio();
     _loadAll();
+  }
+
+  Future<void> _startAudio() async {
+    await _audio.init();
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Future<void> _toggleMute() async {
+    await _audio.toggleMuted();
+    if (!mounted) return;
+    setState(() {});
+    _toast(
+      _audio.muted
+          ? '전투 음악과 효과음을 껐습니다. 헤더의 🔊를 누르면 다시 켜집니다.'
+          : '전투 음악과 효과음을 켰습니다.',
+    );
   }
 
   @override
   void dispose() {
     _tabController.dispose();
     _adService.dispose();
+    if (_ownsAudio) _audio.dispose();
     if (_ownsClient) _client.close();
     super.dispose();
   }
@@ -205,6 +238,7 @@ class _ArenaScreenState extends State<ArenaScreen>
         _loadOpponents(),
         _loadLeaderboard(),
         _loadBattles(),
+        _loadStages(),
       ]);
       if (mounted) setState(() => _loading = false);
     } catch (error) {
@@ -286,6 +320,26 @@ class _ArenaScreenState extends State<ArenaScreen>
     setState(() {
       _battles = body['battles'] is List ? body['battles'] as List : const [];
     });
+  }
+
+  /// 스테이지 진행도·현재 층·예상 보상.
+  /// 서버가 아직 이 기능을 모르는 구버전이거나 일시 오류면 화면을 막지 않습니다.
+  Future<void> _loadStages({int? stage}) async {
+    try {
+      final query = StringBuffer('/api/chat/community/arena/stages?wager=$_wager');
+      if (stage != null) query.write('&stage=$stage');
+      final body = await _request('GET', query.toString());
+      if (!mounted) return;
+      setState(() {
+        _stage = body;
+        _chips = _int(body['chips'], _chips);
+        if (body['daily'] is Map) {
+          _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily']));
+        }
+      });
+    } catch (_) {
+      // 스테이지 정보는 보조 정보입니다. 다른 탭은 그대로 쓸 수 있게 둡니다.
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -530,6 +584,7 @@ class _ArenaScreenState extends State<ArenaScreen>
       _loadOpponents(),
       _loadLeaderboard(),
       _loadBattles(),
+      _loadStages(),
     ];
     for (final job in jobs) {
       try {
@@ -559,18 +614,7 @@ class _ArenaScreenState extends State<ArenaScreen>
     setState(() => _adBusy = true);
     final adUnitId = AdConfig.rewardedAdUnitId;
     try {
-      final ad = await _adService.loadRewardedAd(adUnitId);
-      if (!mounted) return;
-      if (ad == null) {
-        _toast('지금은 광고를 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.', error: true);
-        return;
-      }
-      final earned = await _adService.showRewardedAd(ad);
-      if (!mounted) return;
-      if (!earned) {
-        _toast('광고를 끝까지 보지 않아 도전권이 충전되지 않았습니다.', error: true);
-        return;
-      }
+      if (!await _watchRewardedAd()) return;
       final body = await _request(
         'POST',
         '/api/chat/community/arena/refill-ad',
@@ -595,6 +639,66 @@ class _ArenaScreenState extends State<ArenaScreen>
     } finally {
       if (mounted) setState(() => _adBusy = false);
       unawaited(_adService.loadRewardedAd(adUnitId));
+    }
+  }
+
+  /// 보상형 광고 1편을 끝까지 보게 합니다. 다 보면 true.
+  ///
+  /// 테스트에서는 [ArenaScreen.stageAdWatcher]로 대신합니다.
+  Future<bool> _watchRewardedAd() async {
+    final override = widget.stageAdWatcher;
+    if (override != null) return override();
+    final adUnitId = AdConfig.rewardedAdUnitId;
+    final ad = await _adService.loadRewardedAd(adUnitId);
+    if (!mounted) return false;
+    if (ad == null) {
+      _toast('지금은 광고를 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.', error: true);
+      return false;
+    }
+    final earned = await _adService.showRewardedAd(ad);
+    if (!mounted) return false;
+    if (!earned) {
+      _toast('광고를 끝까지 보지 않아 보상이 지급되지 않았습니다.', error: true);
+      return false;
+    }
+    return true;
+  }
+
+  /// 스테이지 승리 후 [🎬 광고 보고 보상 2배 받기].
+  /// 성공하면 안내 문구, 실패하면 null을 돌려줍니다(안내는 스낵바로).
+  Future<String?> _claimStageDouble(String battleId) async {
+    if (!Session.hasToken) {
+      _toast('로그인하면 광고를 보고 승리 보상을 2배로 받을 수 있습니다.', error: true);
+      return null;
+    }
+    if (!await _watchRewardedAd()) return null;
+    try {
+      final body = await _request(
+        'POST',
+        '/api/chat/community/arena/stages/reward-ad',
+        body: {
+          'battle_id': battleId,
+          'ad_session': newAdSessionId(),
+          'ad_unit': AdConfig.rewardedAdUnitId,
+        },
+      );
+      if (!mounted) return _str(body['message']);
+      setState(() => _chips = _int(body['chips'], _chips));
+      widget.onBalanceChanged?.call(_chips);
+      HapticFeedback.mediumImpact();
+      final message = _str(body['message']).isNotEmpty
+          ? _str(body['message'])
+          : '보상 2배 지급 완료!';
+      _toast(message);
+      return message;
+    } on ArenaApiError catch (error) {
+      if (mounted) _toast(error.message, error: true);
+      return null;
+    } catch (_) {
+      if (mounted) {
+        _toast('보상 2배를 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.', error: true);
+      }
+      return null;
     }
   }
 
@@ -639,7 +743,66 @@ class _ArenaScreenState extends State<ArenaScreen>
           'request_id': _requestId(),
         },
       );
-      await _afterBattle(body);
+      await _afterBattle(body, bgm: ArenaBgm.pvp);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 스테이지
+  // ---------------------------------------------------------------------------
+
+  /// 스테이지 한 층에 도전합니다(무인자면 지금 열린 층, 값이 있으면 그 층 재도전).
+  Future<void> _challengeStage({int? stage}) async {
+    final dashboard = _stage;
+    if (dashboard == null) {
+      _toast('스테이지 정보를 불러오지 못했습니다. 새로고침해 주세요.', error: true);
+      return;
+    }
+    final highest = _int(dashboard['highest_cleared_stage']);
+    var detail = _mapOrNull(dashboard['current']);
+    final wanted = stage ?? _int(detail?['stage']);
+    if (wanted <= 0) return;
+    if (detail == null || _int(detail['stage']) != wanted) {
+      await _loadStages(stage: wanted);
+      detail = _mapOrNull(_stage?['current']);
+    }
+    final info = ArenaStageInfo.fromJson(detail);
+    if (info == null) {
+      _toast('이 층의 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.', error: true);
+      return;
+    }
+    if (info.stage > highest + 1 || !info.playable) {
+      _toast('${info.stage}층은 아직 열리지 않았습니다. ${highest + 1}층부터 도전할 수 있습니다.', error: true);
+      return;
+    }
+    if (await _blockedByDailyLimit()) return;
+    if (_chips < _wager) {
+      HapticFeedback.vibrate();
+      await _showChipShortage(price: _wager, name: '${info.stage}층 참가비');
+      return;
+    }
+    final confirmed = await _confirm(
+      title: '${info.isBoss ? '👑 ' : ''}${info.stage}층 · ${info.name}',
+      message: '$_wager칩을 겁니다. 예상 승률 '
+          '${(info.winChance * 100).toStringAsFixed(0)}% · 승리 시 '
+          '${info.winPayoutMultiplier.toStringAsFixed(2)}배(약 ${info.expectedWinChips}칩)\n'
+          '🎬 광고를 보면 이 승리 보상을 한 번 더 받아 약 ${info.expectedDoubleChips}칩이 됩니다.\n'
+          '오늘 남은 도전 ${_daily.remaining}/${_daily.limit}회 · '
+          '패배하면 참가비만 잃고 층은 그대로입니다.',
+      action: '도전',
+    );
+    if (confirmed != true) return;
+    await _run(() async {
+      final body = await _request(
+        'POST',
+        '/api/chat/community/arena/stages/battle',
+        body: {'stage': info.stage, 'wager': _wager, 'request_id': _requestId()},
+      );
+      await _afterBattle(
+        body,
+        bgm: info.isBoss ? ArenaBgm.boss : ArenaBgm.normal,
+        stageMode: true,
+      );
     });
   }
 
@@ -683,14 +846,24 @@ class _ArenaScreenState extends State<ArenaScreen>
     return true;
   }
 
-  Future<void> _afterBattle(Map<String, dynamic> body) async {
+  Future<void> _afterBattle(
+    Map<String, dynamic> body, {
+    ArenaBgm bgm = ArenaBgm.normal,
+    bool stageMode = false,
+  }) async {
     _chips = _int(body['chips'], _chips);
     if (body['daily'] is Map) {
       setState(() => _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily'])));
     }
     widget.onBalanceChanged?.call(_chips);
     if (!mounted) return;
+    final isBoss = body['is_boss'] == true;
+    // 전투 종류별 BGM: 보스전 > PvP > 일반·연습.
+    await _audio.playBgm(isBoss ? ArenaBgm.boss : bgm);
+    if (isBoss) await _audio.playSfx(ArenaSfx.bossIntro);
     final playerLook = _playerLook;
+    final rewardToken = _str(body['reward_token']);
+    if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -699,8 +872,15 @@ class _ArenaScreenState extends State<ArenaScreen>
         battle: body,
         skip: _skipAnimation,
         playerLook: playerLook,
+        audio: _audio,
+        stageMode: stageMode,
+        doubleAvailable: stageMode && body['double_available'] == true,
+        onDoubleReward: stageMode && rewardToken.isNotEmpty
+            ? () => _claimStageDouble(rewardToken)
+            : null,
       ),
     );
+    await _audio.stopBgm();
     // 전투는 이미 끝났으니, 새로고침 실패가 "대전 실패" 안내로 보이지 않게 조용히 갱신합니다.
     await _quietRefresh();
   }
@@ -922,6 +1102,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                 Tab(text: '캐릭터'),
                 Tab(text: '장비 · 강화'),
                 Tab(text: '대전'),
+                Tab(text: '스테이지'),
                 Tab(text: '랭킹'),
               ],
             ),
@@ -936,6 +1117,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                         _characterTab(),
                         _equipmentTab(),
                         _battleTab(),
+                        _stageTab(),
                         _rankTab(),
                       ],
                     ),
@@ -966,6 +1148,17 @@ class _ArenaScreenState extends State<ArenaScreen>
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
+            ),
+          ),
+          // 전투 음악·효과음 음소거 토글(설정은 기기에 저장됩니다).
+          IconButton(
+            onPressed: _toggleMute,
+            tooltip: _audio.muted ? '소리 켜기' : '소리 끄기',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              _audio.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              color: _audio.muted ? Colors.white38 : _gold,
+              size: 20,
             ),
           ),
           Container(
@@ -1691,6 +1884,148 @@ class _ArenaScreenState extends State<ArenaScreen>
     );
   }
 
+  // --- 스테이지 탭 ---
+
+  Widget _stageTab() {
+    final dashboard = _stage;
+    if (dashboard == null) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+        children: [
+          _emptyCard(
+            '스테이지 정보를 불러오지 못했습니다.\n네트워크를 확인하고 다시 시도해 주세요.',
+          ),
+          const SizedBox(height: 10),
+          Center(
+            child: OutlinedButton(
+              onPressed: _busy ? null : () => _run(_loadStages),
+              style: OutlinedButton.styleFrom(foregroundColor: _gold),
+              child: const Text('다시 시도'),
+            ),
+          ),
+        ],
+      );
+    }
+    final current = ArenaStageInfo.fromJson(dashboard['current']);
+    final nextBoss = ArenaStageInfo.fromJson(dashboard['next_boss']);
+    final zones = ArenaZone.listFrom(dashboard['zones']);
+    final highest = _int(dashboard['highest_cleared_stage']);
+    final maxDesigned = _int(dashboard['max_designed_stage'], 100);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+      children: [
+        ArenaDailyQuotaBar(
+          quota: _daily,
+          busy: _busy,
+          adBusy: _adBusy,
+          onRefill: _refillByAd,
+        ),
+        const SizedBox(height: 12),
+        ArenaBetSelector(
+          wager: _wager,
+          chips: _chips,
+          enabled: !_busy,
+          skip: _skipAnimation,
+          onWagerChanged: (value) {
+            setState(() => _wager = value);
+            unawaited(_loadStages());
+          },
+          onSkipChanged: (value) => setState(() => _skipAnimation = value),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Expanded(
+              child: _sectionTitle(
+                '스테이지 사다리',
+                '$maxDesigned층 + 무한 도전 · 최고 $highest층',
+              ),
+            ),
+            IconButton(
+              onPressed: _busy ? null : () => _run(_loadStages),
+              icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.white38),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (current != null)
+          ArenaStageCard(
+            info: current,
+            highestCleared: highest,
+            wager: _wager,
+            busy: _busy,
+            onChallenge: () => _challengeStage(),
+            onReplay: highest >= 1 ? () => _challengeStage(stage: highest) : null,
+          ),
+        const SizedBox(height: 10),
+        if (nextBoss != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: _rose.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _rose.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              children: [
+                Text(nextBoss.emoji, style: const TextStyle(fontSize: 20)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '다음 보스 · ${nextBoss.stage}층 ${nextBoss.name}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        '${nextBoss.zoneName} · ${nextBoss.statsLine}',
+                        style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  '승률 ${(nextBoss.winChance * 100).toStringAsFixed(0)}%',
+                  style: const TextStyle(
+                    color: _rose,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 14),
+        _sectionTitle('구역', '${zones.length}개 · 10층마다 보스'),
+        const SizedBox(height: 8),
+        if (zones.isEmpty)
+          _emptyCard('구역 정보를 불러오지 못했습니다.')
+        else
+          ArenaZoneLadder(
+            zones: zones,
+            highestCleared: highest,
+            currentStage: current?.stage ?? highest + 1,
+            busy: _busy,
+            onPickStage: (stage) => _challengeStage(stage: stage),
+          ),
+        const SizedBox(height: 12),
+        const Text(
+          '10구역 × 10층 = 100층까지 주식 테마 사다리가 이어지고, 101층부터는 적이 계속 '
+          '강해지는 무한 도전입니다. 도전 1회마다 하루 도전권 1장을 쓰고, 승리하면 '
+          '상대가 강할수록 큰 게임 칩 보상을 받습니다(기대 환수율 94% 고정). '
+          '🎬 승리 직후 광고를 보면 그 승리 보상을 한 번 더(2배) 받을 수 있습니다.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+        ),
+      ],
+    );
+  }
+
   // --- 랭킹 탭 ---
 
   Widget _rankTab() {
@@ -1935,11 +2270,27 @@ class BattleSheet extends StatefulWidget {
     required this.battle,
     this.skip = false,
     this.playerLook = ArenaLook.empty,
+    this.audio,
+    this.stageMode = false,
+    this.doubleAvailable = false,
+    this.onDoubleReward,
   });
 
   final Map<String, dynamic> battle;
   final bool skip;
   final ArenaLook playerLook;
+
+  /// 전투 효과음(타격·승패)을 내는 컨트롤러. null이면 무음으로 연출합니다.
+  final ArenaAudio? audio;
+
+  /// 스테이지 전투면 층·진행도·보상 2배 버튼을 함께 보여 줍니다.
+  final bool stageMode;
+
+  /// 이 승리에서 아직 2배를 받지 않았으면 true.
+  final bool doubleAvailable;
+
+  /// [🎬 광고 보고 보상 2배 받기]를 눌렀을 때 실행합니다(성공 시 안내 문구, 실패 시 null).
+  final Future<String?> Function()? onDoubleReward;
 
   @override
   State<BattleSheet> createState() => _BattleSheetState();
@@ -1953,6 +2304,9 @@ class _BattleSheetState extends State<BattleSheet> {
   Timer? _timer;
   late int _visible;
   late bool _finished;
+  bool _doubled = false;
+  bool _doubleBusy = false;
+  String? _doubleMessage;
   late final List<dynamic> _log;
   late final int _playerMax;
   late final int _opponentMax;
@@ -1967,20 +2321,68 @@ class _BattleSheetState extends State<BattleSheet> {
     if (widget.skip) {
       _visible = _log.length;
       _finished = true;
+      _announceResult();
       return;
     }
     _visible = 0;
     _finished = _log.isEmpty;
+    if (_finished) {
+      _announceResult();
+      return;
+    }
     _timer = Timer.periodic(const Duration(milliseconds: 430), (timer) {
       if (!mounted) return;
       if (_visible >= _log.length) {
         timer.cancel();
         setState(() => _finished = true);
+        _announceResult();
         return;
       }
       setState(() => _visible += 1);
       HapticFeedback.selectionClick();
+      _playLogSound(_visible - 1);
     });
+  }
+
+  /// 방금 보여 준 로그 한 줄에 맞는 타격음을 냅니다(빗나감은 무음).
+  void _playLogSound(int index) {
+    final audio = widget.audio;
+    if (audio == null || index < 0 || index >= _log.length) return;
+    final entry = _log[index];
+    if (entry is! Map) return;
+    final damage = _ArenaScreenState._int(entry['damage']);
+    if (damage <= 0) return;
+    unawaited(audio.playHit(crit: entry['crit'] == true));
+  }
+
+  /// 승리·패배 효과음은 연출이 끝난 뒤 한 번만 냅니다.
+  void _announceResult() {
+    final audio = widget.audio;
+    if (audio == null) return;
+    final result = _ArenaScreenState._str(widget.battle['result']);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(audio.playResult(result));
+    });
+  }
+
+  Future<void> _claimDouble() async {
+    final handler = widget.onDoubleReward;
+    if (handler == null || _doubleBusy || _doubled) return;
+    setState(() {
+      _doubleBusy = true;
+    });
+    try {
+      final message = await handler();
+      if (!mounted) return;
+      if (message != null) {
+        setState(() {
+          _doubled = true;
+          _doubleMessage = message;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _doubleBusy = false);
+    }
   }
 
   @override
@@ -2149,6 +2551,14 @@ class _BattleSheetState extends State<BattleSheet> {
                     ),
                   ],
                 ),
+                if (widget.stageMode) ...[
+                  const SizedBox(height: 12),
+                  _stageSummary(result),
+                  if (widget.doubleAvailable) ...[
+                    const SizedBox(height: 10),
+                    _doubleBlock(),
+                  ],
+                ],
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
@@ -2183,6 +2593,142 @@ class _BattleSheetState extends State<BattleSheet> {
         ),
         const SizedBox(height: 2),
         Text(label, style: const TextStyle(color: Colors.white38, fontSize: 9.5)),
+      ],
+    );
+  }
+
+  /// 스테이지 진행도 한 줄 — 몇 층을 넘었고 다음이 어느 층인지.
+  Widget _stageSummary(String result) {
+    final stage = _ArenaScreenState._int(widget.battle['stage']);
+    final highest = _ArenaScreenState._int(widget.battle['highest_cleared_stage']);
+    final next = _ArenaScreenState._int(widget.battle['next_stage'], highest + 1);
+    final zone = _ArenaScreenState._str(widget.battle['zone_name']);
+    final firstClear = widget.battle['first_clear'] == true;
+    final isBoss = widget.battle['is_boss'] == true;
+    final cleared = result == 'win';
+    final headline = cleared
+        ? (firstClear ? '첫 클리어!' : '다시 클리어!')
+        : result == 'draw'
+        ? '무승부 · 참가비 환급'
+        : '패배 · 층은 그대로';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: (cleared ? _mint : _rose).withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: (cleared ? _mint : _rose).withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Text(
+                isBoss ? '👑' : '🗺️',
+                style: const TextStyle(fontSize: 15),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '$stage층 · $zone',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Text(
+                headline,
+                style: TextStyle(
+                  color: cleared ? _mint : _rose,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  cleared
+                      ? '최고 기록 $highest층 · 다음은 $next층'
+                      : '최고 기록 $highest층 · 다음은 ${highest + 1}층',
+                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                ),
+              ),
+              Text(
+                '보상 ${_ArenaScreenState._int(widget.battle['payout'])}칩',
+                style: const TextStyle(
+                  color: _gold,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// [🎬 광고 보고 보상 2배 받기] — 이미 받았으면 완료 표시.
+  Widget _doubleBlock() {
+    final bonus = _ArenaScreenState._int(widget.battle['double_bonus_chips']);
+    if (_doubled) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: _mint.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _mint.withValues(alpha: 0.35)),
+        ),
+        child: Text(
+          _doubleMessage ?? '✅ 보상 2배 지급 완료',
+          style: const TextStyle(
+            color: _mint,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            height: 1.4,
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        SizedBox(
+          width: double.infinity,
+          height: 42,
+          child: ElevatedButton.icon(
+            onPressed: _doubleBusy ? null : _claimDouble,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _gold.withValues(alpha: 0.2),
+              foregroundColor: _gold,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            icon: _doubleBusy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: _gold),
+                  )
+                : const Icon(Icons.movie_creation_rounded, size: 17),
+            label: Text(
+              _doubleBusy ? '광고 확인 중…' : '🎬 광고 보고 보상 2배 받기',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '이 승리의 보상 $bonus칩을 한 번 더 받아 총 ${bonus * 2}칩이 됩니다. (전투당 1회)',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.4),
+        ),
       ],
     );
   }
