@@ -172,7 +172,218 @@ EQUIPMENT_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "치명타에 모든 것을 건 상위 장신구입니다.",
     },
 )
-_CATALOG_BY_ID = {item["id"]: item for item in EQUIPMENT_CATALOG}
+# ---------------------------------------------------------------------------
+# 보스 전용 드롭 장비 · 등급 · 서버 수량 상한
+# ---------------------------------------------------------------------------
+# 상점 장비(게임 칩 구매)는 모두 일반(common) 등급입니다. 보스 드롭 장비만
+# 레어(rare)·영웅(heroic)·신화(mythic) 등급을 가지며, **종류별 서버 전체 보유 수량
+# 상한(Rarity Cap)** 이 있습니다. 인벤토리+장착을 합친 총량이 상한에 닿으면 그 장비는
+# 보스 드롭 풀에서 닫히고, 누군가 강화 파괴로 깨뜨려 수량이 줄면 다시 열립니다.
+#
+# 저장은 새 테이블 없이 기존 `arena_inventory` 행으로 셉니다(계정당 같은 장비 1개).
+RARITY_COMMON = "common"
+RARITY_RARE = "rare"
+RARITY_HEROIC = "heroic"
+RARITY_MYTHIC = "mythic"
+RARITY_ORDER: dict[str, int] = {
+    RARITY_COMMON: 0,
+    RARITY_RARE: 1,
+    RARITY_HEROIC: 2,
+    RARITY_MYTHIC: 3,
+}
+RARITY_LABELS: dict[str, str] = {
+    RARITY_COMMON: "일반",
+    RARITY_RARE: "레어",
+    RARITY_HEROIC: "영웅",
+    RARITY_MYTHIC: "신화",
+}
+RARITY_EMOJI: dict[str, str] = {
+    RARITY_COMMON: "",
+    RARITY_RARE: "🔹",
+    RARITY_HEROIC: "🔶",
+    RARITY_MYTHIC: "✨",
+}
+RARITY_COLORS: dict[str, str] = {
+    RARITY_COMMON: "#94A3B8",
+    RARITY_RARE: "#60A5FA",
+    RARITY_HEROIC: "#C084FC",
+    RARITY_MYTHIC: "#F6C85F",
+}
+# 종류(장비 id)별 서버 전체 보유 수량 상한. None은 무제한입니다.
+RARITY_SUPPLY_CAP: dict[str, int | None] = {
+    RARITY_COMMON: None,
+    RARITY_RARE: 25,
+    RARITY_HEROIC: 8,
+    RARITY_MYTHIC: 3,
+}
+# 보스 처치(승리) 1회당 드롭 판정 확률. 등급이 높을수록 희귀합니다.
+BOSS_DROP_CHANCE: dict[str, float] = {
+    RARITY_RARE: 0.30,
+    RARITY_HEROIC: 0.16,
+    RARITY_MYTHIC: 0.07,
+}
+
+# 10층 보스 10종이 각각 하나씩 떨어뜨리는 보스 전용 장비.
+#   tier 3=레어, 4=영웅, 5=신화. 상점에는 절대 팔지 않습니다(shop_available=False).
+BOSS_DROPS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "loot_slime_bulwark",
+        "name": "물타기 갑주",
+        "emoji": "🟢",
+        "slot": SLOT_ARMOR,
+        "tier": 3,
+        "rarity": RARITY_RARE,
+        "boss_stage": 10,
+        "boss_name": "물타기 대왕 슬라임",
+        "stats": {"defense": 12, "hp": 45},
+        "enhance_per_level": {"defense": 4, "hp": 15},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_RARE],
+        "shop_available": False,
+        "description": "10층 물타기 대왕 슬라임이 떨어뜨린 레어 방어구. 물을 타도 버티는 갑주입니다.",
+    },
+    {
+        "id": "loot_mob_signet",
+        "name": "작전세력의 인장",
+        "emoji": "🕴️",
+        "slot": SLOT_ACCESSORY,
+        "tier": 3,
+        "rarity": RARITY_RARE,
+        "boss_stage": 20,
+        "boss_name": "작전세력 두목",
+        "stats": {"crit": 8, "attack": 3},
+        "enhance_per_level": {"crit": 2, "attack": 1},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_RARE],
+        "shop_available": False,
+        "description": "20층 작전세력 두목의 인장. 판이 짜여 있을수록 치명타가 아프게 들어갑니다.",
+    },
+    {
+        "id": "loot_short_slash",
+        "name": "공매도 참격검",
+        "emoji": "🗡️",
+        "slot": SLOT_WEAPON,
+        "tier": 3,
+        "rarity": RARITY_RARE,
+        "boss_stage": 30,
+        "boss_name": "무차입 공매도 기사",
+        "stats": {"attack": 20, "crit": 3},
+        "enhance_per_level": {"attack": 6, "crit": 1},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_RARE],
+        "shop_available": False,
+        "description": "30층 무차입 공매도 기사의 검. 하락장에서 빛나는 한 방입니다.",
+    },
+    {
+        "id": "loot_hawk_plate",
+        "name": "매파의 골렘 판금",
+        "emoji": "🦅",
+        "slot": SLOT_ARMOR,
+        "tier": 4,
+        "rarity": RARITY_HEROIC,
+        "boss_stage": 40,
+        "boss_name": "매파 연준 골렘",
+        "stats": {"defense": 18, "hp": 70},
+        "enhance_per_level": {"defense": 5, "hp": 22},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_HEROIC],
+        "shop_available": False,
+        "description": "40층 매파 연준 골렘의 판금. 금리 인상도 튕겨 내는 두께입니다.",
+    },
+    {
+        "id": "loot_hydra_eye",
+        "name": "히드라의 공포의 눈",
+        "emoji": "🐍",
+        "slot": SLOT_ACCESSORY,
+        "tier": 4,
+        "rarity": RARITY_HEROIC,
+        "boss_stage": 50,
+        "boss_name": "어닝쇼크 히드라",
+        "stats": {"crit": 12, "attack": 4, "hp": 30},
+        "enhance_per_level": {"crit": 3, "attack": 2, "hp": 10},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_HEROIC],
+        "shop_available": False,
+        "description": "50층 어닝쇼크 히드라의 눈. 머리를 하나 베도 또 다른 공포가 튀어나옵니다.",
+    },
+    {
+        "id": "loot_inventory_cannon",
+        "name": "재고폭탄 캐논",
+        "emoji": "🤖",
+        "slot": SLOT_WEAPON,
+        "tier": 4,
+        "rarity": RARITY_HEROIC,
+        "boss_stage": 60,
+        "boss_name": "재고폭탄 메카",
+        "stats": {"attack": 27, "defense": 4},
+        "enhance_per_level": {"attack": 8, "defense": 2},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_HEROIC],
+        "shop_available": False,
+        "description": "60층 재고폭탄 메카의 캐논. 쌓인 재고를 통째로 쏘아 냅니다.",
+    },
+    {
+        "id": "loot_leviathan_heart",
+        "name": "레비아탄의 심장",
+        "emoji": "🐋",
+        "slot": SLOT_ACCESSORY,
+        "tier": 5,
+        "rarity": RARITY_MYTHIC,
+        "boss_stage": 70,
+        "boss_name": "킹달러 레비아탄",
+        "stats": {"crit": 15, "attack": 8, "hp": 40},
+        "enhance_per_level": {"crit": 3, "attack": 3, "hp": 15},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_MYTHIC],
+        "shop_available": False,
+        "description": "70층 킹달러 레비아탄의 심장. 서버에 3개까지만 존재하는 신화 장신구입니다.",
+    },
+    {
+        "id": "loot_margincall_scythe",
+        "name": "마진콜 사신의 낫",
+        "emoji": "💀",
+        "slot": SLOT_WEAPON,
+        "tier": 5,
+        "rarity": RARITY_MYTHIC,
+        "boss_stage": 80,
+        "boss_name": "마진콜 사신",
+        "stats": {"attack": 36, "crit": 6},
+        "enhance_per_level": {"attack": 11, "crit": 2},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_MYTHIC],
+        "shop_available": False,
+        "description": "80층 마진콜 사신의 낫. 서버에 3자루까지만 존재하는 신화 무기입니다.",
+    },
+    {
+        "id": "loot_sidecar_exosuit",
+        "name": "타이탄의 외골격",
+        "emoji": "🛡️",
+        "slot": SLOT_ARMOR,
+        "tier": 5,
+        "rarity": RARITY_MYTHIC,
+        "boss_stage": 90,
+        "boss_name": "사이드카 타이탄",
+        "stats": {"defense": 24, "hp": 100},
+        "enhance_per_level": {"defense": 7, "hp": 30},
+        "drop_chance": BOSS_DROP_CHANCE[RARITY_MYTHIC],
+        "shop_available": False,
+        "description": "90층 사이드카 타이탄의 외골격. 서버에 3벌까지만 존재하는 신화 방어구입니다.",
+    },
+    {
+        "id": "loot_blackswan_sword",
+        "name": "블랙스완 드래곤 소드",
+        "emoji": "🐉",
+        "slot": SLOT_WEAPON,
+        "tier": 5,
+        "rarity": RARITY_MYTHIC,
+        "boss_stage": 100,
+        "boss_name": "블랙스완 드래곤",
+        "stats": {"attack": 42, "crit": 10},
+        "enhance_per_level": {"attack": 13, "crit": 2},
+        "drop_chance": 0.06,
+        "shop_available": False,
+        "description": "100층 블랙스완 드래곤의 검. 서버에 3자루까지만 존재하는 최종 신화 무기입니다.",
+    },
+)
+
+SHOP_CATALOG: tuple[dict[str, Any], ...] = EQUIPMENT_CATALOG
+ALL_EQUIPMENT: tuple[dict[str, Any], ...] = EQUIPMENT_CATALOG + BOSS_DROPS
+BOSS_DROP_BY_STAGE: dict[int, dict[str, Any]] = {
+    int(item["boss_stage"]): item for item in BOSS_DROPS
+}
+_CATALOG_BY_ID: dict[str, dict[str, Any]] = {item["id"]: item for item in ALL_EQUIPMENT}
 
 # ---------------------------------------------------------------------------
 # 강화
@@ -194,9 +405,32 @@ ENHANCE_SUCCESS_RATES: tuple[float, ...] = (
 )
 # +1 ~ +10 도전 비용의 기준값(1티어). 티어가 높을수록 비쌉니다.
 ENHANCE_COST_TABLE: tuple[int, ...] = (40, 70, 120, 200, 320, 480, 700, 1000, 1400, 1900)
-TIER_COST_FACTOR: dict[int, float] = {1: 1.0, 2: 1.8, 3: 2.8}
+TIER_COST_FACTOR: dict[int, float] = {1: 1.0, 2: 1.8, 3: 2.8, 4: 3.8, 5: 5.0}
 # 실패해도 레벨이 내려가지 않습니다(재화만 소모). 대신 확률이 크게 낮아집니다.
 ENHANCE_DOWNGRADE_ON_FAIL = False
+
+# ---------------------------------------------------------------------------
+# 강화 파괴 (+4부터 위험!)
+# ---------------------------------------------------------------------------
+# +0→+3까지는 실패해도 안전합니다. +4 이상 '도전'이 실패하면 장비가 파괴될 수 있고,
+# 파괴되면 그 장비는 인벤토리·장착에서 영구 소멸하며 파편(소량 칩)만 남습니다.
+# 신화 장비가 파괴되면 서버 보유 총량이 1 줄어 다시 보스 드롭 풀에 자리가 납니다.
+ENHANCE_SAFE_MAX_LEVEL = 3
+# 도전 목표 레벨별 "실패했을 때 파괴될 확률"(조건부).
+ENHANCE_BREAK_ON_FAIL: dict[int, float] = {
+    4: 0.25,
+    5: 0.30,
+    6: 0.35,
+    7: 0.45,
+    8: 0.55,
+    9: 0.65,
+    10: 0.75,
+}
+# 파괴 시 돌려주는 파편(칩) — 원가의 15% + 강화 레벨 비례. 강화 실패의 손실을
+# 조금이나마 덜어 주지만, 장비를 다시 사는 것보다는 훨씬 적습니다.
+FRAGMENT_PRICE_RATIO = 0.15
+FRAGMENT_PER_LEVEL = 12
+FRAGMENT_MIN = 20
 
 # ---------------------------------------------------------------------------
 # 대전
@@ -224,6 +458,9 @@ REWARD_MIN_MULTIPLIER = 0.5
 ESTIMATION_SIMS = 240
 PVP_DRAW_PAYOUT = 1.0
 PVP_DAILY_PER_OPPONENT = 5
+# PvP에서 진 쪽이 장비를 가지고 있으면 이 확률로 1개를 떨어뜨려 이긴 쪽 인벤토리로
+# 옮깁니다. 무장비면 아무 일도 없고, 신화 장비도 '이동'만 하므로 서버 총량은 그대로입니다.
+PVP_LOOT_CHANCE = 0.25
 
 # ---------------------------------------------------------------------------
 # 일일 도전 횟수(서버 기준 · KST 자정 초기화)
@@ -298,6 +535,10 @@ class NotOwned(ArenaError):
     """보유하지 않은 장비입니다."""
 
 
+class NotForSale(ArenaError):
+    """상점에서 팔지 않는(보스 전용 드롭) 장비입니다."""
+
+
 class MaxEnhanceLevel(ArenaError):
     """이미 +10까지 강화했습니다."""
 
@@ -362,6 +603,9 @@ _memory_lock = threading.RLock()
 _characters: dict[str, dict[str, Any]] = {}
 _inventory: dict[tuple[str, str], dict[str, Any]] = {}
 _battles: dict[str, dict[str, Any]] = {}
+# 강화 파괴로 사라진 장비의 묘비. DB 삭제가 일시적으로 실패해도 화면·수량 계산에서
+# 즉시 빠지게 하고, 같은 장비를 다시 얻으면(구매·드롭·약탈) 지웁니다.
+_destroyed: set[tuple[str, str]] = set()
 
 
 def storage_mode(force: bool = False) -> str:
@@ -397,6 +641,7 @@ def reset_runtime_state() -> None:
         _characters.clear()
         _inventory.clear()
         _battles.clear()
+        _destroyed.clear()
 
 
 def storage_detail() -> dict[str, Any]:
@@ -408,8 +653,11 @@ def storage_detail() -> dict[str, Any]:
         "tables": [CHARACTER_TABLE, INVENTORY_TABLE, BATTLE_TABLE],
         "fallback_reason": detail,
         "equipment_items": len(EQUIPMENT_CATALOG),
+        "boss_drop_items": len(BOSS_DROPS),
+        "rarity_caps": {key: RARITY_SUPPLY_CAP[key] for key in RARITY_ORDER},
         "ai_bots": list(AI_BOTS),
         "enhance_max_level": ENHANCE_MAX_LEVEL,
+        "enhance_safe_max_level": ENHANCE_SAFE_MAX_LEVEL,
         "daily_battles": {
             "free_per_day": DAILY_FREE_BATTLES,
             "ad_refill_amount": AD_REFILL_BATTLES,
@@ -440,6 +688,126 @@ def _item(item_id: str) -> dict[str, Any]:
     if item is None:
         raise UnknownEquipment(item_id)
     return item
+
+
+# ---------------------------------------------------------------------------
+# 등급 · 공개 핸들 · 서버 보유 수량
+# ---------------------------------------------------------------------------
+
+
+def item_rarity(item: dict[str, Any]) -> str:
+    rarity = str(item.get("rarity") or RARITY_COMMON)
+    return rarity if rarity in RARITY_ORDER else RARITY_COMMON
+
+
+def item_drop_only(item: dict[str, Any]) -> bool:
+    return bool(item.get("shop_available") is False or item.get("boss_stage"))
+
+
+def rarity_view(rarity: str) -> dict[str, Any]:
+    """앱이 색·이름·이모지를 그대로 쓸 수 있게 등급 표시를 묶어 돌려줍니다."""
+    key = rarity if rarity in RARITY_ORDER else RARITY_COMMON
+    return {
+        "id": key,
+        "label": RARITY_LABELS[key],
+        "emoji": RARITY_EMOJI[key],
+        "color": RARITY_COLORS[key],
+        "order": RARITY_ORDER[key],
+    }
+
+
+def public_handle(account_key: str) -> str:
+    """대전 상대·랭킹에서 쓰는 공개 핸들.
+
+    계정 키(`user:<uuid>`)나 이메일을 절대 그대로 내보내지 않기 위해, 계정 키에서
+    만든 **되돌릴 수 없는 짧은 해시**만 공개합니다. 같은 계정이면 항상 같은 값입니다.
+    """
+    import hashlib
+
+    digest = hashlib.sha256(f"arena:{account_key}".encode("utf-8")).hexdigest()
+    return f"a{digest[:11]}"
+
+
+def _boss_drop_for_stage(stage: int) -> dict[str, Any] | None:
+    """10층 단위 보스 층이면 그 보스의 드롭 장비를 돌려줍니다(무한 층은 순환)."""
+    try:
+        value = int(stage)
+    except (TypeError, ValueError):
+        return None
+    if value < 10 or value % 10 != 0:
+        return None
+    base_stage = ((value - 1) // 10 % len(BOSS_DROPS) + 1) * 10
+    return BOSS_DROP_BY_STAGE.get(int(base_stage))
+
+
+def _supply_counts() -> dict[str, int]:
+    """장비 id별 서버 전체 보유 수량(인벤토리+장착). 한 번의 조회로 모두 셉니다."""
+    seen: dict[str, set[str]] = {}
+    with _memory_lock:
+        for (key, item_id), _row in _inventory.items():
+            if (key, item_id) in _destroyed:
+                continue
+            seen.setdefault(item_id, set()).add(key)
+    if storage_mode() == MODE_TABLE:
+        try:
+            rows = (
+                supabase.table(INVENTORY_TABLE)
+                .select("account_key,item_id")
+                .execute()
+                .data
+                or []
+            )
+            for row in rows:
+                account_key = str(row.get("account_key") or "")
+                item_id = str(row.get("item_id") or "")
+                if not account_key or not item_id:
+                    continue
+                if (account_key, item_id) in _destroyed:
+                    continue
+                seen.setdefault(item_id, set()).add(account_key)
+        except Exception:  # noqa: BLE001 - 일시 오류는 메모리 집계로 계속
+            pass
+    return {item_id: len(keys) for item_id, keys in seen.items()}
+
+
+def item_supply(item_id: str, counts: dict[str, int] | None = None) -> int:
+    table = counts if counts is not None else _supply_counts()
+    return int(table.get(str(item_id), 0))
+
+
+def item_supply_status(item: dict[str, Any], counts: dict[str, int] | None = None) -> dict[str, Any]:
+    """서버 수량 상한 대비 현재 보유량·남은 자리(드롭 풀이 열렸는지)."""
+    rarity = item_rarity(item)
+    cap = RARITY_SUPPLY_CAP.get(rarity)
+    owned = item_supply(item["id"], counts)
+    if cap is None:
+        return {"cap": None, "owned": owned, "remaining": None, "open": True, "limited": False}
+    remaining = max(0, int(cap) - owned)
+    return {
+        "cap": int(cap),
+        "owned": owned,
+        "remaining": remaining,
+        "open": remaining > 0,
+        "limited": True,
+    }
+
+
+def loot_health() -> dict[str, Any]:
+    """보스 드롭·등급 상한·강화 파괴·PvP 약탈 규칙 요약(진단/운영 화면용)."""
+    return {
+        "boss_drops": len(BOSS_DROPS),
+        "boss_stages": sorted(BOSS_DROP_BY_STAGE),
+        "rarities": {key: RARITY_LABELS[key] for key in RARITY_ORDER},
+        "supply_caps": {key: RARITY_SUPPLY_CAP[key] for key in RARITY_ORDER},
+        "drop_chances": {
+            item["id"]: item["drop_chance"] for item in BOSS_DROPS
+        },
+        "enhance_safe_max_level": ENHANCE_SAFE_MAX_LEVEL,
+        "enhance_break_on_fail": dict(ENHANCE_BREAK_ON_FAIL),
+        "pvp_loot_chance": PVP_LOOT_CHANCE,
+        "currency": "game_chips",
+        "reward_points_used": False,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +947,8 @@ def me(account: Account) -> dict[str, Any]:
             "stats": stats_view["stats"],
             "base_stats": stats_view["base"],
             "equipment_bonus": stats_view["equipment"],
+            "combat_power": stats_view["combat_power"],
+            "aura": stats_view["aura"],
         },
         "equipped_ids": stats_view["equipped_ids"],
         "daily": daily_status(account),
@@ -725,6 +1095,9 @@ def _inventory_rows(account: Account) -> list[dict[str, Any]]:
             )
             for row in rows:
                 item = _normalize_item(row)
+                if (account.key, item["item_id"]) in _destroyed:
+                    # 강화 파괴로 사라졌는데 DB 삭제가 미처 안 된 행은 보이지 않게 합니다.
+                    continue
                 merged[item["item_id"]] = item
         except Exception:  # noqa: BLE001 - 테이블 손상/일시 오류는 메모리로 보완
             pass
@@ -748,9 +1121,26 @@ def _normalize_item(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _delete_item(account: Account, item_id: str) -> None:
+    """강화 파괴·약탈로 장비를 영구 소멸시킵니다(장착 중이어도 사라집니다)."""
+    item_key = str(item_id)
+    with _memory_lock:
+        _inventory.pop((account.key, item_key), None)
+        _destroyed.add((account.key, item_key))
+    if storage_mode() == MODE_TABLE:
+        try:
+            supabase.table(INVENTORY_TABLE).delete().eq("account_key", account.key).eq(
+                "item_id", item_key
+            ).execute()
+        except Exception as exc:  # noqa: BLE001 - 지워지지 않으면 화면에서만이라도 숨깁니다
+            print(f"WARNING: arena_inventory 삭제 실패: {type(exc).__name__}: {exc}")
+
+
 def _save_item(
     account: Account, row: dict[str, Any], *, strict: bool = False
 ) -> None:
+    with _memory_lock:
+        _destroyed.discard((account.key, str(row.get("item_id") or "")))
     payload = _row_payload(
         {**row, "account_key": account.key, "updated_at": _now().isoformat()},
         _ITEM_COLUMNS,
@@ -802,6 +1192,46 @@ def _item_stats(item: dict[str, Any], level: int) -> dict[str, int]:
     return stats
 
 
+POWER_WEIGHTS: dict[str, int] = {"attack": 10, "defense": 8, "hp": 1, "crit": 6}
+
+
+def combat_power(stats: dict[str, Any]) -> int:
+    """기본 스탯 + 장착 장비 능력치 + 강화 수치를 합산한 전투력.
+
+    같은 계산식을 랭킹·상대 목록·장비 구경 팝업이 모두 쓰므로, 어느 화면에서 봐도
+    같은 값이 나옵니다.
+    """
+    total = 0
+    for key, weight in POWER_WEIGHTS.items():
+        try:
+            total += int(stats.get(key) or 0) * weight
+        except (TypeError, ValueError):
+            continue
+    return int(total)
+
+
+def _aura_from(breakdown: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """장착 장비 중 가장 높은 등급의 오라 배지(레어 이상만)."""
+    best = RARITY_COMMON
+    best_item: dict[str, Any] | None = None
+    for entry in breakdown:
+        item = _CATALOG_BY_ID.get(str(entry.get("item_id") or ""))
+        if item is None:
+            continue
+        rarity = item_rarity(item)
+        if RARITY_ORDER[rarity] > RARITY_ORDER[best]:
+            best = rarity
+            best_item = item
+    if best_item is None or best == RARITY_COMMON:
+        return None
+    return {
+        **rarity_view(best),
+        "item_id": best_item["id"],
+        "item_name": best_item["name"],
+        "aura": True,
+    }
+
+
 def effective_stats(account: Account) -> dict[str, Any]:
     """기본 스탯 + 장착 장비(강화 포함)를 합산한 실제 전투 스탯."""
     stats = dict(BASE_STATS)
@@ -831,23 +1261,52 @@ def effective_stats(account: Account) -> dict[str, Any]:
     stats["hp"] = max(1, int(stats.get("hp", 1)))
     stats["attack"] = max(1, int(stats.get("attack", 1)))
     stats["defense"] = max(0, int(stats.get("defense", 0)))
+    breakdown.sort(key=lambda entry: -RARITY_ORDER.get(item_rarity(_CATALOG_BY_ID[entry["item_id"]]), 0))
     return {
         "stats": stats,
         "base": dict(BASE_STATS),
         "equipment": breakdown,
         "equipped_ids": equipped_ids,
+        "combat_power": combat_power(stats),
+        "aura": _aura_from(breakdown),
     }
 
 
 def _equipment_view(account: Account) -> list[dict[str, Any]]:
+    """상점 장비 + 보스 드롭 장비 전체를 내 보유·장착·강화 상태와 함께 보여 줍니다."""
     rows = {row["item_id"]: row for row in _inventory_rows(account)}
+    counts = _supply_counts()
     view: list[dict[str, Any]] = []
-    for item in EQUIPMENT_CATALOG:
+    for item in ALL_EQUIPMENT:
         row = rows.get(item["id"])
         level = int(row["enhance_level"]) if row else 0
+        rarity = item_rarity(item)
+        drop_only = item_drop_only(item)
         view.append(
             {
-                **{key: item[key] for key in ("id", "name", "emoji", "slot", "tier", "price_chips", "description")},
+                **{
+                    key: item.get(key)
+                    for key in (
+                        "id",
+                        "name",
+                        "emoji",
+                        "slot",
+                        "tier",
+                        "description",
+                        "boss_stage",
+                        "boss_name",
+                        "drop_chance",
+                    )
+                },
+                "price_chips": int(item.get("price_chips") or 0),
+                "shop_available": not drop_only,
+                "drop_only": drop_only,
+                "rarity": rarity,
+                "rarity_label": RARITY_LABELS[rarity],
+                "rarity_emoji": RARITY_EMOJI[rarity],
+                "rarity_color": RARITY_COLORS[rarity],
+                "rarity_order": RARITY_ORDER[rarity],
+                "supply": item_supply_status(item, counts),
                 "slot_label": SLOT_LABELS.get(item["slot"], item["slot"]),
                 "stats": dict(item["stats"]),
                 "enhance_per_level": dict(item["enhance_per_level"]),
@@ -857,6 +1316,10 @@ def _equipment_view(account: Account) -> list[dict[str, Any]]:
                 "total_stats": _item_stats(item, level),
                 "enhance_cost": enhance_cost(item["id"], level),
                 "enhance_rate": enhance_rate(level),
+                "enhance_safe": level < ENHANCE_SAFE_MAX_LEVEL,
+                "break_rate_on_fail": enhance_break_rate(level),
+                "break_rate": enhance_break_absolute_rate(level),
+                "fragment_reward": fragment_reward(item, level),
             }
         )
     return view
@@ -876,6 +1339,8 @@ def overview(account: Account) -> dict[str, Any]:
             "stats": stats_view["stats"],
             "base_stats": stats_view["base"],
             "equipment_bonus": stats_view["equipment"],
+            "combat_power": stats_view["combat_power"],
+            "aura": stats_view["aura"],
         },
         "equipped_ids": stats_view["equipped_ids"],
         "equipment": equipment,
@@ -908,7 +1373,8 @@ def shop(account: Account) -> dict[str, Any]:
     chip_balance = chips.balance(account)
     items = []
     for entry in _equipment_view(account):
-        items.append({**entry, "affordable": chip_balance >= int(entry["price_chips"])})
+        affordable = bool(entry["shop_available"]) and chip_balance >= int(entry["price_chips"])
+        items.append({**entry, "affordable": affordable})
     return {
         "chips": chip_balance,
         "storage": storage_mode(),
@@ -916,6 +1382,9 @@ def shop(account: Account) -> dict[str, Any]:
             {"id": slot, "label": SLOT_LABELS[slot]} for slot in EQUIP_SLOTS
         ],
         "items": items,
+        "shop_items": sum(1 for entry in items if entry["shop_available"]),
+        "drop_items": sum(1 for entry in items if entry["drop_only"]),
+        "rarities": {key: rarity_view(key) for key in RARITY_ORDER},
     }
 
 
@@ -926,6 +1395,11 @@ def buy(account: Account, item_id: str, request_id: str | None = None) -> dict[s
     장착 중인 장비가 있으면 보유만 하고 auto_equipped=False로 알려 줍니다.
     """
     item = _item(item_id)
+    if item_drop_only(item):
+        raise NotForSale(
+            f"{item['name']}은(는) 보스 드롭 전용 장비입니다. "
+            f"{int(item.get('boss_stage') or 0)}층 보스를 이기면 확률로 얻을 수 있습니다."
+        )
     chips.ensure_starter(account)
     if _owned(account, item["id"]):
         raise AlreadyOwned(item["name"])
@@ -1033,12 +1507,44 @@ def enhance_rate(current_level: int) -> float | None:
     return ENHANCE_SUCCESS_RATES[level]
 
 
+def enhance_break_rate(current_level: int) -> float:
+    """이 도전이 **실패했을 때** 장비가 파괴될 확률(+4부터). +3 이하는 0입니다."""
+    target = int(current_level) + 1
+    if target <= ENHANCE_SAFE_MAX_LEVEL:
+        return 0.0
+    return float(ENHANCE_BREAK_ON_FAIL.get(target, 0.0))
+
+
+def enhance_break_absolute_rate(current_level: int) -> float:
+    """도전 1회 기준 절대 파괴 확률(= 실패확률 × 실패 시 파괴확률).
+
+    앱의 강화 화면이 "성공 확률 / 파괴 확률"을 함께 보여 줄 때 쓰는 값입니다.
+    """
+    rate = enhance_rate(current_level)
+    if rate is None:
+        return 0.0
+    return round((1.0 - float(rate)) * enhance_break_rate(current_level), 4)
+
+
+def fragment_reward(item: dict[str, Any], current_level: int) -> int:
+    """파괴된 장비 대신 돌려주는 파편(게임 칩). 재구매보다 훨씬 적습니다."""
+    price = int(item.get("price_chips") or 0)
+    if price <= 0:
+        # 보스 드롭 장비는 상점 가격이 없으므로 티어 기준 가격으로 계산합니다.
+        price = {1: 250, 2: 900, 3: 2400, 4: 5200, 5: 9000}.get(int(item.get("tier") or 1), 250)
+    value = price * FRAGMENT_PRICE_RATIO + FRAGMENT_PER_LEVEL * int(current_level)
+    return max(FRAGMENT_MIN, int(round(value)))
+
+
 def enhancement_table() -> list[dict[str, Any]]:
     return [
         {
             "target_level": level + 1,
             "success_rate": ENHANCE_SUCCESS_RATES[level],
             "cost_tier1": ENHANCE_COST_TABLE[level],
+            "safe": level + 1 <= ENHANCE_SAFE_MAX_LEVEL,
+            "break_rate_on_fail": enhance_break_rate(level),
+            "break_rate": enhance_break_absolute_rate(level),
             "stat_gain_per_level": "장비별 강화 보너스 × 1",
         }
         for level in range(ENHANCE_MAX_LEVEL)
@@ -1054,7 +1560,9 @@ def enhance(
 ) -> dict[str, Any]:
     """장비를 한 단계 강화합니다.
 
-    칩은 도전할 때마다 소모되고, 실패해도 레벨은 내려가지 않습니다.
+    칩은 도전할 때마다 소모됩니다. +0→+3은 실패해도 레벨이 유지되지만,
+    +4 이상 도전이 실패하면 확률로 장비가 **파괴**되어 파편(칩)만 남습니다.
+    신화 장비가 파괴되면 서버 보유 수량이 1 줄어 다시 보스 드롭 풀에 자리가 납니다.
     """
     item = _item(item_id)
     row = _owned(account, item["id"])
@@ -1066,6 +1574,8 @@ def enhance(
 
     cost = enhance_cost(item["id"], level) or 0
     rate = enhance_rate(level) or 0.0
+    break_cond = enhance_break_rate(level)
+    break_abs = enhance_break_absolute_rate(level)
     attempt_key = (
         f"arena:{account.key}:enhance:{item['id']}:{level + 1}:"
         f"{request_id or uuid.uuid4().hex}"
@@ -1085,6 +1595,7 @@ def enhance(
         return {
             "duplicate": True,
             "success": False,
+            "broke": False,
             "item": next(entry for entry in _equipment_view(account) if entry["id"] == item["id"]),
             "chips": chips.balance(account),
             "character": overview(account)["character"],
@@ -1092,27 +1603,66 @@ def enhance(
 
     generator = rng or random.SystemRandom()
     success = generator.random() < rate
-    new_level = level + 1 if success else level
+    broke = False
+    fragments = 0
     if success:
-        _save_item(account, {**row, "enhance_level": new_level})
+        _save_item(account, {**row, "enhance_level": level + 1})
+    elif break_cond > 0 and generator.random() < break_cond:
+        # +4 이상에서 실패 → 장비 파괴, 파편만 지급.
+        broke = True
+        fragments = fragment_reward(item, level)
+        _delete_item(account, item["id"])
+        try:
+            chips.append(
+                account,
+                fragments,
+                "arena_enhance_break",
+                reason=f"강화 파괴 파편 · {item['name']} +{level}",
+                game="arena",
+                dedupe_key=f"{attempt_key}:fragments",
+                metadata={
+                    "item_id": item["id"],
+                    "rarity": item_rarity(item),
+                    "from_level": level,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - 파편 지급 실패해도 파괴 결과는 유지
+            print(f"WARNING: 강화 파괴 파편 지급 실패: {type(exc).__name__}: {exc}")
     result = overview(account)
+    if broke:
+        message = (
+            f"💥 {item['name']} +{level} 강화 실패로 장비가 파괴되었습니다. "
+            f"파편 {fragments}칩만 남았습니다."
+        )
+        new_level = 0
+    elif success:
+        new_level = level + 1
+        message = f"{item['name']} 강화 성공! +{new_level}"
+    else:
+        new_level = level
+        message = (
+            f"{item['name']} 강화 실패… +{level} 유지"
+            if break_cond <= 0
+            else f"{item['name']} 강화 실패… +{level} 유지 (파괴 위험 구간)"
+        )
     return {
         "duplicate": False,
         "success": success,
+        "broke": broke,
         "item_id": item["id"],
         "item_name": item["name"],
+        "rarity": item_rarity(item),
         "from_level": level,
         "to_level": new_level,
         "success_rate": rate,
+        "break_rate": break_abs,
+        "break_rate_on_fail": break_cond,
         "spent_chips": cost,
+        "fragments": fragments,
         "chips": outcome.balance,
         "item": next(entry for entry in result["equipment"] if entry["id"] == item["id"]),
         "character": result["character"],
-        "message": (
-            f"{item['name']} 강화 성공! +{new_level}"
-            if success
-            else f"{item['name']} 강화 실패… +{level} 유지"
-        ),
+        "message": message,
     }
 
 
@@ -1271,9 +1821,220 @@ def _save_battle(account: Account, row: dict[str, Any]) -> None:
             supabase.table(BATTLE_TABLE).insert(payload).execute()
             return
         except Exception:  # noqa: BLE001
-            pass
+            # phase8 SQL 전 DB에는 `loot` 컬럼이 없을 수 있습니다. 그 경우 컬럼을 빼고
+            # 한 번 더 저장해 전투 기록 자체가 유실되지 않게 합니다.
+            if "loot" in payload:
+                try:
+                    supabase.table(BATTLE_TABLE).insert(
+                        {key: value for key, value in payload.items() if key != "loot"}
+                    ).execute()
+                    return
+                except Exception:  # noqa: BLE001
+                    pass
     with _memory_lock:
         _battles[str(payload.get("battle_id")) + ":" + account.key] = dict(payload)
+
+
+def _equipped_slots(account: Account) -> set[str]:
+    slots: set[str] = set()
+    for row in _inventory_rows(account):
+        item = _CATALOG_BY_ID.get(row["item_id"])
+        if item is not None and row["equipped"]:
+            slots.add(item["slot"])
+    return slots
+
+
+def _roll_boss_drop(
+    account: Account, stage: int, battle_id: str, *, rng: random.Random | None = None
+) -> dict[str, Any] | None:
+    """10층 보스 승리 시 보스 전용 장비 드롭을 판정하고 실제로 지급합니다.
+
+    서버 보유 수량이 등급별 상한에 닿으면 드롭되지 않으며(풀 닫힘), 누군가 강화
+    파괴로 수량을 줄이면 다음 판정부터 다시 열립니다.
+    """
+    item = _boss_drop_for_stage(stage)
+    if item is None:
+        return None
+    rarity = item_rarity(item)
+    supply = item_supply_status(item)
+    payload: dict[str, Any] = {
+        "available": True,
+        "dropped": False,
+        "reason": None,
+        "chance": float(item.get("drop_chance") or 0.0),
+        "rarity": rarity_view(rarity),
+        "supply": supply,
+        "item": None,
+        "auto_equipped": False,
+        "message": "",
+    }
+    if _owned(account, item["id"]):
+        payload.update(
+            reason="owned",
+            message=f"{item['name']}은(는) 이미 보유 중입니다. 이 보스는 지금 다른 것을 노려야 합니다.",
+        )
+        return payload
+    if supply.get("limited") and not supply.get("open"):
+        payload.update(
+            reason="supply_cap",
+            message=(
+                f"{item['name']}은(는) 서버 한도({supply['cap']}개)에 닿아 지금은 드롭 풀이 닫혔습니다. "
+                "누군가 강화 파괴로 깨뜨리면 다시 열립니다."
+            ),
+        )
+        return payload
+
+    generator = rng or random.SystemRandom()
+    chance = float(item.get("drop_chance") or 0.0)
+    if generator.random() >= chance:
+        payload.update(
+            reason="miss",
+            message=(
+                f"보스를 베었지만 {item['name']}(드롭 {chance * 100:.0f}%)이(가) 떨어지지 않았습니다. "
+                "다시 도전하면 또 기회가 있습니다."
+            ),
+        )
+        return payload
+
+    auto_equip = item["slot"] not in _equipped_slots(account)
+    _save_item(
+        account,
+        {"item_id": item["id"], "enhance_level": 0, "equipped": auto_equip},
+    )
+    try:
+        chips.append(
+            account,
+            0,
+            "arena_boss_drop",
+            reason=f"보스 드롭 · {item['name']}",
+            game="arena",
+            session_id=battle_id,
+            stage="drop",
+            dedupe_key=f"arena:{account.key}:bossdrop:{battle_id}",
+            metadata={
+                "item_id": item["id"],
+                "rarity": rarity,
+                "boss_stage": int(item["boss_stage"]),
+            },
+        )
+    except Exception:  # noqa: BLE001 - 기록 실패가 드롭 자체를 되돌리지는 않습니다.
+        pass
+    view = next(entry for entry in _equipment_view(account) if entry["id"] == item["id"])
+    payload.update(
+        dropped=True,
+        reason="dropped",
+        item=view,
+        auto_equipped=auto_equip,
+        supply=item_supply_status(item),
+        message=(
+            f"🎁 보스 드롭! {RARITY_EMOJI.get(rarity, '')} {RARITY_LABELS[rarity]} "
+            f"{item['name']}" + ("을(를) 바로 장착했습니다." if auto_equip else "을(를) 얻었습니다.")
+        ),
+    )
+    return payload
+
+
+def _pvp_loot(
+    attacker: Account,
+    defender: Account,
+    attacker_won: bool,
+    battle_id: str,
+    *,
+    rng: random.Random | None = None,
+) -> dict[str, Any]:
+    """PvP에서 진 쪽의 장비 1개를 25% 확률로 이긴 쪽 인벤토리로 옮깁니다.
+
+    응답의 `direction`은 요청한 사람 기준입니다(steal=내가 약탈, lost=내가 빼앗김).
+    """
+    winner, loser = (attacker, defender) if attacker_won else (defender, attacker)
+    payload: dict[str, Any] = {
+        "occurred": False,
+        "direction": "none",
+        "chance": PVP_LOOT_CHANCE,
+        "item": None,
+        "message": "",
+    }
+    rows = [row for row in _inventory_rows(loser) if row["item_id"] in _CATALOG_BY_ID]
+    if not rows:
+        payload["reason"] = "no_equipment"
+        return payload
+    winner_owned = {row["item_id"] for row in _inventory_rows(winner)}
+    candidates = [row for row in rows if row["item_id"] not in winner_owned]
+    if not candidates:
+        payload["reason"] = "no_lootable"
+        return payload
+    generator = rng or random.SystemRandom()
+    if generator.random() >= PVP_LOOT_CHANCE:
+        payload["reason"] = "miss"
+        return payload
+    row = generator.choice(candidates)
+    item = _CATALOG_BY_ID[row["item_id"]]
+    level = int(row["enhance_level"])
+    try:
+        _save_item(
+            winner,
+            {"item_id": item["id"], "enhance_level": level, "equipped": False},
+            strict=True,
+        )
+    except Exception:  # noqa: BLE001 - 옮기지 못하면 아무 일도 없는 것으로 처리
+        payload["reason"] = "transfer_failed"
+        return payload
+    _delete_item(loser, item["id"])
+    try:
+        chips.append(
+            loser,
+            0,
+            "arena_pvp_loot",
+            reason=f"PvP 약탈 · {item['name']} +{level}을(를) 빼앗김",
+            game="arena",
+            session_id=battle_id,
+            stage="loot",
+            dedupe_key=f"arena:{battle_id}:loot:{loser.key}",
+            metadata={"item_id": item["id"], "enhance_level": level, "rarity": item_rarity(item)},
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    label = f"{item['name']}" + (f" +{level}" if level else "")
+    if attacker_won:
+        message = f"⚔️ 상대의 {label}을(를) 약탈했습니다!"
+        direction = "steal"
+    else:
+        message = f"💥 {label}을(를) 빼앗겼습니다!"
+        direction = "lost"
+    payload.update(
+        occurred=True,
+        direction=direction,
+        reason="stolen" if attacker_won else "lost",
+        item={
+            **rarity_view(item_rarity(item)),
+            "id": item["id"],
+            "name": item["name"],
+            "emoji": item.get("emoji"),
+            "slot": item["slot"],
+            "slot_label": SLOT_LABELS.get(item["slot"], item["slot"]),
+            "tier": int(item.get("tier") or 1),
+            "enhance_level": level,
+            "rarity": item_rarity(item),
+        },
+        message=message,
+    )
+    return payload
+
+
+def _mirror_loot(loot: dict[str, Any]) -> dict[str, Any]:
+    """방어전 기록에 넣을 반대편 시점의 약탈 결과."""
+    if not loot or not loot.get("occurred"):
+        return {"occurred": False, "direction": "none", "item": None, "message": ""}
+    item = dict(loot.get("item") or {})
+    level = int(item.get("enhance_level") or 0)
+    label = f"{item.get('name', '장비')}" + (f" +{level}" if level else "")
+    if loot.get("direction") == "steal":
+        message = f"💥 {label}을(를) 빼앗겼습니다!"
+        direction = "lost"
+    else:
+        message = f"⚔️ 상대의 {label}을(를) 약탈했습니다!"
+        direction = "steal"
+    return {"occurred": True, "direction": direction, "item": item, "message": message}
 
 
 def battle_history(account: Account, limit: int = 20) -> list[dict[str, Any]]:
@@ -1551,16 +2312,19 @@ def _find_opponent(account: Account, target: str) -> dict[str, Any]:
             candidates = [dict(row) for row in _characters.values()]
 
     for row in candidates:
-        if key == row["account_key"] or wanted_nickname in (row["nickname"], row["name"]):
+        if (
+            key == row["account_key"]
+            or key == public_handle(row["account_key"])
+            or wanted_nickname in (row["nickname"], row["name"])
+        ):
             return row
     raise OpponentNotFound(
         f"대전 상대를 찾을 수 없습니다({key}). 상대가 아직 아레나에 들어오지 않았을 수 있습니다."
     )
 
 
-def _opponent_stats(opponent: dict[str, Any]) -> dict[str, Any]:
-    """상대 캐릭터의 장착 장비를 읽어 실제 전투 스탯을 재현합니다."""
-    stats = dict(BASE_STATS)
+def _opponent_equipment(opponent: dict[str, Any]) -> list[dict[str, Any]]:
+    """상대 캐릭터가 장착 중인 장비 목록(등급 포함)."""
     if storage_mode() == MODE_TABLE:
         try:
             rows = (
@@ -1581,14 +2345,47 @@ def _opponent_stats(opponent: dict[str, Any]) -> dict[str, Any]:
                 for (key, _), row in _inventory.items()
                 if key == opponent["account_key"] and row.get("equipped")
             ]
+    entries: list[dict[str, Any]] = []
     for row in rows:
         item = _CATALOG_BY_ID.get(row.get("item_id"))
         if item is None:
             continue
-        for stat, value in _item_stats(item, int(row.get("enhance_level") or 0)).items():
+        level = int(row.get("enhance_level") or 0)
+        rarity = item_rarity(item)
+        entries.append(
+            {
+                "item_id": item["id"],
+                "name": item["name"],
+                "emoji": item.get("emoji"),
+                "slot": item["slot"],
+                "slot_label": SLOT_LABELS.get(item["slot"], item["slot"]),
+                "tier": int(item.get("tier") or 1),
+                "enhance_level": level,
+                "stats": _item_stats(item, level),
+                **rarity_view(rarity),
+                "rarity": rarity,
+            }
+        )
+    return entries
+
+
+def _opponent_stats(
+    opponent: dict[str, Any], entries: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """상대 캐릭터의 장착 장비를 읽어 실제 전투 스탯을 재현합니다."""
+    stats = dict(BASE_STATS)
+    for entry in entries if entries is not None else _opponent_equipment(opponent):
+        item = _CATALOG_BY_ID.get(entry["item_id"])
+        if item is None:
+            continue
+        for stat, value in _item_stats(item, int(entry["enhance_level"])).items():
             stats[stat] = stats.get(stat, 0) + int(value)
     stats["crit"] = min(CRIT_CAP, max(0, int(stats.get("crit", 0))))
     return stats
+
+
+def _opponent_aura(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return _aura_from([{"item_id": entry["item_id"]} for entry in entries])
 
 
 def opponents(account: Account, limit: int = 5) -> dict[str, Any]:
@@ -1618,14 +2415,19 @@ def opponents(account: Account, limit: int = 5) -> dict[str, Any]:
     result = []
     for row in candidates[: int(limit)]:
         battles = row["wins"] + row["losses"] + row["draws"]
-        snapshot = _opponent_stats(row)
+        equipped = _opponent_equipment(row)
+        snapshot = _opponent_stats(row, equipped)
         matchup = estimate_matchup(player, {**snapshot, "name": row["name"]})
         result.append(
             {
-                "key": row["account_key"],
+                # 계정 키·이메일 대신 되돌릴 수 없는 공개 핸들만 내보냅니다.
+                "key": public_handle(row["account_key"]),
+                "handle": public_handle(row["account_key"]),
                 "nickname": row["nickname"],
                 "name": row["name"],
                 "rating": row["rating"],
+                "combat_power": combat_power(snapshot),
+                "aura": _opponent_aura(equipped),
                 "wins": row["wins"],
                 "losses": row["losses"],
                 "draws": row["draws"],
@@ -1646,6 +2448,7 @@ def battle_pvp(
     *,
     rng: random.Random | None = None,
     request_id: str | None = None,
+    loot_rng: random.Random | None = None,
 ) -> dict[str, Any]:
     """다른 유저의 장착 캐릭터 스냅샷과 비동기 1회 대전합니다."""
     opponent = _find_opponent(account, target)
@@ -1694,21 +2497,39 @@ def battle_pvp(
 
     # 상대(수비 측)의 레이팅도 기록합니다. 상대가 접속하면 전적에 남습니다.
     rival_character = dict(opponent)
+    rival_account = Account(
+        key=opponent["account_key"],
+        nickname=opponent["nickname"],
+        user_id=opponent["account_key"].removeprefix("user:") or None,
+    )
     rival_delta = _rating_delta(
         int(opponent["rating"]), int(character["rating"]), 1.0 - score
     )
     rival_updated = _apply_record(
-        Account(
-            key=opponent["account_key"],
-            nickname=opponent["nickname"],
-            user_id=opponent["account_key"].removeprefix("user:") or None,
-        ),
+        rival_account,
         rival_character,
         {"win": "lose", "lose": "win", "draw": "draw"}[battle["result"]],
         rival_delta,
         0,
         0,
     )
+
+    # PvP 약탈: 진 쪽 장비 1개가 25% 확률로 이긴 쪽 인벤토리로 이동합니다.
+    loot: dict[str, Any] = {
+        "occurred": False,
+        "direction": "none",
+        "chance": PVP_LOOT_CHANCE,
+        "item": None,
+        "message": "",
+    }
+    if battle["result"] != "draw":
+        loot = _pvp_loot(
+            account,
+            rival_account,
+            battle["result"] == "win",
+            battle_id,
+            rng=loot_rng,
+        )
 
     _save_battle(
         account,
@@ -1725,14 +2546,11 @@ def battle_pvp(
             "rating_after": battle["rating_after"],
             "turns": battle["turns"],
             "log": battle["log"],
+            "loot": loot,
         },
     )
     _save_battle(
-        Account(
-            key=opponent["account_key"],
-            nickname=opponent["nickname"],
-            user_id=opponent["account_key"].removeprefix("user:") or None,
-        ),
+        rival_account,
         {
             "battle_id": battle_id,
             "opponent_key": account.key,
@@ -1747,14 +2565,15 @@ def battle_pvp(
             "turns": battle["turns"],
             "log": battle["log"],
             "defended": True,
+            "loot": _mirror_loot(loot),
         },
     )
-    return _battle_response(
+    response = _battle_response(
         account,
         updated,
         battle,
         opponent={
-            "key": opponent["account_key"],
+            "key": public_handle(opponent["account_key"]),
             "nickname": opponent["nickname"],
             "name": opponent["name"],
             "rating": opponent["rating"],
@@ -1764,6 +2583,8 @@ def battle_pvp(
         },
         kind="pvp",
     )
+    response["loot"] = loot
+    return response
 
 
 def bots(account: Account) -> dict[str, Any]:
@@ -1805,8 +2626,56 @@ def bots(account: Account) -> dict[str, Any]:
     }
 
 
-def leaderboard(limit: int = 20) -> dict[str, Any]:
-    """레이팅 순 아레나 리더보드(전적 포함)."""
+LEADERBOARD_SORTS: tuple[str, ...] = ("rating", "power")
+
+
+def _equipped_map() -> dict[str, list[dict[str, Any]]]:
+    """계정별 장착 장비를 한 번의 조회로 모읍니다(전투력 랭킹 계산용)."""
+    by_account: dict[str, list[dict[str, Any]]] = {}
+    rows: list[dict[str, Any]] = []
+    if storage_mode() == MODE_TABLE:
+        try:
+            rows = (
+                supabase.table(INVENTORY_TABLE)
+                .select("account_key,item_id,enhance_level,equipped")
+                .eq("equipped", True)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:  # noqa: BLE001
+            rows = []
+    with _memory_lock:
+        rows.extend(
+            dict(row)
+            for (key, _), row in _inventory.items()
+            if row.get("equipped")
+        )
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        account_key = str(row.get("account_key") or "")
+        item_id = str(row.get("item_id") or "")
+        if not account_key or not item_id or (account_key, item_id) in seen:
+            continue
+        seen.add((account_key, item_id))
+        by_account.setdefault(account_key, []).append(
+            {
+                "item_id": item_id,
+                "enhance_level": int(row.get("enhance_level") or 0),
+            }
+        )
+    return by_account
+
+
+def leaderboard(limit: int = 20, sort: str = "rating") -> dict[str, Any]:
+    """아레나 리더보드 — 레이팅 순 또는 전투력(Power) 순.
+
+    랭킹에는 닉네임·전투력·레이팅·착용 장비 등급만 나갑니다. 계정 키·이메일·잔액은
+    절대 내보내지 않으며, 대상 지정에 쓰는 값도 되돌릴 수 없는 공개 핸들입니다.
+    """
+    order = str(sort or "rating").strip().lower()
+    if order not in LEADERBOARD_SORTS:
+        order = "rating"
     if storage_mode() == MODE_TABLE:
         try:
             rows = (
@@ -1814,8 +2683,6 @@ def leaderboard(limit: int = 20) -> dict[str, Any]:
                 .select(
                     "account_key,nickname,name,rating,wins,losses,draws,chips_won,chips_lost"
                 )
-                .order("rating", desc=True)
-                .limit(int(limit))
                 .execute()
                 .data
                 or []
@@ -1826,19 +2693,26 @@ def leaderboard(limit: int = 20) -> dict[str, Any]:
     else:
         with _memory_lock:
             characters = [dict(row) for row in _characters.values()]
-    # DB 정렬 결과에 의존하지 않고 레이팅·승수로 다시 정렬합니다.
-    characters.sort(key=lambda row: (-int(row["rating"]), -int(row["wins"])))
-    characters = characters[: int(limit)]
-    standings = []
-    for index, row in enumerate(characters, start=1):
+    equipped_map = _equipped_map()
+    entries: list[dict[str, Any]] = []
+    for row in characters:
         battles = row["wins"] + row["losses"] + row["draws"]
-        standings.append(
+        equipped = [
+            {"item_id": item["item_id"], "enhance_level": item["enhance_level"]}
+            for item in equipped_map.get(row["account_key"], [])
+            if item["item_id"] in _CATALOG_BY_ID
+        ]
+        stats = _opponent_stats(row, equipped)
+        entries.append(
             {
-                "rank": index,
-                "key": row["account_key"],
+                "account_key": row["account_key"],
+                "key": public_handle(row["account_key"]),
+                "handle": public_handle(row["account_key"]),
                 "nickname": row["nickname"],
                 "name": row["name"],
                 "rating": row["rating"],
+                "combat_power": combat_power(stats),
+                "aura": _opponent_aura(equipped),
                 "wins": row["wins"],
                 "losses": row["losses"],
                 "draws": row["draws"],
@@ -1846,7 +2720,52 @@ def leaderboard(limit: int = 20) -> dict[str, Any]:
                 "win_rate": round(row["wins"] / battles * 100, 1) if battles else 0.0,
             }
         )
-    return {"storage": storage_mode(), "standings": standings}
+    if order == "power":
+        entries.sort(key=lambda row: (-int(row["combat_power"]), -int(row["rating"]), -int(row["wins"])))
+    else:
+        entries.sort(key=lambda row: (-int(row["rating"]), -int(row["wins"])))
+    standings = []
+    for index, row in enumerate(entries[: int(limit)], start=1):
+        clean = {key: value for key, value in row.items() if key != "account_key"}
+        standings.append({"rank": index, **clean})
+    return {
+        "storage": storage_mode(),
+        "sort": order,
+        "sorts": list(LEADERBOARD_SORTS),
+        "standings": standings,
+    }
+
+
+def inspect(account: Account, target: str) -> dict[str, Any]:
+    """랭킹·대전 목록에서 다른 유저의 착용 장비를 구경합니다(개인정보 없음)."""
+    row = _find_opponent(account, target)
+    equipped = _opponent_equipment(row)
+    stats = _opponent_stats(row, equipped)
+    battles = row["wins"] + row["losses"] + row["draws"]
+    return {
+        "profile": {
+            "nickname": row["nickname"],
+            "name": row["name"],
+            "rating": row["rating"],
+            "combat_power": combat_power(stats),
+            "aura": _opponent_aura(equipped),
+            "wins": row["wins"],
+            "losses": row["losses"],
+            "draws": row["draws"],
+            "battles": battles,
+            "win_rate": round(row["wins"] / battles * 100, 1) if battles else 0.0,
+            "is_me": row["account_key"] == account.key,
+            "stats": stats,
+            "equipped": equipped,
+            "slots": {slot: SLOT_LABELS[slot] for slot in EQUIP_SLOTS},
+        },
+        "privacy": {
+            "email": False,
+            "account_id": False,
+            "balances": False,
+            "admin": False,
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1944,13 +2863,33 @@ def _record_stage_clear(account: Account, stage: int, battle_id: str) -> bool:
 
 
 def _stage_detail(
-    account: Account, stage: int, *, wager: int, highest: int, player: dict[str, Any]
+    account: Account,
+    stage: int,
+    *,
+    wager: int,
+    highest: int,
+    player: dict[str, Any],
+    supply_counts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """층 하나의 표시용 상세(능력치 + 예상 승률·보상)."""
     info = stage_catalog.stage_info(stage)
     matchup = estimate_matchup(player, {**info["stats"], "name": info["name"]})
     multiplier = float(matchup["win_payout_multiplier"])
     expected = int(round(int(wager) * multiplier))
+    drop_item = _boss_drop_for_stage(int(stage))
+    drop = None
+    if drop_item is not None:
+        rarity = item_rarity(drop_item)
+        drop = {
+            "item_id": drop_item["id"],
+            "name": drop_item["name"],
+            "emoji": drop_item.get("emoji"),
+            "rarity": rarity,
+            "rarity_label": RARITY_LABELS[rarity],
+            "rarity_emoji": RARITY_EMOJI[rarity],
+            "chance": float(drop_item.get("drop_chance") or 0.0),
+            "supply": item_supply_status(drop_item, supply_counts),
+        }
     return {
         **info,
         **matchup,
@@ -1960,6 +2899,7 @@ def _stage_detail(
         "expected_win_chips": expected,
         "expected_double_chips": expected * 2,
         "wager": int(wager),
+        "boss_drop": drop,
     }
 
 
@@ -1985,15 +2925,26 @@ def stage_dashboard(account: Account, wager: int = ARENA_MIN_WAGER, stage: int |
             current_stage = next_stage
     else:
         current_stage = next_stage
+    supply_counts = _supply_counts()
     return {
         "progress": progress,
         "highest_cleared_stage": highest,
         "next_stage": next_stage,
         "current": _stage_detail(
-            account, current_stage, wager=amount, highest=highest, player=player
+            account,
+            current_stage,
+            wager=amount,
+            highest=highest,
+            player=player,
+            supply_counts=supply_counts,
         ),
         "next_boss": _stage_detail(
-            account, boss_stage, wager=amount, highest=highest, player=player
+            account,
+            boss_stage,
+            wager=amount,
+            highest=highest,
+            player=player,
+            supply_counts=supply_counts,
         ),
         "zones": stage_catalog.zone_list(),
         "max_designed_stage": stage_catalog.MAX_DESIGNED_STAGE,
@@ -2020,6 +2971,7 @@ def battle_stage(
     *,
     rng: random.Random | None = None,
     request_id: str | None = None,
+    loot_rng: random.Random | None = None,
 ) -> dict[str, Any]:
     """스테이지 1회 도전 — 기존 AI 대전과 같은 전투 엔진·도전권·정산 규칙을 씁니다."""
     try:
@@ -2071,6 +3023,12 @@ def battle_stage(
     first_clear = False
     if battle["result"] == "win":
         first_clear = _record_stage_clear(account, stage_no, battle_id)
+    # 10층 보스 승리 → 보스 전용 장비 드롭 판정(서버 수량 상한 포함).
+    drop = (
+        _roll_boss_drop(account, stage_no, battle_id, rng=loot_rng)
+        if battle["result"] == "win"
+        else None
+    )
 
     rating = int(character["rating"])
     battle.update(
@@ -2136,6 +3094,7 @@ def battle_stage(
             "reward_token": battle_id if doubled_ready else None,
             "double_available": doubled_ready,
             "double_bonus_chips": payout if doubled_ready else 0,
+            "drop": drop,
         }
     )
     return response

@@ -403,12 +403,26 @@ class ArenaShopItemCard extends StatelessWidget {
     final cost = _int(item['enhance_cost']);
     final rate = _double(item['enhance_rate']);
     final tier = _int(item['tier'], 1);
+    final dropOnly = item['drop_only'] == true;
+    final rarity = item['rarity']?.toString();
+    final rarityLabel = item['rarity_label']?.toString() ?? '';
+    final breakRate = _double(item['break_rate']);
+    final safe = item['enhance_safe'] != false;
+    final supply = item['supply'] is Map
+        ? Map<String, dynamic>.from(item['supply'] as Map)
+        : <String, dynamic>{};
+    final supplyCap = _int(supply['cap']);
+    final supplyRemaining = supply['remaining'] == null ? null : _int(supply['remaining']);
+    final bossStage = _int(item['boss_stage']);
     final affordable = chips >= price;
-    final color = tier >= 3
+    // 보스 드롭 장비는 등급 색(신화=금)을, 상점 장비는 티어 색을 씁니다.
+    final color = dropOnly
+        ? arenaRarityColor(rarity)
+        : tier >= 3
         ? ArenaPalette.violet
         : tier == 2
-            ? ArenaPalette.blue
-            : ArenaPalette.mint;
+        ? ArenaPalette.blue
+        : ArenaPalette.mint;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -456,6 +470,24 @@ class ArenaShopItemCard extends StatelessWidget {
                             ),
                           ),
                         ],
+                        if (dropOnly) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${item['rarity_emoji'] ?? ''} $rarityLabel'.trim(),
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 2),
@@ -466,11 +498,35 @@ class ArenaShopItemCard extends StatelessWidget {
                   ],
                 ),
               ),
-              _stateBadge(owned: owned, equipped: equipped, tier: tier, color: color),
+              _stateBadge(
+                owned: owned,
+                equipped: equipped,
+                tier: tier,
+                color: color,
+                dropOnly: dropOnly,
+              ),
             ],
           ),
           const SizedBox(height: 8),
-          if (!owned)
+          if (!owned && dropOnly)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.04),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                supplyCap > 0
+                    ? (supplyRemaining == 0
+                        ? '👑 $bossStage층 보스 드롭 전용 · 서버 한도 $supplyCap개 도달(강화 파괴로 자리가 나면 다시 열립니다)'
+                        : '👑 $bossStage층 보스 드롭 전용 · 서버 남은 수량 ${supplyRemaining ?? supplyCap}/$supplyCap')
+                    : '👑 $bossStage층 보스 드롭 전용 장비입니다(상점 판매 없음).',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: color.withValues(alpha: 0.9), fontSize: 10, height: 1.4),
+              ),
+            )
+          else if (!owned)
             SizedBox(
               width: double.infinity,
               height: 34,
@@ -533,13 +589,23 @@ class ArenaShopItemCard extends StatelessWidget {
                       child: Text(
                         level >= 10
                             ? '+10 최대 강화'
-                            : '+${level + 1} 강화 · $cost칩 · ${(rate * 100).toStringAsFixed(0)}%',
+                            : '+${level + 1} 강화 · $cost칩 · ${(rate * 100).toStringAsFixed(0)}%'
+                                '${safe ? '' : ' · 💥${(breakRate * 100).toStringAsFixed(0)}%'}',
                         style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
                       ),
                     ),
                   ),
                 ),
               ],
+            ),
+          if (owned && !safe && level < 10)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '⚠️ +4부터 강화 실패 시 장비가 파괴될 수 있습니다. '
+                '이번 도전 파괴 확률 ${(breakRate * 100).toStringAsFixed(1)}% · 파괴되면 파편(칩)만 남습니다.',
+                style: const TextStyle(color: ArenaPalette.rose, fontSize: 9.5, height: 1.4),
+              ),
             ),
         ],
       ),
@@ -551,9 +617,10 @@ class ArenaShopItemCard extends StatelessWidget {
     required bool equipped,
     required int tier,
     required Color color,
+    bool dropOnly = false,
   }) {
     final (label, badgeColor) = !owned
-        ? ('미보유 · 구매 가능', Colors.white38)
+        ? (dropOnly ? ('보스 드롭 전용', ArenaPalette.violet) : ('미보유 · 구매 가능', Colors.white38))
         : equipped
             ? ('장착 중', ArenaPalette.mint)
             : ('보유 · 미장착', ArenaPalette.gold);

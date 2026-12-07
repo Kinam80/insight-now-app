@@ -90,3 +90,6 @@
   멱등·비파괴이며, 실행하지 않아도 스테이지·2배 보상은 동작합니다(전투 기록만 메모리).
 - 테스트: `app/tests/test_phase7_stages.py`, `app/tests/test_supabase_phase7_sql.py`,
   `insight_now_app/test/arena_stage_flow_test.dart`, `insight_now_app/test/arena_audio_test.dart`.
+
+10층 보스를 이기면 떨어지는 **보스 전용 장비(레어/영웅/신화)·서버 수량 상한·강화 파괴·
+PvP 약탈·전투력 랭킹**은 [`docs/arena-loot.md`](arena-loot.md)에 정리했습니다.

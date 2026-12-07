@@ -1516,12 +1516,27 @@ def post_arena_battle_pvp(
 
 
 @router.get("/community/arena/leaderboard")
-def get_arena_leaderboard(limit: int = 20):
-    """아레나 레이팅 리더보드입니다."""
+def get_arena_leaderboard(limit: int = 20, sort: str = "rating"):
+    """아레나 리더보드 — `sort=rating`(기본) 또는 `sort=power`(전투력 순).
+
+    닉네임·전투력·레이팅·오라 배지만 나가고 계정 키·이메일·잔액은 내보내지 않습니다.
+    """
     return {
         "status": "success",
-        **arena.leaderboard(limit=max(1, min(50, int(limit)))),
+        **arena.leaderboard(limit=max(1, min(50, int(limit))), sort=sort),
     }
+
+
+@router.get("/community/arena/inspect/{nickname}")
+def get_arena_inspect(
+    nickname: str, account: Account = Depends(get_current_account)
+):
+    """다른 유저의 전투력·신화 오라·착용 장비(무기/방어구/장신구 +강화)를 구경합니다."""
+    try:
+        result = arena.inspect(account, nickname)
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "success", **result}
 
 
 @router.get("/community/arena/battles")
@@ -1993,6 +2008,7 @@ def get_phase5_health(refresh: bool = False):
         },
         "enhancement": arena.enhancement_table(),
         "stages": arena.stage_health(),
+        "loot": arena.loot_health(),
         "bots": [
             {
                 "id": bot["id"],
