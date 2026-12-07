@@ -15,11 +15,13 @@ v1.6.4 부터는 **`backend/`(FastAPI) 백엔드 서버를 [🖥️ PC 서버 �
 v1.6.5 부터는 **[🖥️ PC 서버 켜기] 가 윈도우 방화벽 인바운드 규칙을 스스로 확인·허용**(UAC 1회, 이미 있으면 조용히 통과)하고, 서버가 뜨면 **`📱 폰에서 접속: http://192.168.x.x:8000`** 과 함께 **[📋 폰 주소]·[▣ QR 보기]** 로 폰 카메라에 바로 비출 수 있습니다 → [9. 로컬 백엔드 서버](#9-로컬-백엔드-서버-원클릭-v164)
 v1.6.6 부터는 그 방화벽 규칙이 **네트워크 프로필을 가리지 않습니다**(`profile=any remoteip=LocalSubnet`) — 집 와이파이가 윈도우에서 **공용**으로 분류돼 있어도 폰이 접속되고, v1.6.5에서 이미 만든 예전 규칙은 **지우고 새로 추가**(UAC 1회)합니다.
 v1.6.8 부터는 **[📦 공유용 APK 만들기]** 로 고른 폴더에 **완성된 `.apk` 파일 딱 1개만** 생깁니다 — 소스 받기(`git clone`)·`flutter build` 는 이미 있는 프로젝트 폴더(또는 런처 내부 작업 폴더 `~/pickle-launcher-work`)에서만 하고, 그 폴더에 `insight-now-app` 하위 폴더를 **또 만들지 않습니다**.
+v1.6.9 부터는 **[🖥️ PC 서버 켜기] 로 백엔드(:8000)를 켤 때 Cloudflare 이름 있는 터널(`cloudflared`)도 함께 켜고 끕니다** — `%USERPROFILE%\.pickle-launcher\tunnel_tokens.json` 에 토큰만 넣어 두면 `🌐 외부 터널 시작 중: https://novel.hancum.com` → `✔ 외부 터널 연결 성공` 이 로그에 찍히고, 폰이 **LTE·5G 로도** 접속됩니다 → [9-1. 외부 터널](#9-1-외부-터널--폰이-lte-로도-접속-v169)
 v1.6.7 부터는 **[🖥️ PC 서버 켜기]를 두 번 눌러도 `WinError 10048` 로 죽지 않습니다** — ① 그 포트에 이미 서버가 떠 있으면(`/health` 200) **새로 켜지 않고 그 서버를 그대로 쓰고**, 다른 프로그램이 잡고 있으면 **분명히 알려 주고 멈춥니다**. ② USB 로 폰이 붙어 있으면 **`adb reverse tcp:8000 tcp:8000` 을 자동으로** 걸어 폰 앱에서 `http://127.0.0.1:8000` 으로도 붙습니다. ③ `--self-test`·`--check`·`--mobile-info` 가 **한글 윈도우 콘솔(cp949)** 에서 기호 때문에 죽지 않습니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.6.8**
+- 현재 버전: **v1.6.9**
+  - v1.6.9: **외부 터널(Cloudflare Named Tunnel)을 서버와 함께** — ① 토큰 설정이 있는 프로젝트에서 [🖥️ PC 서버 켜기] 를 누르면 `cloudflared.exe` 가 없을 때 공식 릴리스에서 `%USERPROFILE%\.pickle-launcher\bin` 으로 자동으로 받고, `cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 --loglevel info run` 을 **TUNNEL_TOKEN 환경변수**와 함께 백그라운드로 띄웁니다 (`--metrics`·`--loglevel` 은 `run` **앞** — 뒤에 붙이면 도움말만 찍고 종료). ② 로그에 **`🌐 외부 터널 시작 중: https://novel.hancum.com`** 과 **`✔ 외부 터널 연결 성공`** 이 찍히고, cloudflared 출력은 그 서버의 로그 탭에 쌓입니다. ③ **[■ 중지]·[■ 전체 중지]·창 닫기** 로 서버를 멈추면 `cloudflared` 도 함께 정리합니다. ④ 설정 파일 경로는 **`%USERPROFILE%\.pickle-launcher\tunnel_tokens.json`**(환경변수 `PICKLE_LAUNCHER_TUNNEL_TOKENS` 로 변경 가능)로 고정해, 외부 `.bat` 이 그 파일에 바로 쓸 수 있고(토큰은 깃허브·커밋·로그에 남기지 않음), 런처 위 **[🌐 외부 터널]** 버튼으로 붙여넣어 저장할 수도 있습니다. ⑤ 터널이 안 되더라도 로컬 서버(:8000)는 그대로 뜹니다.
   - v1.6.8: **공유용 APK 는 폴더에 딱 1개 · 작업 폴더를 두 번 만들지 않음** — ① [📦 공유용 APK 만들기] 로 고른 폴더에는 **`앱이름_날짜_시간.apk` 한 개만** 생깁니다. 예전에는 그 폴더를 작업 폴더로 같이 쓰면 폴더 안에 `insight-now-app` 을 새로 만들어 **프로젝트 전체를 통째로 받고** 빌드 폴더까지 쌓였습니다. 이제는 ⑴ 내보낼 폴더가 이미 프로젝트 폴더(또는 그 위)이고 안에 프로젝트가 있으면 **그 자리에서** `git` 을 맞추고 빌드해 APK 만 복사하며, ⑵ 내보낼 폴더 안에 저장소를 **새로 받게 되는 경우**에는 런처 내부 작업 폴더(`%USERPROFILE%\pickle-launcher-work`)에서 받아 빌드하고 **APK 만** 내보냅니다(폴더는 비어 있는 채로 남음). ② 작업 폴더로 이미 프로젝트가 들어 있는 폴더(`예: …\한컴\앱\인사이트`)를 골랐으면 **그 폴더를 그대로** 씁니다 — `.git` 이 없어도 `runtime.txt`+`app/`, `insight_now_app/pubspec.yaml`, `tools/pickle-launcher` 같은 파일이 있으면 이 저장소 사본으로 알아보고, 작업 폴더 **안에 이미 받아 둔 이 저장소 폴더**(이름이 `인사이트` 처럼 달라도, `.git` origin 이 같거나 고유 파일이 있으면)가 있으면 그것을 씁니다. 그래서 `insight-now-app` 하위 폴더가 **또 생기지 않습니다** (관계없는 폴더는 건드리지 않고 예전처럼 새로 받습니다).
   - v1.6.7: **포트 중복 방지 · USB 포트 전달 · cp949 콘솔** — ① [🖥️ PC 서버 켜기] 전에 `127.0.0.1:{port}` 에 **실제로 TCP 연결해 보고**(윈도우는 `SO_REUSEADDR` 때문에 포트 검사만으로는 쓰는 중인 포트를 '비었다'고 잘못 볼 수 있습니다), 이미 서버가 있으면 `/health` 가 200 인지 확인합니다. 200 이면 **`이미 포트 {port}에서 서버가 정상 실행 중입니다 — 새로 켜지 않고 기존 서버를 그대로 사용합니다`** 를 남기고 새 uvicorn 을 띄우지 않으며(폰 접속용 **방화벽 규칙은 그때도 확인**합니다), 그 서버를 **[실행 중인 서버] 카드**(열기·폰 주소·QR, `(재사용)` 표시)에 붙입니다 — 두 서버가 겹쳐 `WinError 10048`(종료 코드 3)로 죽던 문제가 사라집니다. `/health` 가 응답하지 않으면 **`포트 {port}를 다른 프로그램이 사용 중입니다`** 로 분명히 알려 주고 멈춥니다(엉뚱한 포트로 슬쩍 옮기지 않음). ② 서버가 뜨거나 재사용될 때, `adb devices` 에 **`device` 상태인 USB 기기**가 있으면 기기마다 **`adb reverse tcp:{port} tcp:{port}`** 를 걸고 `🔌 USB 포트 전달 완료: 폰 앱에서 http://127.0.0.1:{port} 로도 바로 연결됩니다` 를 남깁니다 — 폰 앱 서버 주소에 `http://127.0.0.1:{port}` 를 그대로 넣어도 PC 의 서버로 붙습니다. adb 가 없거나 기기가 없으면 **조용히 건너뛰고** 서버는 그대로 뜨며, 로그에는 `📱 폰에서 접속: http://192.168.x.x:{port} · USB 케이블 연결 시: http://127.0.0.1:{port}` 처럼 두 길을 함께 안내합니다. ③ `--self-test`·`--check`·`--mobile-info`·`--version` 이 `⚪`·`✔`·`❌` 같은 기호를 **cp949 콘솔**에 찍다 `UnicodeEncodeError` 로 죽지 않도록 `sys.stdout/stderr` 를 `errors="replace"` 로 바꾸고, 안 되는 스트림은 대체 출력으로 넘깁니다. ④ 목록에 **[🖥️ PC 서버]** 모드(`backend`)가 추가돼, 백엔드 저장소를 켠 프로젝트는 카드에도 'PC 서버'로 남습니다.
   - v1.6.6: **방화벽 규칙을 네트워크 프로필과 무관하게** — v1.6.5 의 규칙은 `profile=private,domain` 이라, 집 와이파이가 윈도우에서 **공용(Public)으로 분류**돼 있으면 아예 적용되지 않았습니다(폰이 계속 막히는 가장 흔한 원인). 이제 규칙은 **`profile=any remoteip=LocalSubnet`** — 모든 프로필에 적용되면서 **같은 와이파이(로컬 서브넷) 안으로만** 열려 노출 범위는 좁습니다. v1.6.5 를 이미 실행해 예전 규칙이 생겼다면, [🖥️ PC 서버 켜기] 때 `netsh … show rule` 의 `Profiles:` 값을 읽어 **`Any` 가 아니면 같은 이름 규칙을 지우고 새로 추가**합니다(UAC 1회, 삭제+추가를 한 줄로 묶음) — 이미 `Any` 면 조용히 통과. 또 같은 와이파이 주소가 막힐 때 **지금 활성 네트워크 프로필**(`netsh advfirewall show currentprofile`)을 로그에 남기고, "공용으로 분류돼 있어도 위 규칙은 적용됩니다 / 그래도 안 되면 공유기 AP 격리·다른 대역 의심"까지 짚어 줍니다.
@@ -569,6 +571,66 @@ netsh advfirewall firewall add rule name="Pickle Launcher 8000 Tailscale" dir=in
 
 ---
 
+## 9-1. 외부 터널 — 폰이 LTE 로도 접속 (v1.6.9)
+
+집 PC 의 백엔드(`:8000`)는 원래 **같은 와이파이 안에서만** 열립니다. 폰이 **LTE·5G** 로도 붙으려면
+Cloudflare 의 **이름 있는 터널(Named Tunnel)** 을 서버와 함께 켭니다. 토큰만 넣어 두면 나머지는 런처가 합니다.
+
+### 준비 (처음 한 번)
+
+1. <https://one.dash.cloudflare.com> → **Networks → Tunnels → Create a tunnel** → 이름(예: `ai-novel-st`) → 저장
+2. 그 터널의 **Public Hostname** 에 `novel.hancum.com` → **HTTP** · `127.0.0.1:8000` 을 넣습니다
+3. 터널 화면의 **토큰 복사**(`eyJ...`)를 런처 위 **[🌐 외부 터널]** 버튼에 붙여넣고 저장합니다
+   (프로젝트 이름은 저장소 이름 `ai-novel-st` 또는 포트 `8000` — 어느 쪽으로 넣어도 됩니다)
+
+### 저장되는 곳 (고정 경로 · `.bat` 이 바로 쓸 수 있음)
+
+```
+%USERPROFILE%\.pickle-launcher\tunnel_tokens.json
+```
+
+```json
+{
+  "projects": {
+    "ai-novel-st": {
+      "token": "eyJhIjoi...터널토큰...",
+      "url": "https://novel.hancum.com"
+    }
+  }
+}
+```
+
+- `projects` 대신 `ports`(`"8000": {…}`)로 넣어도, 이름에 바로 토큰 문자열만 넣어도 됩니다.
+- `%APPDATA%\PickleLauncher\tunnel_tokens.json` 이 있으면 그것도 함께 읽고, `config.json` 의 `"tunnels"` 항목도 받습니다
+  (**`%USERPROFILE%\.pickle-launcher` 쪽이 우선**).
+- 토큰은 **이 PC 의 파일에만** 있습니다 — 깃허브·커밋·로그·화면 어디에도 남기지 않습니다(입력칸은 `•••` 로 가림).
+- 경로를 확인하려면 `python pickle_launcher.py --tunnel-info` 를 실행하거나 화면 아래 로그의 첫 줄을 보세요.
+
+### [🖥️ PC 서버 켜기] 를 누르면
+
+1. `cloudflared.exe` 가 `%USERPROFILE%\.pickle-launcher\bin` 에 없으면 공식 릴리스에서 **자동으로 내려받습니다**
+   (`https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe`).
+   이미 받아 두었거나 PATH 에 있으면 그 파일을 씁니다.
+2. 로그에 **`🌐 외부 터널 시작 중: https://novel.hancum.com`** 을 남기고, Cloudflare 가 연결을 등록하면
+   **`✔ 외부 터널 연결 성공: https://novel.hancum.com — 인터넷(LTE)에서도 접속됩니다.`** 를 남깁니다.
+3. `cloudflared` 의 출력은 **그 서버의 로그 탭**(`[● AI 소설 스튜디오 :8000]`)에 쌓이고, 파일로도 남습니다
+   (`%APPDATA%\PickleLauncher\logs\servers\tunnel-AI-소설-스튜디오.log`).
+4. **[■ 중지]·[■ 전체 중지]·창 닫기** 로 서버를 멈추면 `cloudflared` 도 **함께** 정리됩니다.
+   이미 돌고 있던(이 실행기가 켜지 않은) 서버에 붙일 때도 터널은 이 실행기가 켜고, [■ 중지] 때 함께 끕니다.
+
+### 안 될 때
+
+| 증상 | 확인할 것 |
+|---|---|
+| `⚠ 외부 터널을 켜지 못했습니다: cloudflared 다운로드 실패` | 인터넷·프록시. `cloudflared.exe` 를 직접 받아 `%USERPROFILE%\.pickle-launcher\bin` 에 넣어도 됩니다 |
+| `⚠ 외부 터널이 종료되었습니다 (종료 코드 1)` | 토큰이 틀렸거나 만료됨 — Cloudflare 에서 토큰을 다시 복사 |
+| 로그에 시작은 찍히는데 `연결 성공` 이 없음 | Cloudflare 에서 그 터널의 **Public Hostname** 이 `127.0.0.1:8000` 을 가리키는지 확인 |
+| 브라우저에 `Error 1033`(터널 오프라인) | `cloudflared` 가 안 떠 있음 — 서버 탭 로그를 보고 [🖥️ PC 서버 켜기] 를 다시 누릅니다 |
+
+> 터널이 실패해도 **로컬 서버는 그대로** 실행됩니다 — 같은 와이파이의 폰은 계속 `http://192.168.x.x:8000` 으로 붙습니다.
+
+---
+
 ## 10. 서버별 로그 탭 (v1.6.4)
 
 여러 서버를 동시에 켜면 예전에는 하단 한 칸에 `git`·빌드·서버 출력이 **뒤섞였습니다.** 이제 탭으로 나뉩니다.
@@ -621,6 +683,8 @@ netsh advfirewall firewall add rule name="Pickle Launcher 8000 Tailscale" dir=in
 | 실행기 옆에 `config.json` 이 있으면 | 그 파일 (USB에 담아 쓰는 portable 모드) |
 | 직접 지정 | 환경변수 `PICKLE_LAUNCHER_CONFIG` 에 파일 경로 |
 
+> **외부 터널 토큰**은 `config.json` 이 아니라 `%USERPROFILE%\.pickle-launcher\tunnel_tokens.json` 에 따로 저장합니다 (경로를 고정해 `.bat` 한 번으로 넣을 수 있게 하기 위해서입니다 — v1.6.9).
+
 저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)** · **모바일 리모콘(`mobile_enabled` · `mobile_port` · `mobile_pin`)** · **사무실 서버(`office_server_url` · `office_api_key` · `office_render_url` · `office_poll_interval_sec`)** · **APK 내보내기(`apk_export_dir` · `apk_export_telegram` · `telegram_bot_token` · `telegram_chat_id`)**.
 
 > `office_api_key`(사무실 서버 관리자 키) · `mobile_pin`(폰 접속 PIN) · `telegram_bot_token`(텔레그램 봇 토큰)이 들어 있습니다. `config.json` 을 남에게 보내지 마세요.
@@ -635,6 +699,8 @@ netsh advfirewall firewall add rule name="Pickle Launcher 8000 Tailscale" dir=in
 python pickle_launcher.py --self-test
 # 폰 접속 주소와 현재 PIN 만 보기
 python pickle_launcher.py --mobile-info
+# 외부 터널 설정 파일·cloudflared 위치 확인 (토큰 값은 찍지 않음)
+python pickle_launcher.py --tunnel-info
 python pickle_launcher.py --version
 
 # 로직 테스트 (화면 불필요) — 기존 + 사무실 서버 모니터링
