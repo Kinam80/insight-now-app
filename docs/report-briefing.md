@@ -58,6 +58,32 @@ GitHub Actions의 `schedule`은 부하가 몰리면 수십 분에서 수 시간 
 - Pickle의 GitHub 연결은 `.github/workflows/`에 쓸 수 없어, 워크플로 파일만은 GitHub 웹에서
   직접 반영합니다. 복사본·적용 방법은 `docs/workflows/README.md`에 있습니다.
 
+## AI 제공자 키 진단 (2026-12-07~)
+
+브리핑은 Gemini(주) → Groq(보조) 순서로 시도합니다. Render에는 `.env`가 없고
+대시보드 Environment로만 키가 들어오므로, **키가 없으면 발행이 `deferred`로 남습니다.**
+2026-12-07 12:05 장중 브리핑이 `gemini_error: client_unavailable` + `groq_error: 401`로
+실패했는데, 기존 코드는 이유를 하나로 뭉개 원인을 알 수 없었습니다. 지금은 이유를
+세 가지로 나눠 로그·상태에 남깁니다.
+
+| 코드 | 뜻 | 고칠 곳 |
+| --- | --- | --- |
+| `client_unavailable:missing_key` | `GEMINI_API_KEY`·`GOOGLE_API_KEY`가 모두 비어 있음 | 호스팅 대시보드 Environment에 키 추가 |
+| `client_unavailable:sdk_import_failed` | `google-genai`를 불러오지 못함 | `requirements.txt` 설치(빌드 로그 확인) |
+| `client_unavailable:client_init_failed` | 키는 있는데 클라이언트 생성 예외 | 키 형식·SDK 버전 확인(오류 메시지 동봉) |
+| `groq_status: auth_error` + `HTTPError(401)` | `GROQ_API_KEY`가 폐기·만료된 키 | 새 키로 교체(없으면 Groq 폴백만 건너뜀) |
+
+- 키 이름은 `GEMINI_API_KEY`를 우선 쓰고, 없으면 `GOOGLE_API_KEY`를 씁니다. 값 앞뒤
+  공백은 잘라 냅니다.
+- 배포 직후 예약 실행을 기다리지 않고 상태를 볼 수 있습니다.
+  `GET /api/automation/status`의 `providers`가 `gemini.key_present`·`gemini.sdk`·
+  `gemini.client`·`groq.key_present`를 **비밀값 없이** 알려 줍니다(60초 캐시).
+
+```bash
+curl -s https://insight-now-app.onrender.com/api/automation/status \
+  | python3 -c 'import sys,json;print(json.dumps(json.load(sys.stdin)["providers"],ensure_ascii=False,indent=2))'
+```
+
 ## 정정 발행
 
 `workflow_dispatch`(사람이 직접 실행)로 돌리면 같은 날 같은 회차의 기존 브리핑을

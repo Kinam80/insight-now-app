@@ -242,6 +242,122 @@ def test_groq_expired_key_is_skipped_without_masking_gemini_error(monkeypatch, c
     assert "Groq 폴백 건너뜀" in logs
 
 
+def test_gemini_missing_key_diagnosis_says_missing_key(monkeypatch, capsys):
+    """키가 없을 때 `client_unavailable` 하나로 뭉개지 않고 이유를 남깁니다.
+
+    2026-12-07 12:05 KST Render 장중 브리핑이 이 경로로 실패했는데, 진단 코드가
+    하나뿐이라 키 누락인지 SDK 미설치인지 구분할 수 없었습니다.
+    """
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    diagnostics = {"attempts": [], "errors": {}}
+    assert report_generator._generate_with_gemini("prompt", diagnostics) is None
+
+    assert diagnostics["errors"]["gemini"] == "client_unavailable:missing_key"
+    assert diagnostics["gemini_client"]["reason"] == "missing_key"
+    assert diagnostics["gemini_client"]["key_present"] is False
+    assert diagnostics["gemini_client"]["checked_env"] == ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+    logs = capsys.readouterr().out
+    assert "missing_key" in logs
+    assert "GEMINI_API_KEY" in logs
+
+
+def test_gemini_google_api_key_alias_is_used(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "  test-google-key  ")
+
+    name, key = report_generator._gemini_api_key()
+
+    assert name == "GOOGLE_API_KEY"
+    assert key == "test-google-key"  # 붙여넣기 공백은 잘라 냅니다.
+
+
+def test_gemini_sdk_import_failure_is_named(monkeypatch):
+    """`google-genai`가 설치되지 않은 배포라면 그 사실이 코드로 드러나야 합니다."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+
+    def broken_import():
+        raise ImportError("No module named 'google'")
+
+    monkeypatch.setattr(report_generator, "_import_genai", broken_import)
+
+    diagnostics = {"attempts": [], "errors": {}}
+    assert report_generator._generate_with_gemini("prompt", diagnostics) is None
+
+    assert diagnostics["errors"]["gemini"] == "client_unavailable:sdk_import_failed"
+    assert diagnostics["gemini_client"]["reason"] == "sdk_import_failed"
+    assert diagnostics["gemini_client"]["key_present"] is True
+    assert "No module named" in diagnostics["gemini_client"]["error"]
+    assert "requirements.txt" in report_generator._gemini_diagnosis_hint(
+        diagnostics["gemini_client"]
+    )
+
+
+def test_gemini_client_init_failure_is_named(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+
+    class ExplodingGenai:
+        @staticmethod
+        def Client(api_key):
+            raise ValueError("bad key format")
+
+    monkeypatch.setattr(report_generator, "_import_genai", lambda: ExplodingGenai())
+
+    diagnostics = {"attempts": [], "errors": {}}
+    assert report_generator._generate_with_gemini("prompt", diagnostics) is None
+
+    assert diagnostics["errors"]["gemini"] == "client_unavailable:client_init_failed"
+    assert diagnostics["gemini_client"]["reason"] == "client_init_failed"
+    assert "bad key format" in diagnostics["gemini_client"]["error"]
+
+
+def test_provider_readiness_reports_missing_key_without_secret(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_old_key")
+
+    readiness = report_generator.provider_readiness(refresh=True)
+
+    assert readiness["gemini"]["key_present"] is False
+    assert readiness["gemini"]["reason"] == "missing_key"
+    assert readiness["gemini"]["client"] == "unavailable"
+    assert readiness["groq"] == {"key_present": True}
+    assert readiness["report_models"] == [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+    ]
+    # 비밀값이 응답에 새지 않습니다.
+    assert "gsk_old_key" not in json.dumps(readiness, ensure_ascii=False)
+
+
+def test_deferred_result_explains_missing_gemini_key(monkeypatch):
+    """발행 보류 결과에 어떤 키를 넣어야 하는지까지 실립니다."""
+    monkeypatch.setattr(report_generator, "_now_kst", lambda: NOW)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_expired_key")
+
+    def fake_post(payload, api_key, timeout=90.0):
+        raise GroqAuthError(401)
+
+    monkeypatch.setattr(report_generator, "_groq_post_json", fake_post)
+    monkeypatch.setattr(report_generator, "_supabase_client", lambda: FakeReportClient())
+    monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: False)
+    monkeypatch.setattr(report_generator, "_latest_quality_report", lambda client: None)
+    monkeypatch.setattr(report_generator, "_market_snapshot", lambda: [])
+    monkeypatch.setattr(report_generator, "_recent_korean_news", lambda client: [])
+
+    result = report_generator.generate_and_upload_report(force=True, edition="pre_open")
+
+    assert result["status"] == "deferred"
+    assert result["gemini_error"] == "client_unavailable:missing_key"
+    assert result["gemini_client"]["reason"] == "missing_key"
+    assert result["gemini_client"]["key_env"] is None
+    assert result["groq_status"] == "auth_error"
+
+
 def test_groq_missing_key_is_skipped(monkeypatch):
     def handler(model, count):
         raise ServerError(503)
