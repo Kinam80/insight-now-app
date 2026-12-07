@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth_provider.dart';
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 import '../services/background_music_controller.dart';
 import '../services/session.dart';
 import '../tabs/settings_tab.dart';
@@ -54,7 +54,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
     try {
       final preferences = await SharedPreferences.getInstance();
       final savedNickname = preferences.getString('moneytalk_nickname') ?? '투자러';
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
             headers: Session.headers(),

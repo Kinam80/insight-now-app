@@ -1,11 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
 import '../auth_provider.dart';
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 
 /// 회원가입 화면.
 ///
@@ -68,7 +68,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     setState(() => _isSubmitting = true);
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse(ApiConstants.registerEndpoint),
             headers: const {'Content-Type': 'application/json'},

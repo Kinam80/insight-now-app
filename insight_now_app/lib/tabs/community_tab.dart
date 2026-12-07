@@ -5,20 +5,20 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../constants/ad_config.dart';
 import '../constants/api_constants.dart';
 import '../models/ad_reward.dart';
-import '../screens/blackjack_screen.dart';
-import '../screens/highlow_screen.dart';
 import '../screens/arena_screen.dart';
+import '../screens/blackjack_screen.dart';
 import '../screens/diceduel_screen.dart';
+import '../screens/highlow_screen.dart';
 import '../screens/legal_info_screen.dart';
 import '../screens/oddeven_screen.dart';
 import '../services/ad_service.dart';
+import '../services/api_http.dart';
 import '../services/session.dart';
 import '../widgets/bet_controls.dart';
 
@@ -94,7 +94,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<_CommunitySnapshot> _fetchFeed() async {
-    final response = await http
+    final response = await ApiHttp
         .get(
           Uri.parse('${ApiConstants.baseUrl}/api/chat/community/feed?limit=40'),
           headers: Session.headers(),
@@ -124,7 +124,7 @@ class _CommunityTabState extends State<CommunityTab>
   /// 로그인 토큰 기준의 내 프로필(닉네임·포인트)을 읽습니다.
   Future<void> _loadIdentity() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
             headers: Session.headers(),
@@ -167,7 +167,7 @@ class _CommunityTabState extends State<CommunityTab>
     final clean = nickname.trim();
     if (clean.length < 2) return;
     try {
-      final response = await http
+      final response = await ApiHttp
           .patch(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
             headers: Session.headers(json: true),
@@ -194,7 +194,7 @@ class _CommunityTabState extends State<CommunityTab>
 
   Future<void> _loadProfile() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/profile/${Uri.encodeComponent(_nickname)}',
@@ -224,7 +224,7 @@ class _CommunityTabState extends State<CommunityTab>
 
   Future<void> _fetchAdPolicy() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/policy'),
             headers: Session.headers(),
@@ -249,7 +249,7 @@ class _CommunityTabState extends State<CommunityTab>
   Future<void> _fetchAdStatus() async {
     if (!Session.hasToken) return;
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/status'),
             headers: Session.headers(),
@@ -343,7 +343,7 @@ class _CommunityTabState extends State<CommunityTab>
 
   /// 서버에 광고 시청 완료를 알리고 잔액·한도를 갱신합니다.
   Future<void> _submitAdReward(String adUnitId) async {
-    final response = await http
+    final response = await ApiHttp
         .post(
           Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/reward'),
           headers: Session.headers(json: true),
@@ -384,7 +384,7 @@ class _CommunityTabState extends State<CommunityTab>
 
   Future<void> _loadLiveHistory() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/live/messages?limit=50',
@@ -525,7 +525,7 @@ class _CommunityTabState extends State<CommunityTab>
       return;
     }
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/live/messages',
@@ -570,7 +570,7 @@ class _CommunityTabState extends State<CommunityTab>
     final nickname = await _askNickname();
     if (nickname == null) return;
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/reactions'),
             headers: Session.headers(json: true),
@@ -1767,7 +1767,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
       final performance = double.tryParse(
         _performance.text.replaceAll('%', '').trim(),
       );
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/posts'),
             headers: Session.headers(json: true),
@@ -2024,7 +2024,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
     }
     setState(() => _submitting = true);
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/comments'),
             headers: Session.headers(json: true),
@@ -2290,7 +2290,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
 
   Future<void> _loadProfile() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/game/profile/${Uri.encodeComponent(_nickname)}',
@@ -2346,7 +2346,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     String endpoint,
     Map<String, dynamic> payload,
   ) async {
-    final response = await http
+    final response = await ApiHttp
         .post(
           Uri.parse(
             '${ApiConstants.baseUrl}/api/chat/community/game/$endpoint',
@@ -2968,7 +2968,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     if (_claimingChips) return;
     setState(() => _claimingChips = true);
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/chips/daily',
@@ -3968,7 +3968,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
 
   Future<void> _load() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/honor/items'),
             headers: Session.headers(),
@@ -4011,7 +4011,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
       _message = null;
     });
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/honor/items/unlock',
@@ -4044,7 +4044,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
       _message = null;
     });
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/honor/items/equip',
@@ -4544,7 +4544,7 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
 
   Future<void> _load() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=3',
@@ -4761,7 +4761,7 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
 
   Future<void> _load() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=20',
@@ -5025,7 +5025,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
 
   Future<void> _load() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(
               '${ApiConstants.baseUrl}/api/chat/community/rewards/my-redemptions?limit=30',

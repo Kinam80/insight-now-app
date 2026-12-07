@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide Session;
@@ -9,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' hide Session;
 import 'constants/api_constants.dart';
 import 'navigation.dart';
 import 'screens/login_screen.dart';
+import 'services/api_http.dart';
 import 'services/session.dart';
 
 class AuthProvider with ChangeNotifier {
@@ -44,7 +44,7 @@ class AuthProvider with ChangeNotifier {
 
     // 기존 FastAPI 로그인 응답을 우선 사용합니다.
     try {
-      final response = await http.post(
+      final response = await ApiHttp.post(
         Uri.parse(ApiConstants.loginEndpoint),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'email': email, 'password': password}),
