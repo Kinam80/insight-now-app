@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'arena_daily.dart';
+import 'arena_sprites.dart';
 
 /// 스테이지 한 층의 표시용 데이터(서버 `stage_dashboard`의 `current`/`next_boss`).
 class ArenaStageInfo {
@@ -8,6 +9,7 @@ class ArenaStageInfo {
     required this.stage,
     required this.name,
     required this.emoji,
+    required this.zoneIndex,
     required this.isBoss,
     required this.zoneName,
     required this.zoneEmoji,
@@ -25,6 +27,7 @@ class ArenaStageInfo {
   final int stage;
   final String name;
   final String emoji;
+  final int zoneIndex;
   final bool isBoss;
   final String zoneName;
   final String zoneEmoji;
@@ -41,10 +44,10 @@ class ArenaStageInfo {
   static ArenaStageInfo? fromJson(dynamic raw) {
     if (raw is! Map) return null;
     final map = Map<String, dynamic>.from(raw);
-    int intOf(dynamic value) {
+    int intOf(dynamic value, [int fallback = 0]) {
       if (value is num) return value.toInt();
-      if (value is String) return int.tryParse(value) ?? 0;
-      return 0;
+      if (value is String) return int.tryParse(value) ?? fallback;
+      return fallback;
     }
 
     double doubleOf(dynamic value) {
@@ -56,10 +59,12 @@ class ArenaStageInfo {
     final stats = map['stats'] is Map
         ? Map<String, dynamic>.from(map['stats'] as Map)
         : <String, dynamic>{};
+    final stage = intOf(map['stage']);
     return ArenaStageInfo(
-      stage: intOf(map['stage']),
+      stage: stage,
       name: (map['name'] ?? '').toString(),
       emoji: (map['emoji'] ?? '⚔️').toString(),
+      zoneIndex: intOf(map['zone_index'], ((stage - 1) ~/ 10) % 10 + 1),
       isBoss: map['is_boss'] == true,
       zoneName: (map['zone_name'] ?? '').toString(),
       zoneEmoji: (map['zone_emoji'] ?? '🗺️').toString(),
@@ -193,7 +198,12 @@ class ArenaStageCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(info.emoji, style: const TextStyle(fontSize: 30)),
+              ArenaMonsterSprite(
+                stage: info.stage,
+                height: 40,
+                width: 40,
+                idlePhase: 0.3,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -201,47 +211,29 @@ class ArenaStageCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Text(
-                          '${info.stage}층',
-                          style: TextStyle(
-                            color: accent,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w900,
+                        Flexible(
+                          child: Text(
+                            '${info.stage}층',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        if (info.isBoss)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: ArenaPalette.rose.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: const Text(
-                              'BOSS',
-                              style: TextStyle(
-                                color: ArenaPalette.rose,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          ),
-                        if (info.firstClear) ...[
+                        if (info.isBoss || info.firstClear) ...[
                           const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: ArenaPalette.mint.withValues(alpha: 0.18),
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: const Text(
-                              '첫 도전',
-                              style: TextStyle(
-                                color: ArenaPalette.mint,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                              ),
+                          Flexible(
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (info.isBoss) _badge('BOSS', ArenaPalette.rose, 0.2),
+                                if (info.firstClear) _badge('첫 도전', ArenaPalette.mint, 0.18),
+                              ],
                             ),
                           ),
                         ],
@@ -342,6 +334,25 @@ class ArenaStageCard extends StatelessWidget {
             style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.5),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _badge(String text, Color color, double backgroundAlpha) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: backgroundAlpha),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color,
+          fontSize: 9,
+          fontWeight: FontWeight.w900,
+          letterSpacing: text == 'BOSS' ? 0.5 : 0,
+        ),
       ),
     );
   }
@@ -467,18 +478,31 @@ class ArenaZoneLadder extends StatelessWidget {
                                   : Colors.transparent,
                             ),
                           ),
-                          child: Text(
-                            isBoss ? '👑' : '$stage',
-                            style: TextStyle(
-                              color: isCleared
-                                  ? ArenaPalette.mint
-                                  : playable
-                                  ? Colors.white70
-                                  : Colors.white24,
-                              fontSize: isBoss ? 10 : 8.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
+                          child: isBoss
+                              ? Padding(
+                                  padding: const EdgeInsets.all(2),
+                                  child: Opacity(
+                                    opacity: playable ? 1 : 0.45,
+                                    child: ArenaMonsterSprite(
+                                      stage: stage,
+                                      height: 20,
+                                      width: 20,
+                                      showAura: false,
+                                    ),
+                                  ),
+                                )
+                              : Text(
+                                  '$stage',
+                                  style: TextStyle(
+                                    color: isCleared
+                                        ? ArenaPalette.mint
+                                        : playable
+                                        ? Colors.white70
+                                        : Colors.white24,
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                         ),
                       ),
                     ),

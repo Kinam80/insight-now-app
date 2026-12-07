@@ -2,15 +2,18 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'arena_sprites.dart';
+
 // ---------------------------------------------------------------------------
 // 캐릭터 아레나 2D 그래픽
 //
-// 이미지 파일·네트워크 없이 `CustomPainter`로만 그립니다. 어떤 DPI에서도
-// 선명하고, 에셋 로딩이 없어 배틀 연출 중에도 끊기지 않습니다.
+// 배경·오라·체력 바는 `CustomPainter`로, 캐릭터·몬스터·장비는 CC0 도트
+// 스프라이트(`arena_sprites.dart`)로 그립니다. 도트는 항상 FilterQuality.none
+// 으로 확대해 픽셀 경계가 뭉개지지 않게 합니다.
 //   · ArenaBackdrop — 콜로세움 · 네온 링 · 모래 바닥 · 횃불 · 부유 먼지
-//   · ArenaFighter  — 무기·방어구·장신구·강화 단계가 그대로 반영되는 2D 검객
-//   · ArenaItemIcon — 장비 9종 전용 아이콘
-//   · ArenaBattleStage / ArenaShowcase — 배경 + 두 검객 + 체력 바 + 타격 연출
+//   · ArenaFighter  — 방어구에 따라 몸이 바뀌는 도트 검객, 스테이지 상대는 그 층의 몬스터·보스
+//   · ArenaItemIcon — 상점·보스 드롭 장비 19종 도트 아이콘(티어 테두리 위)
+//   · ArenaBattleStage / ArenaShowcase — 배경 + 두 전투원 + 체력 바 + 타격 연출
 // ---------------------------------------------------------------------------
 
 const Color _mint = Color(0xFF4FD1C5);
@@ -18,13 +21,6 @@ const Color _blue = Color(0xFF60A5FA);
 const Color _violet = Color(0xFFC084FC);
 const Color _gold = Color(0xFFF6C85F);
 const Color _rose = Color(0xFFFB7185);
-
-const Color _skin = Color(0xFFF3CFAE);
-const Color _skinShade = Color(0xFFD9A981);
-const Color _leather = Color(0xFF8B5E3C);
-const Color _leatherDark = Color(0xFF5E3D26);
-const Color _steel = Color(0xFFCBD5E1);
-const Color _steelDark = Color(0xFF64748B);
 
 /// 서버 `EQUIPMENT_CATALOG`(arena.py)와 같은 9종. id로 그림을 고릅니다.
 class ArenaItem {
@@ -101,6 +97,7 @@ class ArenaLook {
     this.accessoryId,
     this.levels = const <String, int>{},
     this.tint,
+    this.monsterStage,
   });
 
   final String? weaponId;
@@ -112,6 +109,11 @@ class ArenaLook {
 
   /// AI 난이도 띠 등에 쓰는 강조색.
   final Color? tint;
+
+  /// 값이 있으면 사람이 아니라 그 층의 몬스터·보스로 그립니다(스테이지 전투의 상대).
+  final int? monsterStage;
+
+  bool get isMonster => monsterStage != null;
 
   static const ArenaLook empty = ArenaLook();
 
@@ -149,6 +151,7 @@ class ArenaLook {
   factory ArenaLook.fromStats(
     Map<String, dynamic> stats, {
     String? difficulty,
+    int? monsterStage,
   }) {
     final attack = (stats['attack'] as num?)?.toInt() ?? 0;
     final defense = (stats['defense'] as num?)?.toInt() ?? 0;
@@ -178,6 +181,7 @@ class ArenaLook {
       weaponId: weapon,
       armorId: armor,
       accessoryId: accessory,
+      monsterStage: monsterStage,
       tint: switch (difficulty) {
         'easy' => _mint,
         'hard' => _rose,
@@ -594,6 +598,7 @@ class ArenaFighter extends StatelessWidget {
     this.hit = 0,
     this.idlePhase = 0,
     this.showAura = true,
+    this.showLoadout = false,
   });
 
   final ArenaLook look;
@@ -610,30 +615,45 @@ class ArenaFighter extends StatelessWidget {
 
   final bool showAura;
 
+  /// 캐릭터 카드처럼 장비 아이콘을 함께 보여 줄지(전투 무대에서는 끕니다).
+  final bool showLoadout;
+
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _FighterPainter(
-        look: look,
-        facingLeft: facingLeft,
+    final stage = look.monsterStage;
+    if (stage != null) {
+      // 스테이지 전투의 상대는 그 층의 몬스터·보스 도트로 그립니다.
+      return ArenaMonsterSprite(
+        stage: stage,
         pose: pose,
         hit: hit,
         idlePhase: idlePhase,
+        facingLeft: facingLeft,
         showAura: showAura,
-      ),
-      size: Size.infinite,
+      );
+    }
+    return _HeroSprite(
+      look: look,
+      facingLeft: facingLeft,
+      pose: pose,
+      hit: hit,
+      idlePhase: idlePhase,
+      showAura: showAura,
+      showLoadout: showLoadout,
     );
   }
 }
 
-class _FighterPainter extends CustomPainter {
-  _FighterPainter({
+/// 내 캐릭터 — 방어구에 따라 몸이 바뀌고, 무기는 등 뒤에, 장신구는 머리 위에 보입니다.
+class _HeroSprite extends StatelessWidget {
+  const _HeroSprite({
     required this.look,
     required this.facingLeft,
     required this.pose,
     required this.hit,
     required this.idlePhase,
     required this.showAura,
+    required this.showLoadout,
   });
 
   final ArenaLook look;
@@ -642,572 +662,107 @@ class _FighterPainter extends CustomPainter {
   final double hit;
   final double idlePhase;
   final bool showAura;
+  final bool showLoadout;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final scale = math.min(size.width / 100, size.height / 120);
-    final dx = (size.width - 100 * scale) / 2;
-    final dy = size.height - 120 * scale;
-
-    canvas.save();
-    canvas.translate(dx, dy);
-    canvas.scale(scale);
-
-    if (facingLeft) {
-      canvas.translate(100, 0);
-      canvas.scale(-1, 1);
-    }
-
-    final breath = math.sin(idlePhase * math.pi * 2);
-    final lunge = pose * 9;
-    final recoil = -hit * 7;
-
-    canvas.save();
-    canvas.translate(lunge + recoil, -pose * 3 + breath * 0.8);
-
-    if (showAura) _paintAura(canvas);
-    _paintShadow(canvas);
-    _paintLegs(canvas, breath);
-    _paintAccessoryBack(canvas);
-    _paintTorso(canvas);
-    _paintArmAndWeapon(canvas);
-    _paintHead(canvas, breath);
-    _paintAccessoryFront(canvas);
-
-    if (hit > 0) {
-      final flash = Paint()
-        ..color = _rose.withValues(alpha: 0.45 * hit)
-        ..blendMode = BlendMode.plus;
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          const Rect.fromLTWH(24, 24, 52, 84),
-          const Radius.circular(20),
-        ),
-        flash,
-      );
-    }
-    canvas.restore();
-    canvas.restore();
-  }
-
-  void _paintAura(Canvas canvas) {
-    final strength = look.auraStrength;
-    if (strength <= 0) return;
-    final color = look.auraColor;
-    final radius = 44.0 + look.maxLevel * 0.9;
-    final rect = Rect.fromCircle(center: const Offset(52, 66), radius: radius);
-    canvas.drawCircle(
-      const Offset(52, 66),
-      radius,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            color.withValues(alpha: strength * 0.85),
-            color.withValues(alpha: strength * 0.28),
-            Colors.transparent,
-          ],
-          stops: const [0.15, 0.55, 1],
-        ).createShader(rect),
-    );
-    if (look.maxLevel >= 4) {
-      final sparks = look.maxLevel;
-      for (var i = 0; i < sparks; i++) {
-        final angle = idlePhase * math.pi * 2 + i * (math.pi * 2 / sparks);
-        final orbit = 30.0 + (i.isEven ? 10 : 0);
-        final center = Offset(
-          52 + math.cos(angle) * orbit,
-          66 + math.sin(angle) * orbit * 0.85,
+  Widget build(BuildContext context) {
+    final body = heroSpriteForArmor(look.armorId);
+    final weapon = itemSpriteFor(look.weaponId);
+    final accessory = itemSpriteFor(look.accessoryId);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final boxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 120.0;
+        final boxH = constraints.maxHeight.isFinite ? constraints.maxHeight : 150.0;
+        final heroH = boxH * 0.92;
+        final bob = (idlePhase * 2 - 1) * boxH * 0.012;
+        final lunge = pose * boxW * 0.07;
+        final recoil = hit * boxW * 0.05;
+        final dir = facingLeft ? -1.0 : 1.0;
+        final flash = hit > 0.02 ? Colors.white.withValues(alpha: hit * 0.5) : null;
+        return Transform.translate(
+          offset: Offset(dir * (lunge - recoil), bob),
+          child: Stack(
+            alignment: Alignment.bottomCenter,
+            children: [
+              if (showAura)
+                Positioned(
+                  bottom: -boxH * 0.02,
+                  child: ArenaAuraGlow(
+                    color: look.auraColor,
+                    size: heroH * 0.9,
+                    strength: 0.5 + look.auraStrength,
+                    phase: idlePhase,
+                  ),
+                ),
+              SizedBox(
+                width: boxW,
+                height: heroH,
+                child: ArenaPixelSprite(
+                  spec: body,
+                  height: heroH,
+                  width: boxW,
+                  flip: facingLeft,
+                  flash: flash,
+                ),
+              ),
+              if (showLoadout)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  child: _LoadoutChip(
+                    weapon: weapon,
+                    accessory: accessory,
+                    size: (boxH * 0.2).clamp(18.0, 40.0),
+                    accent: look.auraColor,
+                  ),
+                ),
+            ],
+          ),
         );
-        canvas.drawCircle(
-          center,
-          look.maxLevel >= 7 ? 2.4 : 1.7,
-          Paint()..color = color.withValues(alpha: 0.75),
-        );
-      }
-    }
-  }
-
-  void _paintShadow(Canvas canvas) {
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: const Offset(50, 112),
-        width: 44 + pose * 8,
-        height: 10,
-      ),
-      Paint()..color = Colors.black.withValues(alpha: 0.42),
+      },
     );
   }
-
-  void _paintLegs(Canvas canvas, double breath) {
-    final leg = Paint()..color = const Color(0xFF2B2F45);
-    final stride = pose * 4;
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(39 - stride, 88, 11, 22),
-        const Radius.circular(5),
-      ),
-      leg,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(52 + stride * 0.4, 88, 11, 22),
-        const Radius.circular(5),
-      ),
-      leg,
-    );
-    final boot = Paint()..color = const Color(0xFF1B1E2E);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(37 - stride, 104, 15, 7),
-        const Radius.circular(3),
-      ),
-      boot,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(51 + stride * 0.4, 104, 15, 7),
-        const Radius.circular(3),
-      ),
-      boot,
-    );
-  }
-
-  void _paintTorso(Canvas canvas) {
-    final armor = look.armorId;
-    final TorsoColors colors = switch (armor) {
-      'armor_leather' => const TorsoColors(_leather, _leatherDark),
-      'armor_chain' => const TorsoColors(_steelDark, Color(0xFF3B4757)),
-      'armor_dragon' => const TorsoColors(Color(0xFF6D2A52), Color(0xFF3B1530)),
-      'loot_slime_bulwark' => const TorsoColors(Color(0xFF2F6B4F), Color(0xFF173A2A)),
-      'loot_hawk_plate' => const TorsoColors(Color(0xFF4C3A6B), Color(0xFF241A38)),
-      'loot_sidecar_exosuit' => const TorsoColors(Color(0xFF7A5A1E), Color(0xFF3B2A0C)),
-      _ => const TorsoColors(Color(0xFF35405C), Color(0xFF232A3D)),
-    };
-    final body = RRect.fromRectAndRadius(
-      const Rect.fromLTWH(34, 54, 33, 38),
-      const Radius.circular(11),
-    );
-    canvas.drawRRect(
-      body,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.light, colors.dark],
-        ).createShader(body.outerRect),
-    );
-
-    // 어깨 받침
-    final shoulder = Paint()..color = colors.dark;
-    canvas.drawCircle(const Offset(35, 58), 7, shoulder);
-    canvas.drawCircle(const Offset(66, 58), 7, shoulder);
-
-    if (armor == 'armor_leather') {
-      final strap = Paint()
-        ..color = const Color(0xFF3E2717)
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round;
-      canvas.drawLine(const Offset(38, 60), const Offset(62, 78), strap);
-      canvas.drawLine(const Offset(62, 60), const Offset(38, 78), strap);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          const Rect.fromLTWH(34, 74, 33, 4),
-          const Radius.circular(2),
-        ),
-        Paint()..color = const Color(0xFFC9A227),
-      );
-    } else if (armor == 'armor_chain') {
-      final link = Paint()..color = const Color(0xFFB6C2D2).withValues(alpha: 0.6);
-      for (var row = 0; row < 4; row++) {
-        for (var col = 0; col < 5; col++) {
-          final x = 38.0 + col * 6 + (row.isEven ? 0 : 3);
-          final y = 60.0 + row * 7;
-          canvas.drawCircle(Offset(x, y), 1.5, link);
-        }
-      }
-      // 어깨 갑철
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          const Rect.fromLTWH(28, 52, 14, 9),
-          const Radius.circular(5),
-        ),
-        Paint()..color = const Color(0xFF8FA0B5),
-      );
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          const Rect.fromLTWH(59, 52, 14, 9),
-          const Radius.circular(5),
-        ),
-        Paint()..color = const Color(0xFF8FA0B5),
-      );
-    } else if (armor == 'armor_dragon') {
-      // 비늘
-      final scale = Paint()
-        ..color = const Color(0xFFE7A0C6).withValues(alpha: 0.45)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1;
-      for (var row = 0; row < 4; row++) {
-        for (var col = 0; col < 4; col++) {
-          final x = 38.0 + col * 7 + (row.isEven ? 0 : 3.5);
-          final y = 60.0 + row * 7;
-          canvas.drawArc(
-            Rect.fromCircle(center: Offset(x, y), radius: 4),
-            math.pi,
-            math.pi,
-            false,
-            scale,
-          );
-        }
-      }
-      // 가슴 보석
-      canvas.drawCircle(
-        const Offset(50.5, 66),
-        3.4,
-        Paint()..color = const Color(0xFFFF6FA5),
-      );
-      // 어깨 뿔
-      final spike = Paint()..color = const Color(0xFFEFA9CC);
-      final left = Path()
-        ..moveTo(30, 54)
-        ..lineTo(24, 44)
-        ..lineTo(34, 50)
-        ..close();
-      final right = Path()
-        ..moveTo(71, 54)
-        ..lineTo(77, 44)
-        ..lineTo(67, 50)
-        ..close();
-      canvas.drawPath(left, spike);
-      canvas.drawPath(right, spike);
-    } else {
-      // 맨몸 튜닉 — 허리띠만
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          const Rect.fromLTWH(34, 74, 33, 4),
-          const Radius.circular(2),
-        ),
-        Paint()..color = const Color(0xFF6B7A99),
-      );
-    }
-  }
-
-  void _paintArmAndWeapon(Canvas canvas) {
-    final weapon = look.weaponId;
-    canvas.save();
-    // 어깨를 축으로 검이 내려찍는 궤적
-    canvas.translate(64, 60);
-    canvas.rotate(-0.5 + pose * 1.35);
-    canvas.translate(-64, -60);
-
-    // 팔
-    final arm = Paint()
-      ..color = _skin
-      ..strokeWidth = 6
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(const Offset(63, 60), const Offset(72, 70), arm);
-    canvas.drawCircle(const Offset(72, 70), 3.6, Paint()..color = _skinShade);
-
-    const hand = Offset(73, 70);
-    switch (weapon) {
-      case 'weapon_branch':
-        final stick = Paint()
-          ..color = _leather
-          ..strokeWidth = 3.6
-          ..strokeCap = StrokeCap.round;
-        canvas.drawLine(hand, const Offset(86, 40), stick);
-        final leaf = Paint()..color = const Color(0xFF7BC67E);
-        canvas.drawOval(
-          Rect.fromCenter(center: const Offset(84, 42), width: 6, height: 3.4),
-          leaf,
-        );
-        canvas.drawOval(
-          Rect.fromCenter(center: const Offset(88, 47), width: 5.4, height: 3),
-          leaf,
-        );
-      case 'weapon_steel':
-        _drawBlade(
-          canvas,
-          hand: hand,
-          tip: const Offset(88, 34),
-          width: 4.2,
-          color: _steel,
-          glow: _blue,
-        );
-      case 'weapon_meteor':
-        _drawBlade(
-          canvas,
-          hand: hand,
-          tip: const Offset(92, 26),
-          width: 7,
-          color: const Color(0xFFE9D5FF),
-          glow: _violet,
-          glowWidth: 14,
-        );
-        // 유성 꼬리 별빛
-        canvas.drawCircle(
-          const Offset(84, 40),
-          1.8,
-          Paint()..color = Colors.white.withValues(alpha: 0.85),
-        );
-        canvas.drawCircle(
-          const Offset(89, 31),
-          1.3,
-          Paint()..color = _violet.withValues(alpha: 0.9),
-        );
-      case 'loot_short_slash':
-      case 'loot_inventory_cannon':
-      case 'loot_margincall_scythe':
-      case 'loot_blackswan_sword':
-        _drawBlade(
-          canvas,
-          hand: hand,
-          tip: const Offset(93, 25),
-          width: 8,
-          color: _steel,
-          glow: _gold,
-          glowWidth: 13,
-          guard: 7,
-        );
-      default:
-        canvas.drawCircle(hand, 4.2, Paint()..color = _skinShade);
-    }
-    canvas.restore();
-  }
-
-  /// 폭이 있는 검신 — 손잡이에서 넓게 시작해 끝으로 갈수록 좁아지는 칼날.
-  void _drawBlade(
-    Canvas canvas, {
-    required Offset hand,
-    required Offset tip,
-    required double width,
-    required Color color,
-    required Color glow,
-    double glowWidth = 9,
-    double guard = 6,
-  }) {
-    final dir = tip - hand;
-    final len = dir.distance;
-    final unit = dir / len;
-    final normal = Offset(-unit.dy, unit.dx);
-    final base = hand + unit * 2;
-    final shoulder = base + unit * (len * 0.62);
-    final blade = Path()
-      ..moveTo(base.dx + normal.dx * width * 0.5, base.dy + normal.dy * width * 0.5)
-      ..lineTo(
-        shoulder.dx + normal.dx * width * 0.42,
-        shoulder.dy + normal.dy * width * 0.42,
-      )
-      ..lineTo(tip.dx, tip.dy)
-      ..lineTo(
-        shoulder.dx - normal.dx * width * 0.42,
-        shoulder.dy - normal.dy * width * 0.42,
-      )
-      ..lineTo(base.dx - normal.dx * width * 0.5, base.dy - normal.dy * width * 0.5)
-      ..close();
-
-    canvas.drawPath(
-      blade,
-      Paint()
-        ..color = glow.withValues(alpha: 0.30)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, glowWidth * 0.35),
-    );
-    canvas.drawPath(
-      blade,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment(-normal.dx, -normal.dy),
-          end: Alignment(normal.dx, normal.dy),
-          colors: [color, Colors.white, color.withValues(alpha: 0.85)],
-          stops: const [0, 0.45, 1],
-        ).createShader(Rect.fromPoints(base, tip)),
-    );
-    // 날의 중앙 홈
-    canvas.drawLine(
-      base + unit * (len * 0.08),
-      shoulder + unit * (len * 0.02),
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.55)
-        ..strokeWidth = width * 0.16
-        ..strokeCap = StrokeCap.round,
-    );
-    // 가드 + 손잡이
-    canvas.drawLine(
-      hand + normal * guard,
-      hand - normal * guard,
-      Paint()
-        ..color = _gold
-        ..strokeWidth = 2.6
-        ..strokeCap = StrokeCap.round,
-    );
-    canvas.drawLine(
-      hand,
-      hand - unit * 6,
-      Paint()
-        ..color = _leatherDark
-        ..strokeWidth = 3
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  void _paintHead(Canvas canvas, double breath) {
-    final head = Offset(50, 40 + breath * 0.4);
-    // 목
-    canvas.drawRect(
-      const Rect.fromLTWH(46, 46, 8, 8),
-      Paint()..color = _skinShade,
-    );
-    canvas.drawCircle(head, 13.4, Paint()..color = _skin);
-    // 헬멧 — 방어구 티어에 맞춰 씌웁니다.
-    final armor = look.armorId;
-    if (armor == 'armor_dragon') {
-      final helm = Path()
-        ..moveTo(36.6, 40)
-        ..quadraticBezierTo(50, 20, 63.4, 40)
-        ..lineTo(63.4, 42)
-        ..quadraticBezierTo(50, 32, 36.6, 42)
-        ..close();
-      canvas.drawPath(helm, Paint()..color = const Color(0xFF8B2C63));
-      final horn = Paint()..color = const Color(0xFFF1B3D2);
-      final leftHorn = Path()
-        ..moveTo(39, 31)
-        ..quadraticBezierTo(31, 22, 36, 18)
-        ..quadraticBezierTo(40, 25, 44, 28)
-        ..close();
-      final rightHorn = Path()
-        ..moveTo(61, 31)
-        ..quadraticBezierTo(69, 22, 64, 18)
-        ..quadraticBezierTo(60, 25, 56, 28)
-        ..close();
-      canvas.drawPath(leftHorn, horn);
-      canvas.drawPath(rightHorn, horn);
-    } else if (armor == 'armor_chain') {
-      canvas.drawArc(
-        Rect.fromCircle(center: head, radius: 13.8),
-        math.pi * 1.02,
-        math.pi * 0.96,
-        true,
-        Paint()..color = const Color(0xFF9AA9BD),
-      );
-      canvas.drawRect(
-        const Rect.fromLTWH(47, 33, 6, 10),
-        Paint()..color = const Color(0xFFB8C6D8),
-      );
-    } else {
-      // 머리카락
-      canvas.drawArc(
-        Rect.fromCircle(center: head.translate(0, -1), radius: 13.4),
-        math.pi * 1.05,
-        math.pi * 0.9,
-        true,
-        Paint()..color = const Color(0xFF3A2A28),
-      );
-    }
-    // 눈 — 결투 중에는 상대를 똑바로 봅니다.
-    final eyeGlow = look.maxLevel >= 7 ? _gold : Colors.white;
-    canvas.drawCircle(
-      head.translate(5, 1),
-      2.1,
-      Paint()..color = const Color(0xFF1B1220),
-    );
-    canvas.drawCircle(head.translate(5.6, 0.6), 0.9, Paint()..color = eyeGlow);
-  }
-
-  void _paintAccessoryBack(Canvas canvas) {
-    if (look.accessoryId != 'accessory_abyss') return;
-    final center = const Offset(28, 58);
-    canvas.drawCircle(
-      center,
-      9,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [_violet.withValues(alpha: 0.55), Colors.transparent],
-        ).createShader(Rect.fromCircle(center: center, radius: 9)),
-    );
-    canvas.drawCircle(center, 4, Paint()..color = const Color(0xFF2B1240));
-    canvas.drawCircle(
-      center,
-      4,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..color = _violet,
-    );
-  }
-
-  void _paintAccessoryFront(Canvas canvas) {
-    switch (look.accessoryId) {
-      case 'accessory_luck':
-        const center = Offset(58, 72);
-        canvas.drawCircle(
-          center,
-          3.2,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.6
-            ..color = _gold,
-        );
-        canvas.drawCircle(center.translate(2.6, -2.6), 1, Paint()..color = Colors.white);
-      case 'loot_mob_signet':
-        const signet = Offset(58, 72);
-        canvas.drawCircle(signet, 3.6, Paint()..color = _blue.withValues(alpha: 0.85));
-        canvas.drawCircle(
-          signet,
-          3.6,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.3
-            ..color = _gold,
-        );
-      case 'loot_hydra_eye':
-      case 'loot_leviathan_heart':
-        canvas.drawCircle(
-          const Offset(50, 74),
-          3.4,
-          Paint()..color = _violet.withValues(alpha: 0.9),
-        );
-      case 'accessory_storm':
-        final chain = Paint()
-          ..color = const Color(0xFFB9C6D8)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2;
-        canvas.drawArc(
-          Rect.fromCenter(center: const Offset(50, 52), width: 16, height: 14),
-          math.pi * 0.15,
-          math.pi * 0.7,
-          false,
-          chain,
-        );
-        final bolt = Path()
-          ..moveTo(50, 54)
-          ..lineTo(46.5, 61)
-          ..lineTo(50.5, 61)
-          ..lineTo(48.5, 67)
-          ..lineTo(54.5, 59)
-          ..lineTo(50.6, 59)
-          ..close();
-        canvas.drawPath(bolt, Paint()..color = const Color(0xFFFFE066));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _FighterPainter old) =>
-      old.look != look ||
-      old.facingLeft != facingLeft ||
-      old.pose != pose ||
-      old.hit != hit ||
-      old.idlePhase != idlePhase ||
-      old.showAura != showAura;
 }
 
-class TorsoColors {
-  const TorsoColors(this.light, this.dark);
+/// 캐릭터 카드에 붙는 장비 칩 — 무기·장신구를 작은 도트로 보여 줍니다.
+class _LoadoutChip extends StatelessWidget {
+  const _LoadoutChip({
+    required this.weapon,
+    required this.accessory,
+    required this.size,
+    required this.accent,
+  });
 
-  final Color light;
-  final Color dark;
+  final ArenaSpriteSpec? weapon;
+  final ArenaSpriteSpec? accessory;
+  final double size;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final specs = <ArenaSpriteSpec>[?weapon, ?accessory];
+    if (specs.isEmpty) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final spec in specs)
+          Container(
+            margin: const EdgeInsets.only(right: 4),
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.42),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(color: accent.withValues(alpha: 0.45)),
+            ),
+            child: ArenaPixelSprite(spec: spec, height: size, width: size),
+          ),
+      ],
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
-// 장비 아이콘 9종
+// 장비 아이콘 19종(상점 9종 + 보스 드롭 10종)
 // ---------------------------------------------------------------------------
 
 class ArenaItemIcon extends StatelessWidget {
@@ -1227,29 +782,32 @@ class ArenaItemIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final resolvedTier = tier > 0 ? tier : (arenaItemById(itemId)?.tier ?? 1);
+    final sprite = itemSpriteFor(itemId);
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(
-        painter: _ItemIconPainter(
-          itemId: itemId,
-          tier: resolvedTier,
-          glow: glow,
-        ),
-        size: Size.square(size),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CustomPaint(
+            painter: _ItemIconPainter(tier: resolvedTier, glow: glow),
+            size: Size.square(size),
+          ),
+          if (sprite != null)
+            Padding(
+              // 티어 테두리 안쪽에 도트 아이콘을 앉힙니다.
+              padding: EdgeInsets.all(size * 0.135),
+              child: ArenaPixelSprite(spec: sprite, fit: BoxFit.contain),
+            ),
+        ],
       ),
     );
   }
 }
 
 class _ItemIconPainter extends CustomPainter {
-  _ItemIconPainter({
-    required this.itemId,
-    required this.tier,
-    required this.glow,
-  });
+  _ItemIconPainter({required this.tier, required this.glow});
 
-  final String itemId;
   final int tier;
   final bool glow;
 
@@ -1294,394 +852,11 @@ class _ItemIconPainter extends CustomPainter {
       );
     }
 
-    // 아이콘은 0~1 정규 좌표로 그린 뒤 타일 안쪽에 맞춰 확대합니다.
-    canvas.save();
-    canvas.translate(s * 0.18, s * 0.18);
-    canvas.scale(s * 0.64);
-    switch (itemId) {
-      case 'weapon_branch':
-        _branch(canvas);
-      case 'weapon_steel':
-        _sword(canvas, const Color(0xFFE2E8F0), const Color(0xFF94A3B8));
-      case 'weapon_meteor':
-        _meteorSword(canvas);
-      case 'armor_leather':
-        _vest(canvas, const Color(0xFF9A6840), const Color(0xFF6B4526));
-      case 'armor_chain':
-        _chainMail(canvas);
-      case 'armor_dragon':
-        _dragonPlate(canvas);
-      case 'accessory_luck':
-        _ring(canvas);
-      case 'accessory_storm':
-        _necklace(canvas);
-      case 'accessory_abyss':
-        _amulet(canvas);
-      case 'loot_slime_bulwark':
-        _dragonPlate(canvas);
-      case 'loot_mob_signet':
-        _ring(canvas);
-      case 'loot_short_slash':
-        _sword(canvas, const Color(0xFFBFDBFE), const Color(0xFF3B82F6));
-      case 'loot_hawk_plate':
-        _chainMail(canvas);
-      case 'loot_hydra_eye':
-        _amulet(canvas);
-      case 'loot_inventory_cannon':
-        _meteorSword(canvas);
-      case 'loot_leviathan_heart':
-        _amulet(canvas);
-      case 'loot_margincall_scythe':
-        _meteorSword(canvas);
-      case 'loot_sidecar_exosuit':
-        _dragonPlate(canvas);
-      case 'loot_blackswan_sword':
-        _meteorSword(canvas);
-      default:
-        _sword(canvas, const Color(0xFFE2E8F0), const Color(0xFF94A3B8));
-    }
-    canvas.restore();
-  }
-
-  void _branch(Canvas canvas) {
-    final stick = Paint()
-      ..color = _leather
-      ..strokeWidth = 0.11
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(const Offset(0.22, 0.82), const Offset(0.78, 0.20), stick);
-    final leaf = Paint()..color = const Color(0xFF7BC67E);
-    canvas.drawOval(
-      Rect.fromCenter(center: const Offset(0.63, 0.28), width: 0.30, height: 0.16),
-      leaf,
-    );
-    canvas.drawOval(
-      Rect.fromCenter(center: const Offset(0.42, 0.44), width: 0.26, height: 0.14),
-      leaf,
-    );
-    canvas.drawCircle(
-      const Offset(0.24, 0.80),
-      0.06,
-      Paint()..color = _leatherDark,
-    );
-  }
-
-  /// 아이콘용 칼날 — 검신·가드·손잡이·폼멜이 한눈에 읽히도록 그립니다.
-  void _bladeShape(
-    Canvas canvas, {
-    required Offset hand,
-    required Offset tip,
-    required double width,
-    required Color light,
-    required Color shade,
-    Color? glow,
-  }) {
-    final dir = tip - hand;
-    final len = dir.distance;
-    final unit = dir / len;
-    final normal = Offset(-unit.dy, unit.dx);
-    final base = hand + unit * 0.02;
-    final shoulder = base + unit * (len * 0.66);
-    final path = Path()
-      ..moveTo(
-        base.dx + normal.dx * width * 0.5,
-        base.dy + normal.dy * width * 0.5,
-      )
-      ..lineTo(
-        shoulder.dx + normal.dx * width * 0.40,
-        shoulder.dy + normal.dy * width * 0.40,
-      )
-      ..lineTo(tip.dx, tip.dy)
-      ..lineTo(
-        shoulder.dx - normal.dx * width * 0.40,
-        shoulder.dy - normal.dy * width * 0.40,
-      )
-      ..lineTo(
-        base.dx - normal.dx * width * 0.5,
-        base.dy - normal.dy * width * 0.5,
-      )
-      ..close();
-    if (glow != null) {
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = glow.withValues(alpha: 0.55)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.06),
-      );
-    }
-    canvas.drawPath(
-      path,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment(-normal.dx, -normal.dy),
-          end: Alignment(normal.dx, normal.dy),
-          colors: [shade, light, Colors.white],
-          stops: const [0, 0.55, 1],
-        ).createShader(Rect.fromPoints(hand, tip)),
-    );
-    canvas.drawLine(
-      base + unit * (len * 0.10),
-      shoulder,
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.6)
-        ..strokeWidth = 0.018
-        ..strokeCap = StrokeCap.round,
-    );
-    // 가드
-    canvas.drawLine(
-      hand + normal * 0.13,
-      hand - normal * 0.13,
-      Paint()
-        ..color = _gold
-        ..strokeWidth = 0.055
-        ..strokeCap = StrokeCap.round,
-    );
-    // 손잡이 + 폼멜
-    canvas.drawLine(
-      hand,
-      hand - unit * 0.15,
-      Paint()
-        ..color = _leatherDark
-        ..strokeWidth = 0.065
-        ..strokeCap = StrokeCap.round,
-    );
-    canvas.drawCircle(hand - unit * 0.17, 0.04, Paint()..color = _gold);
-  }
-
-  void _sword(Canvas canvas, Color blade, Color shade) {
-    _bladeShape(
-      canvas,
-      hand: const Offset(0.26, 0.72),
-      tip: const Offset(0.80, 0.08),
-      width: 0.16,
-      light: blade,
-      shade: shade,
-    );
-  }
-
-  void _meteorSword(Canvas canvas) {
-    _bladeShape(
-      canvas,
-      hand: const Offset(0.22, 0.74),
-      tip: const Offset(0.82, 0.06),
-      width: 0.24,
-      light: const Color(0xFFE9D5FF),
-      shade: const Color(0xFF7C3AED),
-      glow: _violet,
-    );
-    canvas.drawCircle(
-      const Offset(0.34, 0.60),
-      0.03,
-      Paint()..color = Colors.white.withValues(alpha: 0.9),
-    );
-    canvas.drawCircle(
-      const Offset(0.46, 0.42),
-      0.022,
-      Paint()..color = _violet.withValues(alpha: 0.9),
-    );
-    canvas.drawCircle(
-      const Offset(0.62, 0.26),
-      0.016,
-      Paint()..color = Colors.white.withValues(alpha: 0.75),
-    );
-  }
-
-  void _vest(Canvas canvas, Color light, Color dark) {
-    final vest = Path()
-      ..moveTo(0.28, 0.22)
-      ..lineTo(0.72, 0.22)
-      ..lineTo(0.80, 0.80)
-      ..lineTo(0.50, 0.88)
-      ..lineTo(0.20, 0.80)
-      ..close();
-    canvas.drawPath(
-      vest,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [light, dark],
-        ).createShader(const Rect.fromLTWH(0.2, 0.2, 0.6, 0.7)),
-    );
-    final strap = Paint()
-      ..color = const Color(0xFF3E2717)
-      ..strokeWidth = 0.045;
-    canvas.drawLine(const Offset(0.30, 0.26), const Offset(0.62, 0.72), strap);
-    canvas.drawLine(const Offset(0.70, 0.26), const Offset(0.38, 0.72), strap);
-    canvas.drawRect(
-      const Rect.fromLTWH(0.20, 0.66, 0.60, 0.05),
-      Paint()..color = _gold,
-    );
-  }
-
-  void _chainMail(Canvas canvas) {
-    final plate = Path()
-      ..moveTo(0.28, 0.20)
-      ..lineTo(0.72, 0.20)
-      ..lineTo(0.78, 0.74)
-      ..lineTo(0.50, 0.86)
-      ..lineTo(0.22, 0.74)
-      ..close();
-    canvas.drawPath(plate, Paint()..color = const Color(0xFF56637A));
-    final link = Paint()..color = const Color(0xFFCBD5E1).withValues(alpha: 0.85);
-    for (var row = 0; row < 4; row++) {
-      for (var col = 0; col < 3; col++) {
-        final x = 0.34 + col * 0.16 + (row.isEven ? 0 : 0.08);
-        final y = 0.30 + row * 0.13;
-        canvas.drawCircle(Offset(x, y), 0.035, link);
-      }
-    }
-    // 어깨 받침
-    canvas.drawArc(
-      const Rect.fromLTWH(0.14, 0.16, 0.24, 0.22),
-      math.pi,
-      math.pi,
-      true,
-      Paint()..color = const Color(0xFF8FA0B5),
-    );
-    canvas.drawArc(
-      const Rect.fromLTWH(0.62, 0.16, 0.24, 0.22),
-      math.pi,
-      math.pi,
-      true,
-      Paint()..color = const Color(0xFF8FA0B5),
-    );
-  }
-
-  void _dragonPlate(Canvas canvas) {
-    final plate = Path()
-      ..moveTo(0.28, 0.20)
-      ..lineTo(0.72, 0.20)
-      ..lineTo(0.80, 0.72)
-      ..lineTo(0.50, 0.88)
-      ..lineTo(0.20, 0.72)
-      ..close();
-    canvas.drawPath(
-      plate,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF8B2C63), Color(0xFF3B1530)],
-        ).createShader(const Rect.fromLTWH(0.2, 0.2, 0.6, 0.7)),
-    );
-    final scale = Paint()
-      ..color = const Color(0xFFF1B3D2).withValues(alpha: 0.7)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.028;
-    for (var row = 0; row < 3; row++) {
-      for (var col = 0; col < 3; col++) {
-        final x = 0.36 + col * 0.14 + (row.isEven ? 0 : 0.07);
-        final y = 0.32 + row * 0.13;
-        canvas.drawArc(
-          Rect.fromCircle(center: Offset(x, y), radius: 0.07),
-          math.pi,
-          math.pi,
-          false,
-          scale,
-        );
-      }
-    }
-    canvas.drawCircle(const Offset(0.50, 0.46), 0.055, Paint()..color = const Color(0xFFFF6FA5));
-    // 뿔
-    final horn = Paint()..color = const Color(0xFFF1B3D2);
-    final left = Path()
-      ..moveTo(0.28, 0.22)
-      ..lineTo(0.14, 0.10)
-      ..lineTo(0.24, 0.28)
-      ..close();
-    final right = Path()
-      ..moveTo(0.72, 0.22)
-      ..lineTo(0.86, 0.10)
-      ..lineTo(0.76, 0.28)
-      ..close();
-    canvas.drawPath(left, horn);
-    canvas.drawPath(right, horn);
-  }
-
-  void _ring(Canvas canvas) {
-    final band = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.10
-      ..color = _gold;
-    canvas.drawCircle(const Offset(0.50, 0.58), 0.26, band);
-    final gem = Path()
-      ..moveTo(0.50, 0.16)
-      ..lineTo(0.60, 0.28)
-      ..lineTo(0.50, 0.40)
-      ..lineTo(0.40, 0.28)
-      ..close();
-    canvas.drawPath(
-      gem,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFCFEFFF), Color(0xFF39A0D6)],
-        ).createShader(const Rect.fromLTWH(0.4, 0.16, 0.2, 0.24)),
-    );
-    canvas.drawCircle(const Offset(0.46, 0.24), 0.025, Paint()..color = Colors.white);
-  }
-
-  void _necklace(Canvas canvas) {
-    final chain = Paint()
-      ..color = const Color(0xFFB9C6D8)
-      ..strokeWidth = 0.045
-      ..style = PaintingStyle.stroke;
-    canvas.drawArc(
-      const Rect.fromLTWH(0.18, 0.14, 0.64, 0.56),
-      0.15,
-      math.pi - 0.3,
-      false,
-      chain,
-    );
-    final bolt = Path()
-      ..moveTo(0.54, 0.40)
-      ..lineTo(0.40, 0.64)
-      ..lineTo(0.50, 0.64)
-      ..lineTo(0.44, 0.84)
-      ..lineTo(0.62, 0.58)
-      ..lineTo(0.52, 0.58)
-      ..close();
-    canvas.drawPath(bolt, Paint()..color = const Color(0xFFFFE066));
-    canvas.drawPath(
-      bolt,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.02
-        ..color = const Color(0xFFFFF6C2),
-    );
-  }
-
-  void _amulet(Canvas canvas) {
-    final frame = Path()
-      ..moveTo(0.50, 0.10)
-      ..lineTo(0.82, 0.34)
-      ..lineTo(0.70, 0.82)
-      ..lineTo(0.30, 0.82)
-      ..lineTo(0.18, 0.34)
-      ..close();
-    canvas.drawPath(
-      frame,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.055
-        ..color = _violet,
-    );
-    final orb = Rect.fromCircle(center: const Offset(0.50, 0.50), radius: 0.19);
-    canvas.drawCircle(
-      const Offset(0.50, 0.50),
-      0.19,
-      Paint()
-        ..shader = const RadialGradient(
-          colors: [Color(0xFFE9D5FF), Color(0xFF7C3AED)],
-        ).createShader(orb),
-    );
-    canvas.drawCircle(const Offset(0.44, 0.44), 0.04, Paint()..color = Colors.white.withValues(alpha: 0.85));
   }
 
   @override
   bool shouldRepaint(covariant _ItemIconPainter old) =>
-      old.itemId != itemId || old.tier != tier || old.glow != glow;
+      old.tier != tier || old.glow != glow;
 }
 
 // ---------------------------------------------------------------------------
@@ -1750,6 +925,7 @@ class _ArenaShowcaseState extends State<ArenaShowcase>
                   child: ArenaFighter(
                     look: widget.look,
                     idlePhase: _idle.value,
+                    showLoadout: true,
                   ),
                 ),
                 Positioned(
