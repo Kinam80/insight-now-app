@@ -242,6 +242,19 @@ class AdRewardRequest(BaseModel):
     ad_unit: str | None = Field(default=None, max_length=40)
 
 
+class ArenaStageBattleRequest(BaseModel):
+    stage: int = Field(ge=1, le=10000)
+    wager: int = Field(ge=arena.ARENA_MIN_WAGER, le=arena.ARENA_MAX_WAGER)
+    request_id: str | None = Field(default=None, max_length=64)
+
+
+class ArenaStageRewardRequest(BaseModel):
+    # 승리 응답의 reward_token(= battle_id)과, 보상형 광고 시청 1회용 식별자.
+    battle_id: str = Field(min_length=4, max_length=64)
+    ad_session: str = Field(min_length=4, max_length=64)
+    ad_unit: str | None = Field(default=None, max_length=40)
+
+
 class RedemptionRequest(BaseModel):
     reward_id: str = Field(min_length=1, max_length=40)
     note: str | None = Field(default=None, max_length=200)
@@ -1342,6 +1355,17 @@ def _arena_error(exc: Exception) -> HTTPException:
         )
     if isinstance(exc, arena.DuplicateAdRefill):
         return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, arena.StageLocked):
+        # 아직 열리지 않은 층: 앱이 "다음 층부터" 안내를 바로 보여 줄 수 있게 409.
+        return HTTPException(
+            status_code=409,
+            detail=str(exc),
+            headers={"X-Arena-Stage-Highest": str(getattr(exc, "highest", 0))},
+        )
+    if isinstance(exc, arena.DuplicateStageReward):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, arena.StageProgressMissing):
+        return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, (arena.AlreadyOwned, arena.MaxEnhanceLevel, arena.DailyOpponentLimit)):
         return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, chips.DuplicateChipEntry):
@@ -1507,6 +1531,63 @@ def get_arena_battles(
     """내 최근 아레나 대전 기록입니다(방어전 포함)."""
     rows = arena.battle_history(account, limit=max(1, min(50, int(limit))))
     return {"status": "success", "storage": arena.storage_mode(), "battles": rows}
+
+
+# ---------------------------------------------------------------------------
+# 스테이지 — 100단계 사다리 · 101층 무한 도전 · 승리 보상 2배 광고
+# ---------------------------------------------------------------------------
+
+
+@router.get("/community/arena/stages")
+def get_arena_stages(
+    account: Account = Depends(get_current_account),
+    wager: int = arena.ARENA_MIN_WAGER,
+    stage: int | None = None,
+):
+    """현재 도전 가능한 층·구역· 보스·예상 보상과 내 최고 기록입니다."""
+    return {
+        "status": "success",
+        **arena.stage_dashboard(account, wager=wager, stage=stage),
+    }
+
+
+@router.post("/community/arena/stages/battle")
+def post_arena_stage_battle(
+    data: ArenaStageBattleRequest, account: Account = Depends(get_active_account)
+):
+    """스테이지 1회 도전 — 승리 시 보상 2배 토큰을 함께 돌려줍니다."""
+    try:
+        result = arena.battle_stage(
+            account, data.stage, data.wager, request_id=data.request_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "created", **result}
+
+
+@router.post("/community/arena/stages/reward-ad")
+def post_arena_stage_reward_ad(
+    data: ArenaStageRewardRequest, account: Account = Depends(get_active_account)
+):
+    """스테이지 승리 후 광고를 본 만큼 보상을 한 번만 2배로 지급합니다."""
+    try:
+        result = arena.claim_stage_double(
+            account, data.battle_id, data.ad_session, data.ad_unit
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _arena_error(exc) from exc
+    return {"status": "created", **result}
+
+
+@router.get("/community/arena/stages/reward")
+def get_arena_stage_reward(
+    battle_id: str, account: Account = Depends(get_current_account)
+):
+    """해당 전투의 보상 2배 수령 여부(결과 시트를 다시 열 때 상태 확인용)."""
+    return {
+        "status": "success",
+        **arena.stage_double_status(account, battle_id),
+    }
 
 
 @router.get("/community/chips")
@@ -1911,6 +1992,7 @@ def get_phase5_health(refresh: bool = False):
             "endpoint": legal.PROBABILITY_ENDPOINT,
         },
         "enhancement": arena.enhancement_table(),
+        "stages": arena.stage_health(),
         "bots": [
             {
                 "id": bot["id"],

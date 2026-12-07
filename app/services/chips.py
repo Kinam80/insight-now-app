@@ -274,6 +274,38 @@ def has_dedupe(account: Account, dedupe_key: str) -> bool:
     return dedupe_key in _mem(account.key).dedupe
 
 
+def entry_by_dedupe(account: Account, dedupe_key: str) -> dict[str, Any] | None:
+    """dedupe_key로 남긴 원장 기록 1건을 돌려줍니다(없으면 None).
+
+    스테이지 승리 보상 2배처럼 "그때 얼마를 돌려받았는지"를 원장에서 다시 읽어야
+    하는 요청에 씁니다. 원장은 서버가 재시작돼도 남으므로, 승리 기록이 메모리에만
+    있던 경우에도 지급액을 정확히 복원할 수 있습니다.
+    """
+    key = str(dedupe_key or "")
+    if not key:
+        return None
+    if storage_mode() == MODE_LEDGER:
+        try:
+            rows = (
+                supabase.table(CHIP_TABLE)
+                .select("id,delta,action,dedupe_key,metadata,session_id,stage,created_at")
+                .eq("account_key", account.key)
+                .eq("dedupe_key", key)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if rows:
+                return dict(rows[0])
+        except Exception:  # noqa: BLE001 - 일시 오류는 메모리 기록으로 보완
+            pass
+    for row in reversed(_mem(account.key).rows):
+        if str(row.get("dedupe_key") or "") == key:
+            return dict(row)
+    return None
+
+
 def wager_used_today(account: Account) -> int:
     """오늘(KST) 게임에 건 칩 합계입니다."""
     start = _kst_day_start_utc(_today_kst())
