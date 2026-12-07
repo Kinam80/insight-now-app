@@ -14,26 +14,85 @@ from app.database import (
 
 
 def register_user(email, password, nickname):
-    """Supabase Auth와 public.users 프로필을 함께 생성합니다."""
+    """Supabase Auth와 public.users 프로필을 함께 생성합니다.
+
+    프로필 행은 반드시 **서버 전용 키(supabase_admin)** 로 저장합니다.
+    공개(anon) 키는 `users` 테이블 INSERT가 RLS에 막혀(42501) 가입이 500으로
+    실패했습니다. 인증 계정 생성 실패는 400으로, 프로필 저장 실패는 503으로
+    구분해 돌려주고, 프로필을 남기지 못한 인증 계정은 지워 재시도할 수 있게 합니다.
+    """
+    normalized_email = normalize_email(email)
     try:
-        auth_response = supabase.auth.sign_up({"email": email, "password": password})
+        auth_response = supabase.auth.sign_up(
+            {"email": normalized_email, "password": password}
+        )
         if auth_response.user is None:
             raise HTTPException(status_code=400, detail="인증 계정 생성 실패")
-        user_id = auth_response.user.id
+        user_id = str(auth_response.user.id)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"가입 실패: {str(exc)}") from exc
 
-    hashed = hash_password(password)
-    result = supabase.table("users").insert({
+    payload = {
         "id": user_id,
-        "email": email,
-        "password_hash": hashed,
+        "email": normalized_email,
+        "password_hash": hash_password(password),
         "nickname": nickname,
-        "role": "free",
-    }).execute()
-    return result.data[0]
+        # 기본 관리자 주소는 가입 즉시 관리자 역할로 시작합니다(로그인에서도 다시 맞춤).
+        "role": "admin" if is_admin_email(normalized_email) else "free",
+    }
+
+    try:
+        inserted = supabase_admin.table("users").insert(payload).execute()
+    except Exception as exc:
+        existing = _profile_for_email(normalized_email)
+        if existing is not None and str(existing.get("id") or "") == user_id:
+            return existing
+        if existing is None:
+            _delete_auth_user_quietly(user_id)
+        raise HTTPException(
+            status_code=503,
+            detail="프로필 저장에 실패했습니다. 잠시 뒤 다시 시도해 주세요.",
+        ) from exc
+
+    rows = getattr(inserted, "data", None) or []
+    if rows:
+        return rows[0]
+    existing = _profile_for_email(normalized_email)
+    if existing is not None:
+        return existing
+    _delete_auth_user_quietly(user_id)
+    raise HTTPException(
+        status_code=503,
+        detail="프로필 저장에 실패했습니다. 잠시 뒤 다시 시도해 주세요.",
+    )
+
+
+def _profile_for_email(email: str) -> dict | None:
+    """이메일로 프로필 행 한 건을 찾습니다(없거나 조회 실패면 None)."""
+    try:
+        result = (
+            supabase_admin.table("users")
+            .select("*")
+            .eq("email", normalize_email(email))
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(result, "data", None) or []
+        return rows[0] if rows else None
+    except Exception:
+        return None
+
+
+def _delete_auth_user_quietly(user_id: str) -> None:
+    """프로필을 남기지 못한 인증 계정을 지웁니다(실패해도 가입 응답에는 영향 없음)."""
+    if not user_id:
+        return
+    try:
+        supabase_admin.auth.admin.delete_user(user_id)
+    except Exception:
+        pass
 
 
 def request_password_reset(email: str) -> None:
