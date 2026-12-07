@@ -296,13 +296,13 @@ def test_tick_and_guard_together_do_not_publish_twice(monkeypatch):
     db = FakeSupabase()
     db.tables.setdefault("analysis_posts", [])
 
-    def _never(**kwargs):  # pragma: no cover - 생성기가 불리면 실패
+    def _never(*args, **kwargs):  # pragma: no cover - 생성기가 불리면 실패
         raise AssertionError("이미 발행된 회차는 생성기까지 가면 안 됩니다")
 
     monkeypatch.setattr(report_generator, "_now_kst", lambda: _at(12, 18))
     monkeypatch.setattr(report_generator, "_supabase_client", lambda: db)
     monkeypatch.setattr(report_generator, "_edition_report_exists", lambda *args: True)
-    monkeypatch.setattr(report_generator, "_gemini_client", _never)
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", _never)
 
     assert module.main() == 0
     assert db.tables["analysis_posts"] == []

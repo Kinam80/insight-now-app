@@ -355,6 +355,19 @@ async def get_automation_status():
 
 
 
+@app.get("/api/automation/provider-check")
+async def check_ai_providers(_: dict = Depends(admin.require_admin)):
+    """발행하지 않고 Gemini·Groq 호출 경로만 점검합니다(관리자용).
+
+    정시 브리핑이 AI 오류로 비었을 때, 예약 시각을 기다리거나 피드에 시험 글을
+    올리지 않고도 "지금 이 키·모델이 실제로 응답하는지"를 확인할 수 있습니다.
+    DB에 쓰지 않으므로 발행·중복 가드에 영향을 주지 않습니다.
+    """
+    from app.services.report_generator import probe_providers
+
+    return await asyncio.to_thread(probe_providers)
+
+
 @app.get("/api/market/indices")
 async def get_market_indices():
     if time.time() - market_data_cache["last_updated"] > 60 or not market_data_cache["data"]:

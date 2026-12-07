@@ -11,17 +11,13 @@ from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 from app.database import supabase_admin as supabase
+from app.services import gemini_api
 from app.services.news_dedup import (
     StoryIndex,
     canonical_url,
     normalize_title,
     title_key as build_title_key,
 )
-
-try:
-    from google import genai
-except ImportError:  # 배포 환경이 새 의존성을 설치하기 전에도 API 기동을 유지합니다.
-    genai = None
 
 load_dotenv()
 
@@ -96,11 +92,47 @@ REQUEST_HEADERS = {
 }
 
 
-def _get_gemini_client():
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if genai is None or not api_key:
-        return None
-    return genai.Client(api_key=api_key)
+# 기사 요약은 짧습니다. 브리핑과 같은 REST 경로를 쓰되 응답 길이·시간만 줄입니다.
+NEWS_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite")
+NEWS_GEMINI_TIMEOUT_SEC = 20.0
+
+
+def _gemini_news_brief(prompt: str) -> str:
+    """Gemini로 한국어 요약을 만듭니다. 실패하면 빈 문자열(호출자가 폴백).
+
+    예전에는 `google-genai` SDK를 썼는데, 2026-12-08 Render에서 새 키(AQ.A…)로
+    브리핑 호출이 400·404가 나며 뉴스 한국어화도 같이 멈췄습니다. 브리핑과 같은
+    `gemini_api`(v1beta REST·키 형식별 주소·404 모델 건너뛰기)를 씁니다.
+    """
+    _, api_key = gemini_api.api_key()
+    if not api_key:
+        return ""
+    preferred = (os.getenv("GEMINI_NEWS_MODEL") or "").strip()
+    models = [name for name in [preferred, *NEWS_GEMINI_MODELS] if name]
+    seen: list[str] = []
+    for model in models:
+        if model in seen:
+            continue
+        seen.append(model)
+        for endpoint in gemini_api.endpoint_plan(api_key):
+            if gemini_api.model_disabled(endpoint, model):
+                continue
+            try:
+                return gemini_api.generate_text(
+                    prompt,
+                    api_key=api_key,
+                    model=model,
+                    endpoint=endpoint,
+                    timeout=NEWS_GEMINI_TIMEOUT_SEC,
+                    temperature=0.2,
+                    max_output_tokens=512,
+                )
+            except gemini_api.GeminiError as exc:
+                if exc.code == 404:
+                    gemini_api.disable_model(endpoint, model)
+            except Exception:  # noqa: BLE001 - 요약 실패가 수집을 막지 않습니다.
+                continue
+    return ""
 
 
 def _is_market_relevant_news(entry: dict[str, Any]) -> bool:
@@ -244,23 +276,14 @@ def summarize_news(title: str, publisher: str, tickers: list[str]) -> dict[str, 
 }}
 """.strip()
 
-    gemini_client = _get_gemini_client()
-    if gemini_client is not None:
-        try:
-            response = gemini_client.models.generate_content(
-                model=os.getenv("GEMINI_NEWS_MODEL", "gemini-2.5-flash"),
-                contents=prompt,
-                config={
-                    "response_mime_type": "application/json",
-                    "temperature": 0.2,
-                    "max_output_tokens": 240,
-                },
-            )
-            result = _parse_korean_brief(response.text or "", fallback)
+    try:
+        brief_text = _gemini_news_brief(prompt)
+        if brief_text:
+            result = _parse_korean_brief(brief_text, fallback)
             if result != fallback:
                 return result
-        except Exception as exc:
-            print(f"⚠️ Gemini 뉴스 요약 실패: {type(exc).__name__}")
+    except Exception as exc:  # noqa: BLE001 - 요약 실패는 아래 무료 번역 폴백으로 넘깁니다.
+        print(f"⚠️ Gemini 뉴스 요약 실패: {type(exc).__name__}")
 
     translated_fallback = _mymemory_korean_brief(title, publisher, tickers, fallback)
     if translated_fallback != fallback:
