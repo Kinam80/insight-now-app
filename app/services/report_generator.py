@@ -472,6 +472,83 @@ def _gemini_endpoint_level_error(note: str) -> bool:
     return any(marker in note for marker in markers)
 
 
+# 키·프로젝트·지역처럼 코드로 풀 수 없는 막힘. 이 경우 다른 SDK로 다시 불러도 같습니다.
+HARD_BLOCK_MARKERS = (
+    "FAILED_PRECONDITION",
+    "SERVICE_DISABLED",
+    "API_KEY_INVALID",
+    "UNAUTHENTICATED",
+    "PERMISSION_DENIED",
+    "no longer available",
+)
+
+
+def _gemini_hard_blocked(diagnostics: dict[str, Any]) -> bool:
+    for attempt in diagnostics.get("attempts", []):
+        note = str(attempt.get("reason") or "")
+        if note and any(marker in note for marker in HARD_BLOCK_MARKERS):
+            return True
+    return False
+
+
+def _gemini_sdk_fallback(prompt: str, diagnostics: dict[str, Any]) -> dict[str, str] | None:
+    """REST 경로가 모두 실패했을 때, 예전 `google-genai` SDK 경로를 한 번 더 시도합니다.
+
+    2026-12-08 08:12까지 GitHub Actions는 이 경로(`AIza…` 키 + SDK)로 브리핑을
+    발행해 왔습니다. 전송 계층을 REST로 바꾸면서 그 경로가 사라지면, 새 경로에
+    문제가 생겼을 때 되돌릴 곳이 없습니다. 그래서 라이브러리가 설치돼 있고 키·지역
+    문제로 막힌 것이 아니면 최후 수단으로 남겨 둡니다(`GEMINI_SDK_FALLBACK=0`으로 끔).
+    """
+    if (os.getenv("GEMINI_SDK_FALLBACK") or "").strip() == "0":
+        return None
+    if _gemini_hard_blocked(diagnostics):
+        return None
+    try:
+        from google import genai  # noqa: PLC0415 - 설치돼 있을 때만 씁니다.
+    except Exception:
+        return None
+    _, api_key = _gemini_api_key()
+    if not api_key:
+        return None
+    try:
+        client = genai.Client(api_key=api_key)
+    except Exception:
+        return None
+
+    for model in _gemini_model_chain():
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config={"response_mime_type": "application/json", "temperature": 0.25},
+            )
+            parsed = _clean_json(getattr(response, "text", "") or "")
+        except Exception as exc:  # noqa: BLE001 - 최후 수단이므로 실패를 흡수합니다.
+            diagnostics["attempts"].append(
+                {
+                    "provider": "gemini_sdk",
+                    "model": model,
+                    "ok": False,
+                    "error": type(exc).__name__,
+                    "status": _exception_status(exc),
+                }
+            )
+            _log(f"Gemini SDK 폴백 실패: {model} ({type(exc).__name__})")
+            continue
+        if parsed is not None:
+            parsed["provider"] = f"gemini:{model}"
+            parsed["model"] = model
+            diagnostics["attempts"].append(
+                {"provider": "gemini_sdk", "model": model, "ok": True}
+            )
+            _log(f"Gemini SDK 폴백 성공: {model}")
+            return parsed
+        diagnostics["attempts"].append(
+            {"provider": "gemini_sdk", "model": model, "ok": False, "error": "invalid_response"}
+        )
+    return None
+
+
 def _generate_with_gemini(prompt: str, diagnostics: dict[str, Any]) -> dict[str, str] | None:
     """Gemini 모델 체인을 돌며 transient 오류는 백오프 재시도합니다.
 
@@ -575,7 +652,8 @@ def _generate_with_gemini(prompt: str, diagnostics: dict[str, Any]) -> dict[str,
                 # 이 주소가 키를 거부했습니다. 남은 모델은 같은 결과이므로 다음 주소로.
                 _log(f"Gemini {gemini_api.endpoint_label(endpoint)} 주소가 키를 거부해 다음 주소로 넘어갑니다.")
                 break
-    return None
+    # 모든 주소·모델이 실패했습니다. 예전에 동작하던 SDK 경로가 남아 있으면 한 번 더.
+    return _gemini_sdk_fallback(prompt, diagnostics)
 
 
 def _groq_post_json(payload: dict[str, Any], api_key: str, timeout: float = 90.0) -> dict[str, Any]:

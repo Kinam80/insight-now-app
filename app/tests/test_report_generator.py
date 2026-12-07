@@ -149,6 +149,8 @@ def _report_env(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_ENDPOINT_ORDER", raising=False)
+    # SDK 최후 폴백은 실제 네트워크를 타므로 기본은 끄고, 폴백 테스트에서만 켭니다.
+    monkeypatch.setenv("GEMINI_SDK_FALLBACK", "0")
     report_generator.gemini_api.clear_cache()
     monkeypatch.setattr(report_generator, "_sleep", lambda seconds: None)
 
@@ -256,6 +258,54 @@ def test_groq_expired_key_is_skipped_without_masking_gemini_error(monkeypatch, c
     logs = capsys.readouterr().out
     assert "만료(401)" in logs
     assert "Groq 폴백 건너뜀" in logs
+
+
+def test_gemini_sdk_fallback_runs_when_rest_fails(monkeypatch):
+    """REST가 전부 실패하면 예전 SDK 경로로 한 번 더 시도합니다(08:12까지 쓰던 경로)."""
+    import sys
+    import types
+
+    def handler(model, count):
+        raise ServerError(503)
+
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", FakeGeminiClient(handler))
+    monkeypatch.setenv("GEMINI_SDK_FALLBACK", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTestKey")
+
+    calls: list[str] = []
+
+    class _Models:
+        def generate_content(self, model, contents, config=None):  # noqa: ANN001
+            calls.append(model)
+            return FakeResponse(_valid_report_json("SDK 폴백 브리핑"))
+
+    class _Client:
+        models = _Models()
+
+    fake_genai = types.SimpleNamespace(Client=lambda api_key: _Client())
+    monkeypatch.setitem(sys.modules, "google", types.SimpleNamespace(genai=fake_genai))
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+
+    report, diagnostics = _generate()
+
+    assert report is not None
+    assert report["provider"] == "gemini:gemini-2.5-flash"
+    assert calls == ["gemini-2.5-flash"]
+    assert any(a.get("provider") == "gemini_sdk" and a.get("ok") for a in diagnostics["attempts"])
+
+
+def test_gemini_sdk_fallback_is_skipped_for_location_block(monkeypatch):
+    """`User location is not supported`처럼 코드로 풀 수 없는 막힘이면 SDK로 다시 부르지 않습니다."""
+    def fake_generate(prompt, model, endpoint, api_key):
+        raise GeminiError(400, "http_400:FAILED_PRECONDITION|User location is not supported")
+
+    monkeypatch.setattr(report_generator, "_gemini_generate_text", fake_generate)
+    monkeypatch.setenv("GEMINI_SDK_FALLBACK", "1")
+
+    diagnostics = {"attempts": [], "errors": {}}
+    assert report_generator._generate_with_gemini("prompt", diagnostics) is None
+    assert not any(a.get("provider") == "gemini_sdk" for a in diagnostics["attempts"])
+    assert diagnostics["errors"]["gemini"].endswith("User location is not supported")
 
 
 def test_gemini_missing_key_diagnosis_says_missing_key(monkeypatch, capsys):

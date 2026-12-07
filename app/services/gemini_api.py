@@ -46,8 +46,19 @@ TEMPLATES: dict[str, str] = {AI_STUDIO: GEMINI_URL, VERTEX: VERTEX_URL}
 
 KEY_ENV_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 
-# 요청 본문 크기·응답 길이. 브리핑 본문은 길어서 넉넉히 잡습니다.
-DEFAULT_MAX_OUTPUT_TOKENS = 8192
+# 요청 본문 크기·응답 길이. 브리핑 본문은 길고, 2.5 계열은 사고(thinking) 토큰도
+# 같은 한도에서 나가므로 넉넉히 잡습니다. 모델 자체 한도가 작은 모델은 따로 적습니다.
+DEFAULT_MAX_OUTPUT_TOKENS = 32768
+MODEL_OUTPUT_LIMITS = {
+    "gemini-2.0-flash": 8192,
+    "gemini-2.0-flash-001": 8192,
+    "gemini-2.0-flash-lite": 8192,
+}
+
+
+def output_budget(model: str) -> int:
+    """모델이 받아 주는 최대 출력 토큰(넘기면 400이 납니다)."""
+    return MODEL_OUTPUT_LIMITS.get(model, DEFAULT_MAX_OUTPUT_TOKENS)
 
 # 프로세스 안에서만 쓰는 학습값.
 _DISABLED: set[tuple[str, str]] = set()
@@ -207,7 +218,14 @@ def text_of(data: dict[str, Any]) -> str:
     parts = (content or {}).get("parts")
     if not isinstance(parts, list):
         return ""
-    return "".join(str(part.get("text") or "") for part in parts if isinstance(part, dict))
+    # 2.5 계열은 '사고(thought)' 조각을 같은 parts 에 섞어 보냅니다. 그것까지 이어
+    # 붙이면 JSON 앞에 사고 문장이 붙어 파싱이 깨지므로 본문만 모읍니다.
+    chunks: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict) or part.get("thought"):
+            continue
+        chunks.append(str(part.get("text") or ""))
+    return "".join(chunks)
 
 
 def blocking_reason(data: dict[str, Any]) -> str:
@@ -231,7 +249,7 @@ def generate_text(
     endpoint: str,
     timeout: float,
     temperature: float = 0.25,
-    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    max_output_tokens: int | None = None,
     response_mime_type: str | None = "application/json",
 ) -> str:
     """한 번 호출하고 텍스트를 돌려줍니다. 실패는 `GeminiError`로 올립니다.
@@ -242,7 +260,7 @@ def generate_text(
     """
     generation: dict[str, Any] = {
         "temperature": temperature,
-        "maxOutputTokens": max_output_tokens,
+        "maxOutputTokens": max_output_tokens or output_budget(model),
     }
     if response_mime_type:
         generation["responseMimeType"] = response_mime_type
