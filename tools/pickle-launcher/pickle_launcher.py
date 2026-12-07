@@ -70,6 +70,16 @@
   폰 앱에서 `http://127.0.0.1:{port}` 로도 바로 붙게 합니다 (없으면 조용히 건너뜀).
 - `--self-test`·`--check`·`--mobile-info` 가 한글 콘솔(cp949)에서도 기호 때문에 죽지 않습니다.
 
+외부 터널 — Cloudflare Named Tunnel (v1.6.9)
+- [🖥️ PC 서버 켜기] 로 백엔드(:8000)를 켤 때, 이 PC 에 그 프로젝트의 터널 토큰이 있으면
+  `cloudflared` 를 **함께** 띄워 폰이 LTE 로도 접속할 수 있는 고정 주소(예: https://novel.hancum.com)를 엽니다.
+  명령은 `cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 --loglevel info run` —
+  `--metrics`·`--loglevel` 은 `run` **앞**에 두고(뒤에 두면 도움말만 찍고 종료), 토큰은 `TUNNEL_TOKEN` 환경변수로만 넘깁니다.
+- 토큰·고정 주소는 `%USERPROFILE%\\.pickle-launcher\\tunnel_tokens.json` 에만 두고 **코드·깃허브·로그에는 남기지 않습니다** —
+  런처 위 [🌐 외부 터널] 버튼으로 붙여넣어 저장할 수도 있습니다.
+- `cloudflared.exe` 가 없으면 공식 GitHub 릴리스에서 `%USERPROFILE%\\.pickle-launcher\\bin` 으로 자동으로 받습니다.
+- [■ 중지] 나 창 닫기로 서버를 멈추면 `cloudflared` 도 함께 정리하고, 터널이 안 되더라도 로컬 서버는 그대로 뜹니다.
+
 서버별 로그 분리 (v1.6.4)
 - 하단 로그 헤더에 [📋 작업 로그] + 서버마다 [● 이름 :포트] 칩이 생깁니다.
 - 서버마다 500줄 링버퍼를 따로 두어 탭을 바꾸면 그 서버 로그만 보입니다 (작업 로그와 섞이지 않음).
@@ -95,6 +105,7 @@
     실행하기.bat 더블클릭
         (파이썬을 PATH → py 런처 → 표준 설치 경로 순서로 스스로 찾아 띄웁니다)
     python pickle_launcher.py --self-test   (화면 없이 환경만 점검)
+    python pickle_launcher.py --tunnel-info (터널 토큰·cloudflared 위치 확인)
     python pickle_launcher.py --version
 """
 
@@ -105,6 +116,7 @@ import http.server
 import ipaddress
 import json
 import os
+import platform
 import queue
 import re
 import secrets
@@ -128,7 +140,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.8"
+APP_VERSION = "1.6.9"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -305,6 +317,17 @@ def repo_labels() -> list[str]:
 def repo_by_label(label: str) -> Optional[RepoSpec]:
     for spec in REPOS:
         if spec.display == label:
+            return spec
+    return None
+
+
+def spec_by_label(label: object) -> Optional[RepoSpec]:
+    """'AI 소설 스튜디오'처럼 화면에 보이는 이름으로 프리셋을 찾는다 (v1.6.9 · 터널 열쇠 매칭)."""
+    text = str(label or "").strip()
+    if not text:
+        return None
+    for spec in REPOS:
+        if text == spec.label or text == spec.display or text == spec.key or text == spec.slug:
             return spec
     return None
 
@@ -1036,6 +1059,8 @@ class Step:
     # v1.6.7 — 포트 중복 방지 · USB 포트 전달
     reuse_if_running: bool = False  # 그 포트에 이미 서버가 떠 있으면 새로 켜지 않고 재사용
     adb_reverse: bool = False  # USB 로 붙은 폰에 adb reverse tcp:PORT 를 걸어 준다
+    # v1.6.9 — 이 서버를 켤 때 외부 터널(Cloudflare)도 함께 켤 수 있다
+    external_tunnel: bool = False  # 터널 토큰이 설정돼 있으면 cloudflared 를 같이 띄운다
 
     def resolved_args(self, cwd: Optional[str] = None) -> list[str]:
         """인자 목록의 `{apk}` 자리를 실제 APK 경로로 바꾼다 (실행 시점 cwd 기준)."""
@@ -1796,6 +1821,8 @@ def build_backend_steps(
                 # v1.6.7 — 이미 그 포트에 서버가 있으면 재사용하고, USB 폰에는 adb reverse 를 건다
                 reuse_if_running=True,
                 adb_reverse=True,
+                # v1.6.9 — 터널 토큰이 있으면 cloudflared 로 외부(https)에 함께 공개한다
+                external_tunnel=True,
                 hint=(
                     f"서버가 바로 종료되면 위 로그의 오류를 보세요. .venv 패키지가 빠졌으면 "
                     f"{Path(py).name} -m pip install -r {backend.requirements} 를 한 번 실행해 주세요."
@@ -2354,6 +2381,7 @@ class TaskRunner(threading.Thread):
         prefix_provider: Optional[Callable[[], str]] = None,
         telegram: Optional[Callable[[Path, str], tuple[bool, str]]] = None,
         firewall: Optional[Callable[[int], "FirewallOutcome"]] = None,
+        tunnel_settings: Optional[Callable[["Step"], Optional["TunnelSettings"]]] = None,
     ):
         super().__init__(daemon=True)
         self.steps = list(steps)
@@ -2367,6 +2395,8 @@ class TaskRunner(threading.Thread):
         self.telegram = telegram
         # 백엔드 서버를 켜기 전에 방화벽 규칙을 확인·추가하는 함수 (v1.6.5 · 화면이 설정을 읽어 넘긴다)
         self.firewall = firewall
+        # 서버에 붙일 외부 터널 설정을 찾는 함수 (v1.6.9 · 화면이 토큰 파일을 그때그때 읽어 넘긴다)
+        self.tunnel_settings = tunnel_settings
         self._stop_event = threading.Event()
         self._proc: Optional[subprocess.Popen[str]] = None
         self._serving: Optional[ServerProcess] = None
@@ -2621,6 +2651,8 @@ class TaskRunner(threading.Thread):
                 # 재사용해도 폰이 같은 와이파이에서 붙으려면 방화벽 규칙이 있어야 한다 (v1.6.7)
                 self._check_backend_firewall(number, step)
                 self._announce_backend_access(number, step)
+                # 외부 터널 토큰이 있으면 이미 돌고 있는 서버에도 터널을 붙여 준다 (v1.6.9)
+                self._start_external_tunnel(step, key=key, name=name, port=number, tab_key=key)
                 return
             if state == BACKEND_PORT_BUSY:
                 number = normalize_backend_port(wanted)
@@ -2714,9 +2746,65 @@ class TaskRunner(threading.Thread):
             )
             if step.phone_hint or step.adb_reverse:
                 self._announce_backend_access(record.port or port, step)
+            # 외부 터널(Cloudflare) — 토큰이 설정돼 있을 때만, 로컬 서버 뒤에 붙인다 (v1.6.9)
+            self._start_external_tunnel(
+                step, key=key, name=name, port=record.port or port, tab_key=record.key
+            )
         finally:
             with self._lock:
                 self._serving = None
+
+    def _tunnel_log_path(self, key: str, name: str) -> Optional[Path]:
+        """터널 로그 파일 — 서버 로그와 같은 폴더에 tunnel-이름.log 로 남긴다 (v1.6.9)."""
+        if self.log_dir is None:
+            return None
+        safe = re.sub(r"[^0-9A-Za-z가-힣._-]+", "-", name or key).strip("-")[:60]
+        return Path(self.log_dir) / f"tunnel-{safe or 'tunnel'}.log"
+
+    def _start_external_tunnel(
+        self, step: Step, *, key: str, name: str, port: object, tab_key: str = ""
+    ) -> None:
+        """[🖥️ PC 서버 켜기] 뒤에 외부 터널(Cloudflare)을 함께 켠다 (v1.6.9).
+
+        토큰이 없으면 아무 것도 하지 않는다 — 외부 공개는 선택이고 로컬 서버는 그대로 뜨다.
+        터널이 실패해도 이 작업은 실패로 만들지 않는다 (서버는 이미 실행 중).
+        """
+        if not step.external_tunnel or self.tunnel_settings is None:
+            return
+        try:
+            settings = self.tunnel_settings(step)
+        except Exception as exc:  # pragma: no cover - 설정 파일 읽기 실패 등
+            self.emit(("log", (f"⚠ 터널 설정을 읽지 못해 외부 터널을 건너뜁니다: {exc}", "warn")))
+            return
+        if settings is None or not settings.enabled:
+            return
+        manager = getattr(self.servers, "tunnels", None)
+        if manager is None:
+            return
+        owner = tab_key or key
+
+        def on_line(line: str) -> None:
+            # cloudflared 출력은 그 서버의 로그 탭에 쌓는다 (작업 로그와 섞지 않음)
+            self.emit(("server_log", (line, "plain", owner)))
+
+        try:
+            ok, message = manager.start(
+                key,
+                name=name,
+                token=settings.token,
+                url=settings.url,
+                port=port,
+                log_path=self._tunnel_log_path(key, name),
+                on_line=on_line,
+                cwd=step.cwd or "",
+            )
+        except Exception as exc:  # pragma: no cover - 예상치 못한 오류
+            self.emit(("log", (f"⚠ 외부 터널을 켜지 못했습니다: {exc}", "warn")))
+            return
+        if ok:
+            self.emit(("log", (message, "ok")))
+        else:
+            self.emit(("log", (message, "warn")))
 
     def _check_backend_firewall(self, port: int, step: Step) -> None:
         """폰 접속 서버면 그 포트의 인바운드 허용 규칙을 확인·추가한다 (v1.6.5 · 재사용도 v1.6.7)."""
@@ -4012,6 +4100,7 @@ class ServerManager:
         clock: Callable[[], float] = time.time,
         port_free: Optional[Callable[[int], bool]] = None,
         logs: Optional[LogTabs] = None,
+        tunnels: Optional["TunnelManager"] = None,
     ):
         self._spawn = spawn or spawn_server
         self._clock = clock
@@ -4021,6 +4110,8 @@ class ServerManager:
         self._listeners: list[Callable[[str, Optional[ServerProcess]], None]] = []
         # 서버별 로그 탭 (v1.6.4) — 화면과 같은 객체를 본다
         self.logs = logs if logs is not None else LogTabs()
+        # 서버와 함께 켜는 외부 터널(cloudflared) — 서버를 멈추면 같이 멈춘다 (v1.6.9)
+        self.tunnels = tunnels
 
     # ── 목록 ──
     def add_listener(self, listener: Callable[[str, Optional[ServerProcess]], None]) -> None:
@@ -4194,6 +4285,9 @@ class ServerManager:
                 kill_tree(record.proc)
             except OSError:  # pragma: no cover - 이미 끝난 프로세스
                 pass
+        # 이 서버에 붙여 둔 외부 터널도 함께 정리한다 (v1.6.9) — 터널은 이 실행기가 켠 것이다
+        if self.tunnels is not None:
+            self.tunnels.stop(str(key))
         self._notify(str(key), record)
 
     def stop_all(self) -> None:
@@ -7354,6 +7448,695 @@ def mobile_html(version: str = APP_VERSION) -> str:
 
 
 # ──────────────────────────────────────────────────────────────
+# 8-D. 외부 터널 — Cloudflare Named Tunnel (v1.6.9)
+#
+#   집 PC 에서 켠 백엔드(예: AI 소설 스튜디오 :8000)를 폰이 LTE 로도 열 수 있도록
+#   Cloudflare 의 '이름 있는 터널'(Named Tunnel)을 서버와 함께 켜고 끈다.
+#
+#   - 토큰·주소는 코드·깃허브에 넣지 않는다. 이 PC 의
+#       (윈도우) %USERPROFILE%\.pickle-launcher\tunnel_tokens.json
+#       (그 밖)  ~/.pickle-launcher/tunnel_tokens.json
+#     에서만 읽는다 (%APPDATA%\PickleLauncher\tunnel_tokens.json 도 함께 읽는다).
+#   - cloudflared.exe 가 없으면 공식 릴리스에서 %USERPROFILE%\.pickle-launcher\bin 으로 받는다.
+#   - 명령: cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 --loglevel info run
+#     (--metrics·--loglevel 은 반드시 'run' **앞** — 뒤에 붙이면 도움말만 찍고 즉시 종료한다)
+#   - 토큰은 명령줄이 아니라 TUNNEL_TOKEN 환경변수로만 넘긴다 (화면·로그에 남지 않게).
+#   - 서버를 멈추거나 런처 창을 닫으면 cloudflared 도 함께 정리한다.
+#   - 터널이 안 되더라도 로컬 서버(:8000)는 그대로 뜬다 — 외부 공개만 포기한다.
+# ──────────────────────────────────────────────────────────────
+
+TUNNEL_HOME_DIRNAME = ".pickle-launcher"
+TUNNEL_TOKENS_FILENAME = "tunnel_tokens.json"
+TUNNEL_BIN_DIRNAME = "bin"
+CLOUDFLARED_RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
+CLOUDFLARED_MIN_BYTES = 1_000_000  # 정상 cloudflared 는 60MB 안팎 — 이보다 작으면 깨진 파일로 본다
+TUNNEL_DEFAULT_METRICS = "127.0.0.1:0"  # 메트릭 포트를 0 으로 두어 다른 프로그램과 겹치지 않게
+TUNNEL_DEFAULT_LOGLEVEL = "info"
+TUNNEL_CONNECTED_MARKERS = (
+    "registered tunnel connection",
+    "connection registered",
+)
+TUNNEL_TOKENS_GROUPS = ("projects", "tunnels", "servers", "ports", "hosts")
+TUNNEL_TOKENS_META = ("version", "comment", "_comment", "$schema")
+
+
+def tunnel_home_dir() -> Path:
+    """터널 설정·실행 파일을 두는 폴더 (환경변수 PICKLE_LAUNCHER_HOME 으로 바꿀 수 있다)."""
+    override = str(os.environ.get("PICKLE_LAUNCHER_HOME") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / TUNNEL_HOME_DIRNAME
+
+
+def tunnel_tokens_path() -> Path:
+    """터널 토큰 파일의 **고정 경로** — 외부 .bat 파일이 이 경로에 바로 쓸 수 있다.
+
+    윈도우: `%USERPROFILE%\\.pickle-launcher\\tunnel_tokens.json`
+    """
+    override = str(os.environ.get("PICKLE_LAUNCHER_TUNNEL_TOKENS") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return tunnel_home_dir() / TUNNEL_TOKENS_FILENAME
+
+
+def tunnel_bin_dir() -> Path:
+    """cloudflared 실행 파일을 두는 폴더 (`%USERPROFILE%\\.pickle-launcher\\bin`)."""
+    return tunnel_home_dir() / TUNNEL_BIN_DIRNAME
+
+
+def cloudflared_binary_name(os_name: Optional[str] = None) -> str:
+    return "cloudflared.exe" if (os_name or os.name) == "nt" else "cloudflared"
+
+
+def cloudflared_local_path(binary_dir: Optional[Path | str] = None) -> Path:
+    folder = Path(binary_dir) if binary_dir is not None else tunnel_bin_dir()
+    return folder / cloudflared_binary_name()
+
+
+def tunnel_tokens_paths(config_path: Optional[Path | str] = None) -> list[Path]:
+    """읽어 볼 터널 설정 파일 — 앞에 있는 파일의 값이 이긴다."""
+    paths = [tunnel_tokens_path()]
+    try:
+        folder = Path(config_path).parent if config_path is not None else config_dir()
+    except (OSError, ValueError):  # pragma: no cover - 방어용
+        folder = None
+    if folder is not None and (folder / TUNNEL_TOKENS_FILENAME) not in paths:
+        paths.append(folder / TUNNEL_TOKENS_FILENAME)
+    return paths
+
+
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+
+def normalize_tunnel_url(url: object) -> str:
+    """'novel.hancum.com' → 'https://novel.hancum.com' (끝 슬래시 제거)."""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if not _SCHEME_RE.match(text):
+        text = "https://" + text
+    return text.rstrip("/")
+
+
+def _tunnel_entry(value: object) -> Optional[dict[str, str]]:
+    """설정 한 항목 → {'token','url'} (토큰이 없으면 None)."""
+    if isinstance(value, str):
+        token = value.strip()
+        return {"token": token, "url": ""} if token else None
+    if not isinstance(value, Mapping):
+        return None
+    token = str(value.get("token") or value.get("tunnel_token") or value.get("TUNNEL_TOKEN") or "").strip()
+    url = str(value.get("url") or value.get("custom_url") or value.get("hostname") or "").strip()
+    if not token:
+        return None
+    return {"token": token, "url": normalize_tunnel_url(url)}
+
+
+def parse_tunnel_tokens(data: object) -> dict[str, dict[str, str]]:
+    """tunnel_tokens.json 내용 → {이름 또는 포트: {'token','url'}}.
+
+    받아들이는 형태 (섞여 있어도 된다):
+        {"projects": {"ai-novel-st": {"token": "eyJ...", "url": "https://novel.hancum.com"}}}
+        {"ports":    {"8000": {"token": "eyJ...", "url": "novel.hancum.com"}}}
+        {"ai-novel-st": "eyJ..."}                     (이름 → 토큰 문자열)
+        {"ai-novel-st": {"token": "eyJ...", "url": "..."}}
+    """
+    entries: dict[str, dict[str, str]] = {}
+    if not isinstance(data, Mapping):
+        return entries
+    groups: list[Mapping] = []
+    for group_name in TUNNEL_TOKENS_GROUPS:
+        value = data.get(group_name)
+        if isinstance(value, Mapping):
+            groups.append(value)
+    groups.append({key: value for key, value in data.items() if key not in TUNNEL_TOKENS_GROUPS + TUNNEL_TOKENS_META})
+    for group in groups:
+        for name, raw in group.items():
+            label = str(name or "").strip()
+            if not label:
+                continue
+            entry = _tunnel_entry(raw)
+            if entry is None:
+                continue
+            entries.setdefault(label.lower(), entry)
+    return entries
+
+
+def read_tunnel_tokens_file(path: Path | str) -> dict[str, dict[str, str]]:
+    """파일 하나를 읽어 터널 설정으로 바꾼다 (없거나 깨졌으면 빈 값)."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return parse_tunnel_tokens(data)
+
+
+def load_tunnel_tokens(
+    path: Optional[Path | str] = None,
+    *,
+    config_path: Optional[Path | str] = None,
+) -> dict[str, dict[str, str]]:
+    """터널 토큰 설정을 합쳐서 읽는다 — 앞(우선순위 높은) 파일의 값이 이긴다."""
+    candidates = [Path(path)] if path is not None else tunnel_tokens_paths(config_path)
+    merged: dict[str, dict[str, str]] = {}
+    for candidate in candidates:
+        for name, entry in read_tunnel_tokens_file(candidate).items():
+            merged.setdefault(name, entry)
+    return merged
+
+
+@dataclass(frozen=True)
+class TunnelSettings:
+    """한 서버에 붙일 외부 터널 설정."""
+
+    token: str = ""
+    url: str = ""
+    name: str = ""  # 어떤 설정 항목에 걸렸는지 (예: ai-novel-st · 8000)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(str(self.token).strip())
+
+    @property
+    def display_url(self) -> str:
+        return self.url or "(고정 주소 없음)"
+
+
+def _last_path_part(text: object) -> str:
+    return re.split(r"[\\/]+", str(text or "").strip())[-1]
+
+
+def tunnel_lookup_keys(
+    *,
+    name: object = "",
+    slug: object = "",
+    label: object = "",
+    port: object = None,
+    folder: object = "",
+) -> list[str]:
+    """터널 설정에서 이 서버를 찾을 때 시도할 이름들 (소문자·우선순위 순)."""
+    keys: list[str] = []
+
+    def add(value: object) -> None:
+        text = str(value or "").strip().lower()
+        if not text:
+            return
+        for variant in (text, _last_path_part(text)):
+            variant = variant.strip()
+            if variant and variant not in keys:
+                keys.append(variant)
+
+    add(slug)  # Kinam80/ai-novel-st → ai-novel-st 도 함께
+    add(name)
+    add(label)
+    if str(folder or "").strip():
+        add(_last_path_part(str(folder)))  # C:\dev\ai-novel-st → ai-novel-st
+    number = str(port or "").strip()
+    if number:
+        for variant in (number, f"port:{number}", f":{number}"):
+            if variant not in keys:
+                keys.append(variant)
+    return keys
+
+
+def tunnel_settings_for(
+    *,
+    name: object = "",
+    slug: object = "",
+    label: object = "",
+    port: object = None,
+    folder: object = "",
+    tokens: Optional[Mapping[str, Mapping[str, str]]] = None,
+    config: Optional[Mapping[str, object]] = None,
+) -> Optional[TunnelSettings]:
+    """이 서버(이름·저장소·포트)에 맞는 터널 설정 — 토큰이 없으면 None."""
+    entries: dict[str, dict[str, str]] = {
+        str(key).lower(): dict(value)
+        for key, value in (tokens or {}).items()
+        if isinstance(value, Mapping)
+    }
+    if isinstance(config, Mapping):
+        # config.json 의 "tunnels" 에 둔 경우도 받아 준다 (예전 방식·수동 편집)
+        for key, value in parse_tunnel_tokens(config.get("tunnels")).items():
+            entries.setdefault(key, value)
+    if not entries:
+        return None
+    for key in tunnel_lookup_keys(name=name, slug=slug, label=label, port=port, folder=folder):
+        entry = entries.get(key)
+        if entry is None:
+            continue
+        token = str(entry.get("token") or "").strip()
+        if not token:
+            continue
+        return TunnelSettings(token=token, url=str(entry.get("url") or ""), name=key)
+    return None
+
+
+def build_tunnel_command(
+    binary: Path | str,
+    *,
+    metrics: str = TUNNEL_DEFAULT_METRICS,
+    loglevel: str = TUNNEL_DEFAULT_LOGLEVEL,
+    protocol: str = "",
+) -> list[str]:
+    """토큰(Named Tunnel) 실행 명령.
+
+    `--metrics`·`--protocol`·`--loglevel` 은 서브커맨드 `run` **앞**에 와야 한다.
+    뒤에 붙이면 cloudflared 가 그 플래그의 도움말만 찍고 즉시 종료한다
+    (2026-12-07 사무실 PC 실기에서 확인한 버그 — 런처도 같은 순서를 지킨다).
+    토큰은 명령줄에 넣지 않는다 (TUNNEL_TOKEN 환경변수로 넘긴다).
+    """
+    items = [str(binary), "tunnel", "--no-autoupdate", "--metrics", str(metrics)]
+    if protocol:
+        items += ["--protocol", str(protocol)]
+    items += ["--loglevel", str(loglevel), "run"]
+    return items
+
+
+def tunnel_env(token: str, base: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """cloudflared 에 넘길 환경변수 — 토큰은 TUNNEL_TOKEN 으로만, 색은 끈다."""
+    env = dict(base if base is not None else build_env())
+    env["NO_COLOR"] = "1"
+    env["TUNNEL_TOKEN"] = str(token)
+    return env
+
+
+def redact_tunnel_token(text: object, token: object) -> str:
+    """로그 한 줄에서 토큰을 지운다 (cloudflared 가 토큰을 찍는 경우 대비)."""
+    line = str(text or "")
+    secret = str(token or "")
+    return line.replace(secret, "***") if secret else line
+
+
+def cloudflared_asset_name(system: Optional[str] = None, machine: Optional[str] = None) -> Optional[str]:
+    """이 운영체제·CPU 에 맞는 공식 릴리스 파일 이름 (지원하지 않으면 None)."""
+    system_name = (system or platform.system()).lower()
+    machine_name = (machine or platform.machine()).lower()
+    arch = {
+        "amd64": "amd64",
+        "x86_64": "amd64",
+        "x64": "amd64",
+        "arm64": "arm64",
+        "aarch64": "arm64",
+        "x86": "386",
+        "i386": "386",
+        "i686": "386",
+    }.get(machine_name, machine_name)
+    if system_name == "windows":
+        return {"amd64": "cloudflared-windows-amd64.exe", "386": "cloudflared-windows-386.exe"}.get(arch)
+    if system_name == "linux":
+        return {
+            "amd64": "cloudflared-linux-amd64",
+            "arm64": "cloudflared-linux-arm64",
+            "386": "cloudflared-linux-386",
+            "arm": "cloudflared-linux-arm",
+        }.get(arch)
+    return None
+
+
+def _curl_download(url: str, timeout: float = 300.0) -> Optional[bytes]:
+    """SSL 검증·프록시 문제로 urllib 이 실패할 때 curl.exe 로 한 번 더 시도한다."""
+    exe = shutil.which("curl") or shutil.which("curl.exe")
+    if not exe:
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "cloudflared.download"
+            proc = subprocess.run(
+                [exe, "-L", "--fail", "--silent", "--show-error", "-o", str(target), str(url)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout,
+            )
+            if proc.returncode != 0 or not target.is_file():
+                return None
+            return target.read_bytes()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _default_cloudflared_fetch(url: str, timeout: float = 300.0) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": f"PickleLauncher/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - 공식 릴리스 고정 주소
+            return bytes(response.read())
+    except (urllib.error.URLError, OSError) as exc:
+        fallback = _curl_download(url, timeout=timeout)
+        if fallback is not None:
+            return fallback
+        raise LauncherError(f"cloudflared 다운로드 실패: {exc}") from exc
+
+
+def ensure_cloudflared(
+    binary_dir: Optional[Path | str] = None,
+    *,
+    download: bool = True,
+    opener: Optional[Callable[[str], bytes]] = None,
+    log: Optional[Callable[[str], None]] = None,
+    os_name: Optional[str] = None,
+    asset: Optional[str] = None,
+    asset_base: str = CLOUDFLARED_RELEASE_BASE,
+    min_bytes: int = CLOUDFLARED_MIN_BYTES,
+) -> Path:
+    """cloudflared 실행 파일을 찾거나 내려받는다 (없으면 LauncherError)."""
+    folder = Path(binary_dir) if binary_dir is not None else tunnel_bin_dir()
+    local = folder / cloudflared_binary_name(os_name)
+    say = log or (lambda _text: None)
+    if local.is_file() and local.stat().st_size >= min_bytes:
+        return local
+    on_path = shutil.which("cloudflared")
+    if on_path:
+        return Path(on_path)
+    if not download:
+        raise LauncherError(
+            "cloudflared 실행 파일이 없고 자동 다운로드가 꺼져 있습니다. "
+            f"{local} 에 cloudflared.exe 를 넣어 주세요."
+        )
+    name = asset or cloudflared_asset_name()
+    if not name:
+        raise LauncherError(
+            "이 운영체제에서는 cloudflared 자동 다운로드를 지원하지 않습니다. "
+            f"cloudflared 를 직접 설치해 PATH 에 두거나 {local} 에 넣어 주세요."
+        )
+    url = f"{asset_base.rstrip('/')}/{name}"
+    say(f"🌐 cloudflared 준비 중… ({name})")
+    fetch = opener or _default_cloudflared_fetch
+    data = fetch(url)
+    if not data or len(data) < min_bytes:
+        raise LauncherError("내려받은 cloudflared 파일이 손상되었습니다(용량 부족). 다시 시도해 주세요.")
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = local.with_name(local.name + ".part")
+    tmp.write_bytes(data)
+    os.replace(tmp, local)
+    try:
+        os.chmod(local, 0o755)
+    except OSError:  # pragma: no cover - 윈도우
+        pass
+    say(f"🌐 cloudflared 준비 완료: {local}")
+    return local
+
+
+def tunnel_spawn(
+    args: Sequence[str],
+    cwd: Optional[Path | str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> "subprocess.Popen[str]":
+    """cloudflared 를 창 없이 띄운다 (출력은 파이프로 받아 로그 탭에 보낸다)."""
+    kwargs = popen_kwargs()
+    if env is not None:
+        kwargs["env"] = dict(env)
+    return prepare_command(list(args)).spawn(cwd=str(cwd) if cwd else None, **kwargs)
+
+
+@dataclass
+class TunnelProcess:
+    """돌고 있는 cloudflared 한 건."""
+
+    key: str
+    name: str = ""
+    proc: Optional["subprocess.Popen[str]"] = None
+    url: str = ""
+    port: Optional[int] = None
+    token: str = ""
+    binary: str = ""
+    started: float = field(default_factory=time.time)
+    log_path: Optional[Path] = None
+    last_line: str = ""
+    connected: bool = False
+    reader: Optional[threading.Thread] = None
+
+    @property
+    def running(self) -> bool:
+        try:
+            return self.proc is not None and self.proc.poll() is None
+        except (OSError, ValueError):  # pragma: no cover - 이미 정리된 프로세스
+            return False
+
+    @property
+    def label(self) -> str:
+        return self.url or self.name or self.key
+
+    def uptime_text(self) -> str:
+        seconds = int(max(0.0, time.time() - float(self.started or 0.0)))
+        if seconds < 60:
+            return f"{seconds}초"
+        minutes = seconds // 60
+        if minutes < 60:
+            return f"{minutes}분"
+        return f"{minutes // 60}시간 {minutes % 60}분"
+
+
+class TunnelManager:
+    """프로젝트(서버 열쇠)마다 cloudflared 를 하나씩 켜고 끈다.
+
+    - 서버를 멈추면 그 서버의 터널도 같이 멈춘다 (ServerManager 가 불러 준다).
+    - 터널이 죽어도 로컬 서버는 그대로 — 외부 공개만 끊기고 이유를 로그에 남긴다.
+    - 토큰은 프로세스 환경변수로만 넘기고, 로그에 찍히면 지운다.
+    """
+
+    def __init__(
+        self,
+        *,
+        spawn: Optional[Callable[..., "subprocess.Popen[str]"]] = None,
+        ensure: Optional[Callable[..., Path]] = None,
+        log: Optional[Callable[[str, str], None]] = None,
+        clock: Callable[[], float] = time.time,
+        binary_dir: Optional[Path | str] = None,
+        download: bool = True,
+    ):
+        self._spawn = spawn or tunnel_spawn
+        self._ensure_binary = ensure or ensure_cloudflared
+        self._log_hook = log
+        self._clock = clock
+        self.binary_dir = Path(binary_dir) if binary_dir is not None else tunnel_bin_dir()
+        self.download = download
+        self._tunnels: dict[str, TunnelProcess] = {}
+        self._lock = threading.RLock()
+
+    # ── 로그 ──
+    def _log(self, text: str, style: str = "info") -> None:
+        hook = self._log_hook
+        if hook is None:
+            return
+        try:
+            hook(str(text), str(style))
+        except Exception:  # pragma: no cover - 화면이 닫힌 뒤 등
+            pass
+
+    # ── 목록 ──
+    def get(self, key: str) -> Optional[TunnelProcess]:
+        with self._lock:
+            return self._tunnels.get(str(key or ""))
+
+    def is_running(self, key: str) -> bool:
+        record = self.get(key)
+        return bool(record is not None and record.running)
+
+    def snapshot(self) -> list[TunnelProcess]:
+        with self._lock:
+            records = list(self._tunnels.values())
+        return [record for record in records if record.running]
+
+    def url_of(self, key: str) -> str:
+        record = self.get(key)
+        return record.url if record is not None and record.running else ""
+
+    # ── 시작 ──
+    def start(
+        self,
+        key: str,
+        *,
+        token: str,
+        url: str = "",
+        name: str = "",
+        port: object = None,
+        log_path: Optional[Path | str] = None,
+        on_line: Optional[Callable[[str], None]] = None,
+        cwd: Optional[Path | str] = None,
+    ) -> tuple[bool, str]:
+        """cloudflared 를 백그라운드로 띄운다 (토큰이 없으면 켜지 않고 이유를 돌려준다)."""
+        key = str(key or "")
+        secret = str(token or "").strip()
+        address = normalize_tunnel_url(url)
+        self.stop(key)
+        if not secret:
+            return False, "터널 토큰이 없어 외부 터널을 켜지 않았습니다."
+        try:
+            binary = self._ensure_binary(
+                self.binary_dir,
+                download=self.download,
+                log=lambda text: self._log(str(text), "info"),
+            )
+        except Exception as exc:  # 다운로드 실패 · 지원하지 않는 OS 등
+            message = f"⚠ 외부 터널을 켜지 못했습니다: {exc} — 로컬 서버는 그대로 실행 중입니다."
+            self._log(message, "warn")
+            return False, message
+        args = build_tunnel_command(binary)
+        self._log(f"🌐 외부 터널 시작 중: {address or '(고정 주소 없음)'}", "info")
+        try:
+            proc = self._spawn(args, str(cwd or Path(binary).parent), tunnel_env(secret))
+        except OSError as exc:
+            message = f"⚠ cloudflared 를 실행하지 못했습니다: {exc} — 로컬 서버는 그대로 실행 중입니다."
+            self._log(message, "warn")
+            return False, message
+        record = TunnelProcess(
+            key=key,
+            name=str(name or key),
+            proc=proc,
+            url=address,
+            port=int(port) if port else None,
+            token=secret,
+            binary=str(binary),
+            started=float(self._clock()),
+            log_path=Path(log_path) if log_path else None,
+        )
+        with self._lock:
+            self._tunnels[key] = record
+        record.reader = threading.Thread(
+            target=self._pump,
+            args=(record, on_line),
+            name=f"tunnel-{key}",
+            daemon=True,
+        )
+        record.reader.start()
+        return True, f"🌐 외부 터널을 시작했습니다: {address or '(고정 주소 없음)'}"
+
+    # ── 정지 ──
+    def stop(self, key: str) -> None:
+        """이 프로젝트의 cloudflared 만 멈춘다 (다른 터널·서버는 그대로)."""
+        with self._lock:
+            record = self._tunnels.pop(str(key or ""), None)
+        if record is None:
+            return
+        if record.proc is not None:
+            try:
+                kill_tree(record.proc)
+            except OSError:  # pragma: no cover - 이미 끝난 프로세스
+                pass
+        self._log(f"■ 외부 터널을 멈췄습니다: {record.label}", "warn")
+
+    def stop_all(self) -> None:
+        with self._lock:
+            keys = list(self._tunnels)
+        for key in keys:
+            self.stop(key)
+
+    # ── 출력 읽기 ──
+    def _pump(self, record: TunnelProcess, on_line: Optional[Callable[[str], None]]) -> None:
+        stream = getattr(record.proc, "stdout", None)
+        if stream is not None:
+            try:
+                for raw in stream:
+                    line = redact_tunnel_token(clean_output_line(raw), record.token)
+                    if not line:
+                        continue
+                    record.last_line = line
+                    self._write_log(record, line)
+                    if not record.connected and any(
+                        marker in line.lower() for marker in TUNNEL_CONNECTED_MARKERS
+                    ):
+                        record.connected = True
+                        self._log(
+                            f"✔ 외부 터널 연결 성공: {record.url or '(고정 주소 없음)'} — 인터넷(LTE)에서도 접속됩니다.",
+                            "ok",
+                        )
+                    if on_line is not None:
+                        try:
+                            on_line(line)
+                        except Exception:  # pragma: no cover - 화면이 닫힌 뒤 등
+                            pass
+            except (OSError, ValueError):  # pragma: no cover - 파이프가 먼저 닫힘
+                pass
+        while record.running:
+            time.sleep(0.4)
+        code = record.proc.poll() if record.proc is not None else None
+        self._write_log(record, f"■ 외부 터널 종료 (종료 코드 {code})")
+        if code not in (0, None):
+            self._log(
+                f"⚠ 외부 터널이 종료되었습니다 (종료 코드 {code}) — 터널 토큰·인터넷 연결을 확인해 주세요. "
+                "로컬 서버는 그대로 실행 중입니다.",
+                "warn",
+            )
+
+    @staticmethod
+    def _write_log(record: TunnelProcess, line: str) -> None:
+        if record.log_path is None:
+            return
+        try:
+            record.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with record.log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"[{time.strftime('%H:%M:%S')}] {line}\n")
+        except OSError:  # pragma: no cover - 디스크 문제
+            pass
+
+
+def save_tunnel_token(
+    name: str,
+    token: str,
+    url: object = "",
+    *,
+    path: Optional[Path | str] = None,
+) -> Path:
+    """터널 토큰을 고정 경로의 tunnel_tokens.json 에 저장한다 (토큰을 비우면 그 항목을 지운다)."""
+    target = Path(path) if path is not None else tunnel_tokens_path()
+    key = str(name or "").strip()
+    if not key:
+        raise LauncherError("터널을 붙일 프로젝트 이름을 적어 주세요 (예: ai-novel-st).")
+    data: dict[str, object] = {}
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = {}
+    projects = data.get("projects")
+    if not isinstance(projects, dict):
+        projects = {}
+    secret = str(token or "").strip()
+    if secret:
+        entry: dict[str, str] = {"token": secret}
+        address = normalize_tunnel_url(url)
+        if address:
+            entry["url"] = address
+        projects[key] = entry
+    else:
+        projects.pop(key, None)
+    data["projects"] = projects
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+    _restrict_file(target)
+    return target
+
+
+def tunnel_summary_lines(
+    path: Optional[Path | str] = None,
+    *,
+    config_path: Optional[Path | str] = None,
+) -> list[str]:
+    """--self-test·--tunnel-info 에서 보여 줄 터널 설정 요약 (토큰 값은 찍지 않는다)."""
+    target = Path(path) if path is not None else tunnel_tokens_path()
+    lines = [
+        f"터널 설정  : {target}",
+        f"cloudflared: {cloudflared_local_path()}",
+        f"   내려받기: {CLOUDFLARED_RELEASE_BASE}/cloudflared-windows-amd64.exe",
+    ]
+    entries = load_tunnel_tokens(path, config_path=config_path)
+    if not entries:
+        lines.append("터널 토큰  : 없음 (로컬 서버만 실행 — 외부 공개 안 함)")
+        return lines
+    for name, entry in sorted(entries.items()):
+        lines.append(f"터널 토큰  : {name} → {entry.get('url') or '주소 미지정'} (토큰 있음)")
+    return lines
+
+
+# ──────────────────────────────────────────────────────────────
 # 8-C. 사무실 서버 모니터링 · 원격 업데이트 지시 (v1.6.0)
 #
 #   사무실 PC 에서 도는 office-server-v2(Render 대용)의 상태를
@@ -8291,7 +9074,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.config_path = Path(config_path)
         self.queue: "queue.Queue[Event]" = queue.Queue()
         self.jobs = JobBoard()  # 프로젝트별로 동시에 도는 작업들
-        self.servers = ServerManager()  # 동시에 여러 개 돌아가는 웹 서버들
+        # 외부 터널(Cloudflare) — 로컬 서버를 https 주소로도 연다 (v1.6.9)
+        self.tunnels = TunnelManager(log=self._tunnel_log)
+        self.servers = ServerManager(tunnels=self.tunnels)  # 동시에 여러 개 돌아가는 웹 서버들
         self.servers.add_listener(lambda key, record: self.queue.put(("servers", record, key)))
         # 서버별 로그 탭 (v1.6.4) — 서버 출력은 자기 탭에만 쌓인다
         self.log_tabs = self.servers.logs
@@ -8355,6 +9140,31 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
     @runner.setter
     def runner(self, value: Optional[TaskRunner]) -> None:
         self._last_runner = value
+
+    # ── 외부 터널 (v1.6.9) ──
+    def _tunnel_log(self, text: str, style: str = "info") -> None:
+        """터널 스레드에서 부른다 — 화면에는 큐를 거쳐 작업 로그로 보낸다."""
+        self.queue.put(("log", (str(text), str(style))))
+
+    def _tunnel_settings(self, step: Step) -> Optional[TunnelSettings]:
+        """서버를 켜는 순간에 토큰 파일을 새로 읽어 이 서버의 터널 설정을 찾는다 (v1.6.9).
+
+        .bat 으로 토큰을 넣거나 지워도 런처를 다시 켜지 않고 바로 적용된다.
+        """
+        try:
+            tokens = load_tunnel_tokens(config_path=self.config_path)
+        except Exception:  # pragma: no cover - 방어용
+            tokens = {}
+        spec = spec_by_label(step.server_name)
+        return tunnel_settings_for(
+            name=step.server_name,
+            slug=spec.slug if spec is not None else "",
+            label=spec.label if spec is not None else "",
+            port=step.server_port,
+            folder=step.cwd or "",
+            tokens=tokens,
+            config=self.config,
+        )
 
     # ── 화면 구성 ──
     def _font_family(self) -> str:
@@ -8423,10 +9233,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         header_side.grid(row=0, column=1, sticky="e")
         self.version_var = tk.StringVar(value=f"v{APP_VERSION}")
         ttk.Label(header_side, textvariable=self.version_var, style="Sub.TLabel").grid(row=0, column=0, padx=(0, 10))
+        # 외부 터널(Cloudflare) 토큰·주소를 여기서 붙여넣어 저장한다 (v1.6.9)
+        self.tunnel_button = ttk.Button(
+            header_side, text="🌐 외부 터널", style="Small.TButton", command=self._open_tunnel_settings
+        )
+        self.tunnel_button.grid(row=0, column=1, padx=(0, 6))
         self.update_button = ttk.Button(
             header_side, text="🔄 런처 업데이트", style="Small.TButton", command=self._self_update
         )
-        self.update_button.grid(row=0, column=1)
+        self.update_button.grid(row=0, column=2)
 
         # 1. 프로젝트 / 폴더
         project = ttk.LabelFrame(root, text=" 1. 프로젝트와 폴더 ", padding=(12, 6))
@@ -9630,6 +10445,137 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         except Exception:  # pragma: no cover - 스텁
             pass
 
+    def _tunnel_default_name(self) -> str:
+        """터널 설정에 쓸 기본 이름 — 지금 고른 프로젝트의 저장소 이름 (예: ai-novel-st)."""
+        try:
+            spec = self._current_spec()
+        except LauncherError:
+            return "ai-novel-st"
+        return spec.key or spec.slug.split("/")[-1]
+
+    def _open_tunnel_settings(self) -> None:
+        """외부 터널(Cloudflare Named Tunnel) 토큰·고정 주소를 저장하는 작은 창 (v1.6.9).
+
+        토큰은 이 PC 의 `%USERPROFILE%\\.pickle-launcher\\tunnel_tokens.json` 에만 쓰고
+        화면(••• 가림)·로그·깃허브에는 남기지 않는다.
+        """
+        target = tunnel_tokens_path()
+        saved = load_tunnel_tokens(config_path=self.config_path)
+        default_name = self._tunnel_default_name()
+        try:
+            win = tk.Toplevel(self.root)
+        except Exception:  # pragma: no cover - 창을 못 여는 환경
+            messagebox.showinfo(
+                APP_NAME,
+                "터널 토큰은 아래 파일에 직접 넣어도 됩니다:\n"
+                + str(target)
+                + '\n\n{"projects": {"ai-novel-st": {"token": "eyJ...", "url": "https://novel.hancum.com"}}}',
+                parent=self.root,
+            )
+            return
+        win.title("외부 터널 (Cloudflare) 설정")
+        try:
+            win.transient(self.root)
+            win.resizable(False, False)
+        except Exception:  # pragma: no cover - 스텁
+            pass
+
+        body = ttk.Frame(win, padding=(14, 12))
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+
+        choices = [spec.key for spec in REPOS if spec.supports_backend] + [spec.key for spec in REPOS]
+        name_var = tk.StringVar(value=default_name)
+        token_var = tk.StringVar(value="")
+        url_var = tk.StringVar(value="")
+
+        ttk.Label(body, text="프로젝트 이름").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        name_box = ttk.Combobox(body, textvariable=name_var, values=list(dict.fromkeys(choices)), width=42)
+        name_box.grid(row=0, column=1, sticky="ew")
+        ttk.Label(
+            body,
+            text="저장소 이름(예: ai-novel-st) · 포트(예: 8000) 어느 쪽으로 넣어도 됩니다.",
+            style="Sub.TLabel",
+        ).grid(row=1, column=1, sticky="w", pady=(0, 8))
+
+        ttk.Label(body, text="터널 토큰").grid(row=2, column=0, sticky="w", padx=(0, 8))
+        ttk.Entry(body, textvariable=token_var, width=42, show="•").grid(row=2, column=1, sticky="ew")
+        ttk.Label(
+            body,
+            text="Cloudflare Zero Trust → Networks → Tunnels → 해당 터널의 '토큰 복사' 값(eyJ...)",
+            style="Sub.TLabel",
+        ).grid(row=3, column=1, sticky="w", pady=(0, 8))
+
+        ttk.Label(body, text="고정 주소").grid(row=4, column=0, sticky="w", padx=(0, 8))
+        ttk.Entry(body, textvariable=url_var, width=42).grid(row=4, column=1, sticky="ew")
+        ttk.Label(
+            body,
+            text="예) https://novel.hancum.com — 로그에 이 주소로 '외부 터널 시작 중'이 찍힙니다.",
+            style="Sub.TLabel",
+        ).grid(row=5, column=1, sticky="w", pady=(0, 8))
+
+        ttk.Separator(body, orient="horizontal").grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 6))
+        saved_text = (
+            "지금 저장된 터널: " + ", ".join(f"{name} ({entry.get('url') or '주소 미지정'})" for name, entry in sorted(saved.items()))
+            if saved
+            else "지금 저장된 터널: 없음 (토큰이 없으면 로컬 서버만 켜집니다)"
+        )
+        ttk.Label(body, text=saved_text, style="Sub.TLabel", wraplength=430, justify="left").grid(
+            row=7, column=0, columnspan=2, sticky="w"
+        )
+        ttk.Label(body, text=f"저장 위치: {target}", style="Sub.TLabel", wraplength=430, justify="left").grid(
+            row=8, column=0, columnspan=2, sticky="w"
+        )
+        ttk.Label(
+            body,
+            text=(
+                "· 토큰은 이 PC 의 파일에만 저장하고 깃허브·로그에는 남기지 않습니다.\n"
+                "· 칸을 비우고 저장하면 그 항목을 지웁니다.\n"
+                "· [🖥️ PC 서버 켜기]를 누를 때 cloudflared 도 함께 켜고, 서버를 멈추면 함께 끔니다."
+            ),
+            style="Sub.TLabel",
+            wraplength=430,
+            justify="left",
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=10, column=0, columnspan=2, sticky="e", pady=(12, 0))
+
+        def save() -> None:
+            name = name_var.get().strip() or default_name
+            token = token_var.get().strip()
+            url = url_var.get().strip()
+            try:
+                path = save_tunnel_token(name, token, url)
+            except LauncherError as exc:
+                messagebox.showwarning(APP_NAME, str(exc), parent=win)
+                return
+            except OSError as exc:
+                messagebox.showerror(APP_NAME, f"저장하지 못했습니다:\n{exc}", parent=win)
+                return
+            if token:
+                self._append(
+                    f"🌐 외부 터널 토큰을 저장했습니다 — '{name}' · "
+                    f"{normalize_tunnel_url(url) or '주소 미지정'} · {path}",
+                    "ok",
+                )
+            else:
+                self._append(f"🌐 '{name}' 의 터널 토큰을 지웠습니다 — {path}", "warn")
+            self._close_dialog(win)
+
+        ttk.Button(buttons, text="저장", style="Small.TButton", command=save).grid(row=0, column=0)
+        ttk.Button(buttons, text="취소", style="Small.TButton", command=lambda: self._close_dialog(win)).grid(
+            row=0, column=1, padx=(6, 0)
+        )
+        try:
+            win.grab_set()
+        except Exception:  # pragma: no cover - 스텁
+            pass
+        try:
+            win.wait_window()
+        except Exception:  # pragma: no cover - 스텁
+            pass
+
     def _pick_export_dir(self, variable: object) -> None:
         initial = str(variable.get() or "") or str(export_dir_from(""))
         try:
@@ -9969,6 +10915,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ):
             return
         self.servers.stop_all()
+        self.tunnels.stop_all()
         self._append(
             f"■ 서버 {len(running)}개를 목록에서 정리했습니다"
             + (" (이미 돌고 있던 서버는 그대로 둡니다)" if any(record.external for record in running) else "."),
@@ -10465,6 +11412,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             log_dir=self._server_log_dir(),
             telegram=self._telegram_send,
             firewall=self._firewall_for_server,
+            tunnel_settings=self._tunnel_settings,
         )
         self.jobs.start(key, label, title, runner, mode=mode)
         self._last_runner = runner
@@ -11145,6 +12093,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             except RuntimeError:  # pragma: no cover - 방어용
                 pass
         self.servers.stop_all()
+        self.tunnels.stop_all()
         if self.watcher is not None:
             self._cancel_watch_timer()
             self.watcher.close()
@@ -11199,6 +12148,8 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     console_print(f"tkinter    : {'사용 가능' if TK_AVAILABLE else '없음 (GUI 실행 불가)'}")
     console_print(f"설정 파일  : {resolve_config_path()}")
     console_print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
+    for line in tunnel_summary_lines():  # 외부 터널(Cloudflare) — 토큰 값은 찍지 않는다 (v1.6.9)
+        console_print(line)
     mobile_info_lines()
     config = load_config()
     office_url = normalize_office_url(config.get("office_server_url")) or "미설정 (⚪)"
@@ -11252,6 +12203,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if "--mobile-info" in argv:
         mobile_info_lines()
+        return 0
+    if "--tunnel-info" in argv:
+        make_console_safe()
+        for line in tunnel_summary_lines(config_path=resolve_config_path(Path(__file__).resolve().parent)):
+            console_print(line)
         return 0
     if "--self-test" in argv or "--check" in argv:
         return cli_self_test()

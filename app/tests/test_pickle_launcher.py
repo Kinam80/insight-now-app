@@ -6089,7 +6089,7 @@ class VersionProc:
 
 def test_backend_port_state_uses_health_to_tell_our_server_from_another_program():
     """포트가 열려 있어도 /health 가 200 이면 '우리 서버', 아니면 '다른 프로그램' (v1.6.7)."""
-    assert str(pl.APP_VERSION) == "1.6.8"
+    assert str(pl.APP_VERSION) == "1.6.9"
     assert pl.backend_port_state(8000, listen=lambda _p: False) == pl.BACKEND_PORT_FREE
 
     seen: list[str] = []
@@ -6583,3 +6583,50 @@ def test_export_twice_only_adds_apk_files(tmp_path, monkeypatch):
         "첫번째_20261207_1400.apk",
     ]
     assert all(entry.is_file() for entry in share.iterdir())
+
+
+# ──────────────────────────────────────────────────────────────
+# v1.6.9 — 외부 터널(Cloudflare) 화면 연결
+# ──────────────────────────────────────────────────────────────
+
+
+def test_gui_has_external_tunnel_button(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+
+    assert hasattr(app, "tunnel_button")
+    assert app.tunnels is not None
+    assert app.servers.tunnels is app.tunnels  # 서버를 멈추면 그 터널도 멈춘다
+    app._open_tunnel_settings()  # 창이 열리고 바로 닫힌다 (테스트 스텁)
+
+
+def test_gui_tunnel_settings_reads_token_file_at_server_start(tmp_path, monkeypatch):
+    """.bat 으로 토큰을 넣어도 런처를 다시 켜지 않고 [PC 서버 켜기] 때 바로 잡힌다 (v1.6.9)."""
+    fake_tk.install(monkeypatch, pl)
+    token_file = tmp_path / "tunnel_tokens.json"
+    monkeypatch.setenv("PICKLE_LAUNCHER_TUNNEL_TOKENS", str(token_file))
+
+    config = dict(pl.DEFAULT_CONFIG)
+    config["work_dir"] = str(tmp_path)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    app.repo_var.set(pl.REPO_BY_KEY["ai-novel-st"].display)
+    app._on_repo_change()
+
+    step = pl.Step(
+        kind="serve",
+        title="백엔드 서버 실행",
+        cwd=str(tmp_path / "ai-novel-st"),
+        server_key="k",
+        server_name=pl.REPO_BY_KEY["ai-novel-st"].label,
+        server_port=8000,
+        external_tunnel=True,
+    )
+    assert app._tunnel_settings(step) is None  # 토큰이 없으면 터널 없음
+
+    pl.save_tunnel_token("ai-novel-st", "eyJsecret", "novel.hancum.com", path=token_file)
+    settings = app._tunnel_settings(step)
+    assert settings is not None
+    assert settings.token == "eyJsecret"
+    assert settings.url == "https://novel.hancum.com"
