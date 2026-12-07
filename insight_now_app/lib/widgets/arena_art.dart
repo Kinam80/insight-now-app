@@ -644,7 +644,7 @@ class ArenaFighter extends StatelessWidget {
   }
 }
 
-/// 내 캐릭터 — 방어구에 따라 몸이 바뀌고, 무기는 등 뒤에, 장신구는 머리 위에 보입니다.
+/// 내 캐릭터 — 방어구에 따라 몸이 바뀌고, 캐릭터 카드에서는 무기·장신구 칩이 함께 붙습니다.
 class _HeroSprite extends StatelessWidget {
   const _HeroSprite({
     required this.look,
