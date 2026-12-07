@@ -7868,6 +7868,7 @@ class TunnelProcess:
     log_path: Optional[Path] = None
     last_line: str = ""
     connected: bool = False
+    stopping: bool = False  # 이 실행기가 [■ 중지]로 직접 끝낸 경우 — 오류 경고를 남기지 않는다 (v1.6.9)
     reader: Optional[threading.Thread] = None
 
     @property
@@ -8013,6 +8014,7 @@ class TunnelManager:
             record = self._tunnels.pop(str(key or ""), None)
         if record is None:
             return
+        record.stopping = True
         if record.proc is not None:
             try:
                 kill_tree(record.proc)
@@ -8056,7 +8058,7 @@ class TunnelManager:
             time.sleep(0.4)
         code = record.proc.poll() if record.proc is not None else None
         self._write_log(record, f"■ 외부 터널 종료 (종료 코드 {code})")
-        if code not in (0, None):
+        if code not in (0, None) and not record.stopping:
             self._log(
                 f"⚠ 외부 터널이 종료되었습니다 (종료 코드 {code}) — 터널 토큰·인터넷 연결을 확인해 주세요. "
                 "로컬 서버는 그대로 실행 중입니다.",

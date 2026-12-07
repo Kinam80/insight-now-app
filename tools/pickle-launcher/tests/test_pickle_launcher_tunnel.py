@@ -398,6 +398,9 @@ def test_tunnel_manager_stop_kills_process(tmp_path):
     assert proc.killed is True
     assert manager.get("k") is None
     assert any("외부 터널을 멈췄습니다" in text for text, _ in logs)
+    # 직접 멈춘 것을 '오류(종료 코드 -15)'로 경고하지 않는다
+    time.sleep(0.6)
+    assert not any("종료되었습니다" in text for text, _ in logs)
 
 
 def test_tunnel_manager_reports_unexpected_exit(tmp_path):
