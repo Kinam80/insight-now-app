@@ -151,7 +151,18 @@ def error_note(exc: urllib.error.HTTPError) -> str:
             if isinstance(reason, str) and reason:
                 note += ":" + re.sub(r"[^A-Za-z0-9_]", "", reason)[:40]
                 break
+    # 구글은 `FAILED_PRECONDITION` 같은 코드만으로는 무엇을 해야 하는지 알 수 없어
+    # "API를 켜라"·"지역이 지원되지 않는다" 같은 안내 문장을 함께 줍니다. 그 문장이
+    # 있어야 키 소유자가 콘솔에서 한 번에 고칠 수 있으므로 짧게 보관합니다.
+    message = error.get("message")
+    if isinstance(message, str) and message.strip():
+        note += "|" + _redact(" ".join(message.split()))[:200]
     return note
+
+
+def _redact(text: str) -> str:
+    """진단 문장에 키로 보이는 문자열이 섞여 있어도 그대로 남기지 않습니다."""
+    return re.sub(r"(AQ\.[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{8,})", "<redacted>", text)
 
 
 def post_json(
