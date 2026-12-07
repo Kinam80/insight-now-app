@@ -14,6 +14,7 @@ import '../services/arena_audio.dart';
 import '../services/session.dart';
 import '../widgets/arena_art.dart';
 import '../widgets/arena_daily.dart';
+import '../widgets/arena_sprites.dart';
 import '../widgets/arena_stage.dart';
 import '../widgets/bet_controls.dart';
 
@@ -2061,7 +2062,12 @@ class _ArenaScreenState extends State<ArenaScreen>
             ),
             child: Row(
               children: [
-                Text(nextBoss.emoji, style: const TextStyle(fontSize: 20)),
+                ArenaMonsterSprite(
+                  stage: nextBoss.stage,
+                  height: 36,
+                  width: 36,
+                  showAura: false,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Column(
@@ -2641,7 +2647,13 @@ class _BattleSheetState extends State<BattleSheet> {
     final stats = map['stats'] is Map
         ? Map<String, dynamic>.from(map['stats'] as Map)
         : <String, dynamic>{};
-    return ArenaLook.fromStats(stats, difficulty: map['difficulty']?.toString());
+    // 스테이지 전투의 상대는 그 층의 몬스터·보스 도트로 그립니다.
+    final stage = map['stage'];
+    return ArenaLook.fromStats(
+      stats,
+      difficulty: map['difficulty']?.toString(),
+      monsterStage: stage is num ? stage.toInt() : int.tryParse('$stage'),
+    );
   }
 
   @override
