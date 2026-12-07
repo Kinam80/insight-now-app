@@ -4,9 +4,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 import '../services/session.dart';
 import '../widgets/bet_controls.dart';
 
@@ -73,7 +73,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
   int get _sides => _mode == 'd6' ? 6 : 100;
 
   Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> payload) async {
-    final response = await http
+    final response = await ApiHttp
         .post(
           Uri.parse('${ApiConstants.baseUrl}$path'),
           headers: Session.headers(json: true),
@@ -218,7 +218,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
             headers: Session.headers(json: true),

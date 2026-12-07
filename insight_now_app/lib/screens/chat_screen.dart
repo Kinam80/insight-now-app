@@ -1,6 +1,9 @@
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
+
+import 'package:flutter/material.dart';
+
+import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 
 class ChatScreen extends StatefulWidget {
   @override
@@ -13,7 +16,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   // 서버에서 데이터 가져오기
   Future<void> _fetchMessages() async {
-    final response = await http.get(Uri.parse('https://insight-now-app.onrender.com/chat/messages'));
+    final response = await ApiHttp.get(Uri.parse('${ApiConstants.baseUrl}/chat/messages'));
     if (response.statusCode == 200) {
       setState(() {
         _messages = json.decode(response.body);
@@ -23,8 +26,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   // 메시지 전송
   Future<void> _sendMessage() async {
-    await http.post(
-      Uri.parse('https://insight-now-app.onrender.com/chat/messages'),
+    await ApiHttp.post(
+      Uri.parse('${ApiConstants.baseUrl}/chat/messages'),
       headers: {"Content-Type": "application/json"},
       body: json.encode({"email": "user@test.com", "content": _controller.text}),
     );

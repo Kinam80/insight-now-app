@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +8,7 @@ import '../auth_provider.dart';
 import '../constants/api_constants.dart';
 import '../models/legal_notice.dart';
 import '../screens/legal_info_screen.dart';
+import '../services/api_http.dart';
 import '../services/background_music_controller.dart';
 import '../services/legal_service.dart';
 
@@ -60,7 +60,7 @@ class _SettingsTabState extends State<SettingsTab> {
     }
 
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(Uri.parse('${ApiConstants.baseUrl}/api/automation/status'))
           .timeout(const Duration(seconds: 12));
       if (response.statusCode != 200) {

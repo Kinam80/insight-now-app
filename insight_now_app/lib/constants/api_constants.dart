@@ -1,55 +1,61 @@
+import '../services/server_failover.dart';
+
+/// 앱이 쓰는 API 주소들.
+///
+/// 주소는 더 이상 상수 문자열이 아니라 **지금 살아 있는 서버**를 가리킵니다.
+/// 1순위(사무실 PC `https://api.hancum.com`)가 이 앱의 API를 실제로 제공하면
+/// 그 주소를, 아니면 2순위(Render)를 씁니다. 판단과 전환은
+/// `ServerFailover`가 맡으므로 화면 코드는 이 값을 그대로 쓰면 됩니다.
+///
+/// `--dart-define=API_BASE_URL=https://...`로 주소를 직접 지정하면 자동 전환
+/// 없이 그 주소만 씁니다.
 class ApiConstants {
-  static const String baseUrl = 'https://insight-now-app.onrender.com';
-  static const String wsUrl = 'wss://insight-now-app.onrender.com';
+  static String get baseUrl => ServerFailover.instance.baseUrl;
+  static String get wsUrl => ServerFailover.instance.wsUrl;
 
   // --- 🆕 신규 탭용 API ---
-  static const String newsEndpoint = '$baseUrl/api/news/';
-  static const String etfEndpoint = '$baseUrl/api/etf/list'; // etf/list로 수정
-    static const String marketIndicesEndpoint =
-      '$baseUrl/api/market/indices'; // 추가된 항목
-  static const String marketCryptoEndpoint = '$baseUrl/api/market/crypto';
+  static String get newsEndpoint => '$baseUrl/api/news/';
+  static String get etfEndpoint => '$baseUrl/api/etf/list';
+  static String get marketIndicesEndpoint => '$baseUrl/api/market/indices';
+  static String get marketCryptoEndpoint => '$baseUrl/api/market/crypto';
 
-  static const String govStatsEndpoint = '$baseUrl/api/gov-stats';
+  static String get govStatsEndpoint => '$baseUrl/api/gov-stats';
 
   // --- 인증 API ---
-  static const String loginEndpoint = '$baseUrl/api/auth/login';
-  static const String registerEndpoint = '$baseUrl/api/auth/register';
+  static String get loginEndpoint => '$baseUrl/api/auth/login';
+  static String get registerEndpoint => '$baseUrl/api/auth/register';
 
   // --- 뉴스 관련 ---
-  static const String newsLatestEndpoint = '$baseUrl/api/news/latest';
-  static const String newsDetailEndpoint = '$baseUrl/api/news/';
+  static String get newsLatestEndpoint => '$baseUrl/api/news/latest';
+  static String get newsDetailEndpoint => '$baseUrl/api/news/';
 
   // --- 분석 글 API ---
-  static const String postsEndpoint = '$baseUrl/api/posts/'; // 전체 게시글 API
-  static const String reportsFeedEndpoint =
+  static String get postsEndpoint => '$baseUrl/api/posts/'; // 전체 게시글 API
+  static String get reportsFeedEndpoint =>
       '$baseUrl/api/posts/feed/latest'; // 홈 전용 레포트 피드
 
-  static const String postsDetailEndpoint = '$baseUrl/api/posts/';
-  static const String postsUnlockEndpoint = '$baseUrl/api/posts/'; // + {id}/unlock
-  static const String createPostEndpoint = '$baseUrl/api/posts/admin/create';
+  static String get postsDetailEndpoint => '$baseUrl/api/posts/';
+  static String get postsUnlockEndpoint => '$baseUrl/api/posts/'; // + {id}/unlock
+  static String get createPostEndpoint => '$baseUrl/api/posts/admin/create';
 
   // --- 결제 API ---
-  static const String confirmPaymentEndpoint = '$baseUrl/api/payments/confirm';
-  static const String getPaymentHistoryEndpoint =
+  static String get confirmPaymentEndpoint => '$baseUrl/api/payments/confirm';
+  static String get getPaymentHistoryEndpoint =>
       '$baseUrl/api/payments/my'; // /api 추가
-  static const String entitlementsEndpoint = '$baseUrl/api/payments/entitlements';
-  static const String paymentConfigEndpoint = '$baseUrl/api/payments/config';
+  static String get entitlementsEndpoint => '$baseUrl/api/payments/entitlements';
+  static String get paymentConfigEndpoint => '$baseUrl/api/payments/config';
 
   // --- 법적 고지·확률 공시 (4단계) ---
-  static const String legalNoticesEndpoint =
+  static String get legalNoticesEndpoint =>
       '$baseUrl/api/chat/community/legal/notices';
-  static const String probabilityEndpoint =
+  static String get probabilityEndpoint =>
       '$baseUrl/api/chat/community/legal/probability';
-  static const String gameRulesEndpoint =
-      '$baseUrl/api/chat/community/game/rules';
+  static String get gameRulesEndpoint => '$baseUrl/api/chat/community/game/rules';
 
   // --- 관리자 API ---
-  static const String adminStatsEndpoint =
-      '$baseUrl/api/admin/stats'; // /api 추가
-  static const String adminPostsDetailEndpoint =
-      '$baseUrl/api/admin/posts-detail';
+  static String get adminStatsEndpoint => '$baseUrl/api/admin/stats';
+  static String get adminPostsDetailEndpoint => '$baseUrl/api/admin/posts-detail';
 
   // --- WebSocket ---
-  static const String chatSocket =
-      '$wsUrl/api/ws/chat'; // /api 추가 (라우터 설정 확인 필요)
+  static String get chatSocket => '$wsUrl/api/ws/chat';
 }

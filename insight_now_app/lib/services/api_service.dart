@@ -1,11 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import '../models/market_index.dart';
+
 import '../constants/api_constants.dart';
+import '../models/market_index.dart';
+import 'api_http.dart';
 import 'session.dart';
 
 /// 일일 브리핑 열람(포인트 차감) 결과.
@@ -49,7 +49,7 @@ class ApiService {
   // 1. 시장 지표 데이터 호출
   static Future<List<MarketIndex>> fetchMarketIndices() async {
     try {
-      final response = await http.get(
+      final response = await ApiHttp.get(
         Uri.parse(ApiConstants.marketIndicesEndpoint),
         headers: await _getHeaders(),
       );
@@ -67,7 +67,7 @@ class ApiService {
     // 대표 코인 가격은 서버가 Yahoo Finance에서 자동 갱신합니다.
   static Future<List<MarketIndex>> fetchMarketCrypto() async {
     try {
-      final response = await http.get(
+      final response = await ApiHttp.get(
         Uri.parse(ApiConstants.marketCryptoEndpoint),
         headers: await _getHeaders(),
       );
@@ -85,7 +85,7 @@ class ApiService {
   //    로그인 토큰을 함께 보내면 이미 포인트로 연 글(is_unlocked)까지 표시됩니다.
   static Future<List<dynamic>> fetchDailyReports() async {
     try {
-      final response = await http.get(
+      final response = await ApiHttp.get(
         Uri.parse(ApiConstants.reportsFeedEndpoint),
         headers: Session.headers(),
       );
@@ -105,7 +105,7 @@ class ApiService {
   // 2-1. 리워드 포인트로 브리핑 열기(포인트 차감은 서버 원장에서 처리)
   static Future<UnlockResult> unlockPost(String postId) async {
     try {
-      final response = await http.post(
+      final response = await ApiHttp.post(
         Uri.parse('${ApiConstants.postsUnlockEndpoint}$postId/unlock'),
         headers: Session.headers(),
       );
@@ -160,7 +160,7 @@ class ApiService {
   // 3. 서버에서 게시글 전체 데이터를 가져오는 함수
   static Future<List<dynamic>> fetchPosts() async {
     try {
-      final response = await http.get(
+      final response = await ApiHttp.get(
         Uri.parse(ApiConstants.postsEndpoint),
         headers: await _getHeaders(),
       );

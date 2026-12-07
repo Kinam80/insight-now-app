@@ -2,9 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 import '../services/api_service.dart';
 import '../services/session.dart';
 import '../widgets/briefing_lock_card.dart';
@@ -48,7 +48,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
     try {
       // 로그인 토큰을 보내야 이미 포인트로 연 글의 본문을 받을 수 있습니다.
-      final response = await http.get(url, headers: Session.headers());
+      final response = await ApiHttp.get(url, headers: Session.headers());
       if (!mounted) return;
 
       if (response.statusCode == 200) {

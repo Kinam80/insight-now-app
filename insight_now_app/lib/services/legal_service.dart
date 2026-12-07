@@ -6,11 +6,11 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/api_constants.dart';
 import '../models/legal_notice.dart';
+import 'api_http.dart';
 import 'session.dart';
 
 class LegalService {
@@ -28,7 +28,7 @@ class LegalService {
 
   static Future<LegalNotices> loadNotices() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(ApiConstants.legalNoticesEndpoint),
             headers: const {'Accept': 'application/json'},
@@ -49,7 +49,7 @@ class LegalService {
 
   static Future<LegalNotice?> loadDocument(String docId) async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse('${ApiConstants.legalNoticesEndpoint}/$docId'),
             headers: const {'Accept': 'application/json'},
@@ -71,7 +71,7 @@ class LegalService {
 
   static Future<ProbabilityDisclosure> loadProbability() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(ApiConstants.probabilityEndpoint),
             headers: const {'Accept': 'application/json'},
@@ -92,7 +92,7 @@ class LegalService {
 
   static Future<UserEntitlements?> loadEntitlements() async {
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(
             Uri.parse(ApiConstants.entitlementsEndpoint),
             headers: await _authHeaders(),

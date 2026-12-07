@@ -1,10 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
 import '../screens/detail_screen.dart';
+import '../services/api_http.dart';
 
 class EtfTab extends StatefulWidget {
   const EtfTab({super.key});
@@ -41,7 +41,7 @@ class _EtfTabState extends State<EtfTab> {
     }
 
     try {
-      final response = await http
+      final response = await ApiHttp
           .get(Uri.parse(ApiConstants.etfEndpoint))
           .timeout(const Duration(seconds: 15));
       if (response.statusCode != 200) {

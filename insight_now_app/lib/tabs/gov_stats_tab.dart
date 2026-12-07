@@ -2,9 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 
 class GovStatsTab extends StatefulWidget {
   const GovStatsTab({super.key});
@@ -23,7 +23,7 @@ class _GovStatsTabState extends State<GovStatsTab> {
   }
 
   Future<List<Map<String, dynamic>>> _fetchReports() async {
-    final response = await http
+    final response = await ApiHttp
         .get(Uri.parse(ApiConstants.govStatsEndpoint))
         .timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) {

@@ -4,9 +4,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 import '../services/session.dart';
 import '../widgets/bet_controls.dart';
 import 'oddeven_screen.dart' show DieFace;
@@ -98,7 +98,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     }
     final startedAt = DateTime.now();
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/game/diceduel/play'),
             headers: Session.headers(json: true),
@@ -204,7 +204,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final response = await http
+      final response = await ApiHttp
           .post(
             Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
             headers: Session.headers(json: true),

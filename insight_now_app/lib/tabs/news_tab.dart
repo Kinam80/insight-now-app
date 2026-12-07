@@ -1,10 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/api_constants.dart';
+import '../services/api_http.dart';
 
 class NewsTab extends StatefulWidget {
   const NewsTab({super.key});
@@ -33,7 +33,7 @@ class _NewsTabState extends State<NewsTab> {
     }
 
     try {
-      final response = await http.get(Uri.parse(ApiConstants.newsEndpoint));
+      final response = await ApiHttp.get(Uri.parse(ApiConstants.newsEndpoint));
       if (!mounted) return;
 
       if (response.statusCode != 200) {
