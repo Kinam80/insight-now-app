@@ -49,6 +49,15 @@ def request_password_reset(email: str) -> None:
 # 운영자 계정 기본값. Render 환경변수(ADMIN_EMAILS/ADMIN_EMAIL)로 추가할 수 있습니다.
 DEFAULT_ADMIN_EMAIL = "hancum2@gmail.com"
 
+# 기본 관리자 계정 목록(hancum1·hancum2·hancum3).
+# 환경변수를 설정하지 않아도 이 세 주소는 항상 관리자로 인정됩니다.
+# DEFAULT_ADMIN_EMAIL은 기존 import 경로를 위해 그대로 남겨 둡니다.
+DEFAULT_ADMIN_EMAILS = (
+    "hancum1@gmail.com",
+    "hancum2@gmail.com",
+    "hancum3@gmail.com",
+)
+
 # 환경변수에 흔히 섞여 들어가는 도메인 오타를 바로잡습니다.
 # (이 저장소 커밋 이메일에 gmaim.com 오타가 많아, Render 환경변수에도 같은 오타가
 #  들어가 있으면 관리자 계정이 조용히 관리자 권한을 잃습니다.)
@@ -84,6 +93,7 @@ def admin_emails() -> set[str]:
         os.getenv("ADMIN_EMAILS", ""),
         os.getenv("ADMIN_EMAIL", ""),
         DEFAULT_ADMIN_EMAIL,
+        *DEFAULT_ADMIN_EMAILS,
     ]
     emails: set[str] = set()
     for item in raw:

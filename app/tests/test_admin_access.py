@@ -281,3 +281,34 @@ def test_admin_emails_list_accepts_several_addresses(monkeypatch):
 def test_admin_default_email_is_always_allowed():
     assert auth_service.is_admin_email(ADMIN_EMAIL) is True
     assert "hancum2@gmail.com" in auth_service.admin_emails()
+
+
+def test_default_admin_emails_include_hancum1_and_hancum3(monkeypatch):
+    """환경변수를 비워도 기본 관리자 세 주소가 모두 관리자로 인정되어야 한다."""
+    monkeypatch.delenv("ADMIN_EMAILS", raising=False)
+    monkeypatch.delenv("ADMIN_EMAIL", raising=False)
+
+    emails = auth_service.admin_emails()
+    assert {"hancum1@gmail.com", "hancum2@gmail.com", "hancum3@gmail.com"} <= emails
+    for email in ("hancum1@gmail.com", "HANCUM2@gmail.com", "hancum3@gmail.com"):
+        assert auth_service.is_admin_email(email) is True
+    assert auth_service.is_admin_email("hancum4@gmail.com") is False
+    assert auth_service.is_admin_email("hancum1@gmail.com.evil.test") is False
+
+
+def test_env_admin_emails_do_not_remove_default_admins(monkeypatch):
+    """ADMIN_EMAILS에 다른 주소만 적어도 기본 관리자 권한은 유지된다."""
+    monkeypatch.setenv("ADMIN_EMAILS", "other@example.com")
+
+    assert auth_service.is_admin_email("other@example.com") is True
+    assert auth_service.is_admin_email("hancum1@gmail.com") is True
+    assert auth_service.is_admin_email("hancum3@gmail.com") is True
+
+
+def test_default_admin_emails_constant_has_three_addresses():
+    assert auth_service.DEFAULT_ADMIN_EMAILS == (
+        "hancum1@gmail.com",
+        "hancum2@gmail.com",
+        "hancum3@gmail.com",
+    )
+    assert auth_service.DEFAULT_ADMIN_EMAIL in auth_service.DEFAULT_ADMIN_EMAILS
