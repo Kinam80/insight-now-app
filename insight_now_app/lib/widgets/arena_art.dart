@@ -48,11 +48,43 @@ const List<ArenaItem> arenaItems = <ArenaItem>[
   ArenaItem('accessory_abyss', '심연의 부적', 'accessory', 3),
 ];
 
+/// 서버 `BOSS_DROPS`(arena.py)와 같은 10종 — 보스만 떨어뜨리는 상점 미판매 장비.
+/// [arenaItems]와 분리해 두어 상점 아이콘 테스트(9종)는 그대로 유지됩니다.
+const List<ArenaItem> arenaLootItems = <ArenaItem>[
+  ArenaItem('loot_slime_bulwark', '물타기 갑주', 'armor', 3),
+  ArenaItem('loot_mob_signet', '작전세력의 인장', 'accessory', 3),
+  ArenaItem('loot_short_slash', '공매도 참격검', 'weapon', 3),
+  ArenaItem('loot_hawk_plate', '매파의 골렘 판금', 'armor', 4),
+  ArenaItem('loot_hydra_eye', '히드라의 공포의 눈', 'accessory', 4),
+  ArenaItem('loot_inventory_cannon', '재고폭탄 캐논', 'weapon', 4),
+  ArenaItem('loot_leviathan_heart', '레비아탄의 심장', 'accessory', 5),
+  ArenaItem('loot_margincall_scythe', '마진콜 사신의 낫', 'weapon', 5),
+  ArenaItem('loot_sidecar_exosuit', '타이탄의 외골격', 'armor', 5),
+  ArenaItem('loot_blackswan_sword', '블랙스완 드래곤 소드', 'weapon', 5),
+];
+
 ArenaItem? arenaItemById(String? id) {
   for (final item in arenaItems) {
     if (item.id == id) return item;
   }
+  for (final item in arenaLootItems) {
+    if (item.id == id) return item;
+  }
   return null;
+}
+
+/// 등급 색 — 일반/레어/영웅/신화.
+Color arenaRarityColor(String? rarity) {
+  switch (rarity) {
+    case 'mythic':
+      return _gold;
+    case 'heroic':
+      return _violet;
+    case 'rare':
+      return _blue;
+    default:
+      return _mint;
+  }
 }
 
 Color arenaTierColor(int tier) {
@@ -746,6 +778,9 @@ class _FighterPainter extends CustomPainter {
       'armor_leather' => const TorsoColors(_leather, _leatherDark),
       'armor_chain' => const TorsoColors(_steelDark, Color(0xFF3B4757)),
       'armor_dragon' => const TorsoColors(Color(0xFF6D2A52), Color(0xFF3B1530)),
+      'loot_slime_bulwark' => const TorsoColors(Color(0xFF2F6B4F), Color(0xFF173A2A)),
+      'loot_hawk_plate' => const TorsoColors(Color(0xFF4C3A6B), Color(0xFF241A38)),
+      'loot_sidecar_exosuit' => const TorsoColors(Color(0xFF7A5A1E), Color(0xFF3B2A0C)),
       _ => const TorsoColors(Color(0xFF35405C), Color(0xFF232A3D)),
     };
     final body = RRect.fromRectAndRadius(
@@ -918,6 +953,20 @@ class _FighterPainter extends CustomPainter {
           const Offset(89, 31),
           1.3,
           Paint()..color = _violet.withValues(alpha: 0.9),
+        );
+      case 'loot_short_slash':
+      case 'loot_inventory_cannon':
+      case 'loot_margincall_scythe':
+      case 'loot_blackswan_sword':
+        _drawBlade(
+          canvas,
+          hand: hand,
+          tip: const Offset(93, 25),
+          width: 8,
+          color: _steel,
+          glow: _gold,
+          glowWidth: 13,
+          guard: 7,
         );
       default:
         canvas.drawCircle(hand, 4.2, Paint()..color = _skinShade);
@@ -1098,6 +1147,24 @@ class _FighterPainter extends CustomPainter {
             ..color = _gold,
         );
         canvas.drawCircle(center.translate(2.6, -2.6), 1, Paint()..color = Colors.white);
+      case 'loot_mob_signet':
+        const signet = Offset(58, 72);
+        canvas.drawCircle(signet, 3.6, Paint()..color = _blue.withValues(alpha: 0.85));
+        canvas.drawCircle(
+          signet,
+          3.6,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.3
+            ..color = _gold,
+        );
+      case 'loot_hydra_eye':
+      case 'loot_leviathan_heart':
+        canvas.drawCircle(
+          const Offset(50, 74),
+          3.4,
+          Paint()..color = _violet.withValues(alpha: 0.9),
+        );
       case 'accessory_storm':
         final chain = Paint()
           ..color = const Color(0xFFB9C6D8)
@@ -1250,6 +1317,26 @@ class _ItemIconPainter extends CustomPainter {
         _necklace(canvas);
       case 'accessory_abyss':
         _amulet(canvas);
+      case 'loot_slime_bulwark':
+        _dragonPlate(canvas);
+      case 'loot_mob_signet':
+        _ring(canvas);
+      case 'loot_short_slash':
+        _sword(canvas, const Color(0xFFBFDBFE), const Color(0xFF3B82F6));
+      case 'loot_hawk_plate':
+        _chainMail(canvas);
+      case 'loot_hydra_eye':
+        _amulet(canvas);
+      case 'loot_inventory_cannon':
+        _meteorSword(canvas);
+      case 'loot_leviathan_heart':
+        _amulet(canvas);
+      case 'loot_margincall_scythe':
+        _meteorSword(canvas);
+      case 'loot_sidecar_exosuit':
+        _dragonPlate(canvas);
+      case 'loot_blackswan_sword':
+        _meteorSword(canvas);
       default:
         _sword(canvas, const Color(0xFFE2E8F0), const Color(0xFF94A3B8));
     }

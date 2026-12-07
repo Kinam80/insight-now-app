@@ -123,6 +123,8 @@ class _ArenaScreenState extends State<ArenaScreen>
   int _wager = 10;
   bool _busy = false;
   bool _skipAnimation = false;
+  /// 랭킹 탭 정렬 — `rating`(레이팅) 또는 `power`(전투력).
+  String _leaderboardSort = 'rating';
 
   @override
   void initState() {
@@ -307,7 +309,10 @@ class _ArenaScreenState extends State<ArenaScreen>
   }
 
   Future<void> _loadLeaderboard() async {
-    final body = await _request('GET', '/api/chat/community/arena/leaderboard');
+    final body = await _request(
+      'GET',
+      '/api/chat/community/arena/leaderboard?sort=$_leaderboardSort',
+    );
     if (!mounted) return;
     setState(() {
       _standings = body['standings'] is List ? body['standings'] as List : const [];
@@ -479,10 +484,13 @@ class _ArenaScreenState extends State<ArenaScreen>
       await _showChipShortage(price: cost, name: name, title: '강화 비용 부족');
       return;
     }
+    final level = _int(item['enhance_level']);
+    final breakRate = _double(item['break_rate']);
+    final safe = item['enhance_safe'] != false;
     final confirmed = await _confirm(
-      title: '$name +${_int(item['enhance_level']) + 1} 도전',
-      message: '$cost칩을 사용합니다. 성공 확률 ${(rate * 100).toStringAsFixed(0)}% · '
-          '실패해도 레벨은 유지됩니다.',
+      title: '$name +${level + 1} 도전',
+      message: '$cost칩을 사용합니다. 성공 확률 ${(rate * 100).toStringAsFixed(0)}%\n'
+          '${safe ? '실패해도 레벨은 유지됩니다(+3까지 안전).' : '⚠️ +4부터 강화 실패 시 장비가 파괴될 수 있습니다.\n이번 도전 파괴 확률 ${(breakRate * 100).toStringAsFixed(1)}% · 파괴되면 파편(칩)만 남습니다.'}',
       action: '도전',
     );
     if (confirmed != true) return;
@@ -511,10 +519,12 @@ class _ArenaScreenState extends State<ArenaScreen>
         await _showEnhanceResult(
           itemName: (body['item_name'] ?? item['name']).toString(),
           success: success,
+          broke: body['broke'] == true,
           fromLevel: _int(body['from_level']),
           toLevel: _int(body['to_level']),
           rate: _double(body['success_rate']),
           spent: _int(body['spent_chips']),
+          fragments: _int(body['fragments']),
           duplicate: body['duplicate'] == true,
         );
       }
@@ -919,13 +929,22 @@ class _ArenaScreenState extends State<ArenaScreen>
   Future<void> _showEnhanceResult({
     required String itemName,
     required bool success,
+    required bool broke,
     required int fromLevel,
     required int toLevel,
     required double rate,
     required int spent,
+    required int fragments,
     required bool duplicate,
   }) {
     final color = success ? _mint : _rose;
+    final headline = duplicate
+        ? '이미 처리된 요청입니다'
+        : success
+        ? '강화 성공!'
+        : broke
+        ? '💥 장비 파괴!'
+        : '강화 실패';
     return showDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -940,32 +959,43 @@ class _ArenaScreenState extends State<ArenaScreen>
             decoration: BoxDecoration(
               color: const Color(0xFF10233B),
               borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: color.withValues(alpha: 0.5)),
+              border: Border.all(color: color.withValues(alpha: broke ? 0.85 : 0.5)),
+              boxShadow: broke
+                  ? [
+                      BoxShadow(
+                        color: _rose.withValues(alpha: 0.35),
+                        blurRadius: 26,
+                        spreadRadius: 2,
+                      ),
+                    ]
+                  : null,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  success ? Icons.auto_awesome_rounded : Icons.broken_image_rounded,
+                  success
+                      ? Icons.auto_awesome_rounded
+                      : broke
+                      ? Icons.local_fire_department_rounded
+                      : Icons.broken_image_rounded,
                   color: color,
-                  size: 54,
+                  size: broke ? 62 : 54,
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  duplicate
-                      ? '이미 처리된 요청입니다'
-                      : success
-                      ? '강화 성공!'
-                      : '강화 실패',
+                  headline,
                   style: TextStyle(
                     color: color,
-                    fontSize: 20,
+                    fontSize: broke ? 23 : 20,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '$itemName  +$fromLevel → +$toLevel',
+                  broke
+                      ? '$itemName +$fromLevel → 산산조각'
+                      : '$itemName  +$fromLevel → +$toLevel',
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 15,
@@ -978,9 +1008,19 @@ class _ArenaScreenState extends State<ArenaScreen>
                   style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 const SizedBox(height: 4),
-                const Text(
-                  '실패해도 강화 레벨은 내려가지 않습니다.',
-                  style: TextStyle(color: Colors.white38, fontSize: 10),
+                Text(
+                  broke
+                      ? '장비가 영구 소멸했습니다. 파편 $fragments칩만 돌려받았습니다.\n'
+                          '신화 장비였다면 서버 보유 수량이 1 줄어 다른 사람의 드롭 기회가 열렸습니다.'
+                      : success
+                      ? '다음 단계 강화도 도전해 보세요.'
+                      : '+4부터는 실패 시 장비가 파괴될 수 있습니다.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: broke ? _rose.withValues(alpha: 0.9) : Colors.white38,
+                    fontSize: 10.5,
+                    height: 1.5,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 SizedBox(
@@ -994,7 +1034,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                       ),
                     ),
                     child: Text(
-                      '확인',
+                      broke ? '파편 확인' : '확인',
                       style: TextStyle(color: color, fontWeight: FontWeight.w800),
                     ),
                   ),
@@ -1373,6 +1413,23 @@ class _ArenaScreenState extends State<ArenaScreen>
                       '${_tierName(rating)} · 레이팅 $rating',
                       style: const TextStyle(color: _gold, fontSize: 12, fontWeight: FontWeight.w700),
                     ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Text(
+                          '⚡ 전투력 ${_int(character['combat_power'])}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (_mapOrNull(character['aura']) != null) ...[
+                          const SizedBox(width: 8),
+                          _auraBadge(_mapOrNull(character['aura'])),
+                        ],
+                      ],
+                    ),
                     const SizedBox(height: 2),
                     Text(
                       '닉네임 ${_str(character['nickname'])}',
@@ -1495,6 +1552,8 @@ class _ArenaScreenState extends State<ArenaScreen>
         : row['kind'] == 'pvp'
         ? 'PvP'
         : 'AI';
+    final loot = _mapOrNull(row['loot']);
+    final lootMessage = loot != null && loot['occurred'] == true ? _str(loot['message']) : '';
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -1502,7 +1561,10 @@ class _ArenaScreenState extends State<ArenaScreen>
         color: Colors.white.withValues(alpha: 0.035),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -1533,6 +1595,20 @@ class _ArenaScreenState extends State<ArenaScreen>
             '${_int(row['rating_after'])}',
             style: const TextStyle(color: Colors.white38, fontSize: 10),
           ),
+          ],
+        ),
+          if (lootMessage.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 2, top: 5),
+              child: Text(
+                lootMessage,
+                style: TextStyle(
+                  color: _str(loot?['direction']) == 'lost' ? _rose : _mint,
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -1845,7 +1921,8 @@ class _ArenaScreenState extends State<ArenaScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${_str(opponent['name'])}  ${_int(opponent['rating'])}',
+                  '${_str(opponent['name'])}  ${_int(opponent['rating'])}'
+                  '${_mapOrNull(opponent['aura']) == null ? '' : "  ${_str(_mapOrNull(opponent['aura'])?['emoji'])}${_str(_mapOrNull(opponent['aura'])?['label'])}"}',
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 12.5,
@@ -1853,6 +1930,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                   ),
                 ),
                 Text(
+                  '⚡${_int(opponent['combat_power'])} · '
                   '승률 ${(_double(opponent['win_rate'])).toStringAsFixed(0)}% · '
                   '내 예상 ${(chance * 100).toStringAsFixed(0)}% · '
                   '오늘 $used/$limit',
@@ -1860,6 +1938,20 @@ class _ArenaScreenState extends State<ArenaScreen>
                 ),
               ],
             ),
+          ),
+          TextButton(
+            onPressed: () => _inspect(
+              _str(opponent['nickname']).isNotEmpty
+                  ? _str(opponent['nickname'])
+                  : _str(opponent['name']),
+            ),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white54,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('구경', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700)),
           ),
           SizedBox(
             height: 32,
@@ -1908,6 +2000,7 @@ class _ArenaScreenState extends State<ArenaScreen>
     }
     final current = ArenaStageInfo.fromJson(dashboard['current']);
     final nextBoss = ArenaStageInfo.fromJson(dashboard['next_boss']);
+    final nextBossDrop = _mapOrNull(_mapOrNull(dashboard['next_boss'])?['boss_drop']);
     final zones = ArenaZone.listFrom(dashboard['zones']);
     final highest = _int(dashboard['highest_cleared_stage']);
     final maxDesigned = _int(dashboard['max_designed_stage'], 100);
@@ -1986,6 +2079,18 @@ class _ArenaScreenState extends State<ArenaScreen>
                         '${nextBoss.zoneName} · ${nextBoss.statsLine}',
                         style: const TextStyle(color: Colors.white38, fontSize: 9.5),
                       ),
+                      if (nextBossDrop != null)
+                        Text(
+                          '👑 드롭 ${_str(nextBossDrop['emoji'])} ${_str(nextBossDrop['name'])} '
+                          '${(_double(nextBossDrop['chance']) * 100).toStringAsFixed(0)}% · '
+                          '남은 서버 수량 '
+                          '${_int(_mapOrNull(nextBossDrop['supply'])?['remaining'])}/'
+                          '${_int(_mapOrNull(nextBossDrop['supply'])?['cap'])}',
+                          style: TextStyle(
+                            color: arenaRarityColor(_str(nextBossDrop['rarity'])),
+                            fontSize: 9,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -2029,7 +2134,8 @@ class _ArenaScreenState extends State<ArenaScreen>
   // --- 랭킹 탭 ---
 
   Widget _rankTab() {
-    final myKey = _str(_character?['account_key']);
+    final myNickname = _str(_character?['nickname']);
+    final byPower = _leaderboardSort == 'power';
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
@@ -2037,8 +2143,10 @@ class _ArenaScreenState extends State<ArenaScreen>
           children: [
             Expanded(
               child: _sectionTitle(
-                '아레나 랭킹',
-                '${_standings.length}명 · 레이팅 순',
+                byPower ? '전투력 랭킹' : '아레나 랭킹',
+                byPower
+                    ? '${_standings.length}명 · 전투력 순'
+                    : '${_standings.length}명 · 레이팅 순',
               ),
             ),
             IconButton(
@@ -2047,75 +2155,180 @@ class _ArenaScreenState extends State<ArenaScreen>
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            _rankSortChip('레이팅 순', 'rating'),
+            const SizedBox(width: 6),
+            _rankSortChip('⚡ 전투력 순', 'power'),
+          ],
+        ),
+        const SizedBox(height: 10),
         if (_standings.isEmpty)
           _emptyCard('아직 랭킹이 없습니다. 첫 대전으로 순위를 만들어 보세요.')
         else
           ..._standings.map((raw) {
             final row = Map<String, dynamic>.from(raw as Map);
             final rank = _int(row['rank']);
-            final mine = _str(row['key']) == myKey;
-            return Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-              decoration: BoxDecoration(
-                color: mine
-                    ? _gold.withValues(alpha: 0.12)
-                    : Colors.white.withValues(alpha: 0.035),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: mine ? _gold.withValues(alpha: 0.45) : Colors.transparent,
-                ),
+            final mine = _str(row['nickname']) == myNickname && myNickname.isNotEmpty;
+            final aura = _mapOrNull(row['aura']);
+            return InkWell(
+              onTap: () => _inspect(
+                _str(row['nickname']).isNotEmpty
+                    ? _str(row['nickname'])
+                    : _str(row['name']),
               ),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 34,
-                    child: Text(
-                      rank <= 3 ? ['🥇', '🥈', '🥉'][rank - 1] : '$rank',
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                decoration: BoxDecoration(
+                  color: mine
+                      ? _gold.withValues(alpha: 0.12)
+                      : Colors.white.withValues(alpha: 0.035),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: aura != null
+                        ? arenaRarityColor(_str(aura['id']))
+                            .withValues(alpha: aura['id'] == 'mythic' ? 0.6 : 0.32)
+                        : (mine ? _gold.withValues(alpha: 0.45) : Colors.transparent),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 34,
+                      child: Text(
+                        rank <= 3 ? ['🥇', '🥈', '🥉'][rank - 1] : '$rank',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${_str(row['name'])}${mine ? ' (나)' : ''}'
+                            '${aura == null ? '' : '  ${_str(aura['emoji'])}${_str(aura['label'])}'}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            '${_int(row['wins'])}승 ${_int(row['losses'])}패 · '
+                            '⚡${_int(row['combat_power'])}',
+                            style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${_int(row['rating'])}',
                       style: const TextStyle(
-                        color: Colors.white70,
+                        color: _gold,
                         fontSize: 13,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '${_str(row['name'])}${mine ? ' (나)' : ''}',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '${_int(row['wins'])}승 ${_int(row['losses'])}패',
-                    style: const TextStyle(color: Colors.white38, fontSize: 10),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '${_int(row['rating'])}',
-                    style: const TextStyle(
-                      color: _gold,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ],
+                    const SizedBox(width: 4),
+                    const Icon(Icons.visibility_rounded, size: 14, color: Colors.white24),
+                  ],
+                ),
               ),
             );
           }),
         const SizedBox(height: 12),
         const Text(
-          '레이팅은 PvP 승·패에 따라 Elo 방식으로 변합니다. AI 대전은 레이팅을 '
-          '조금씩만 움직입니다.',
+          '레이팅은 PvP 승·패에 따라 Elo 방식으로 변합니다. 전투력은 기본 스탯 + '
+          '장착 장비 + 강화를 합산한 값입니다. 랭커를 탭하면 착용 장비를 구경할 수 있습니다.',
           textAlign: TextAlign.center,
           style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
         ),
       ],
+    );
+  }
+
+  Widget _rankSortChip(String label, String value) {
+    final selected = _leaderboardSort == value;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: _busy
+            ? null
+            : () {
+                if (_leaderboardSort == value) return;
+                setState(() => _leaderboardSort = value);
+                unawaited(_run(_loadLeaderboard));
+              },
+        child: Container(
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? _gold.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.04),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? _gold.withValues(alpha: 0.55) : Colors.white12,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? _gold : Colors.white54,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 랭킹·상대 목록에서 한 사람의 착용 장비를 구경합니다(서버가 개인정보를 빼고 보냅니다).
+  Future<void> _inspect(String nickname) async {
+    final target = nickname.trim();
+    if (target.isEmpty || _busy) return;
+    if (target == _str(_character?['nickname'])) {
+      _toast('내 캐릭터입니다. [캐릭터] 탭에서 확인할 수 있어요.');
+      return;
+    }
+    await _run(() async {
+      final body = await _request(
+        'GET',
+        '/api/chat/community/arena/inspect/${Uri.encodeComponent(target)}',
+      );
+      final profile = _mapOrNull(body['profile']);
+      if (profile == null || !mounted) {
+        _toast('장비 정보를 불러오지 못했습니다.', error: true);
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => ArenaInspectDialog(profile: profile),
+      );
+    });
+  }
+
+  Widget _auraBadge(Map<String, dynamic>? aura) {
+    if (aura == null) return const SizedBox.shrink();
+    final color = arenaRarityColor(_str(aura['id']));
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Text(
+        '${_str(aura['emoji'])} ${_str(aura['label'])} 오라',
+        style: TextStyle(color: color, fontSize: 9.5, fontWeight: FontWeight.w900),
+      ),
     );
   }
 
@@ -2310,11 +2523,27 @@ class _BattleSheetState extends State<BattleSheet> {
   late final List<dynamic> _log;
   late final int _playerMax;
   late final int _opponentMax;
+  Map<String, dynamic>? _bossDrop;
+  Map<String, dynamic>? _loot;
+
+  static int _int(dynamic value, [int fallback = 0]) => _ArenaScreenState._int(value, fallback);
+  static double _double(dynamic value, [double fallback = 0]) =>
+      _ArenaScreenState._double(value, fallback);
+  static String _str(dynamic value) => _ArenaScreenState._str(value);
+  static Map<String, dynamic>? _mapOrNull(dynamic value) => value is Map
+      ? Map<String, dynamic>.from(value)
+      : null;
 
   @override
   void initState() {
     super.initState();
     _log = widget.battle['log'] is List ? widget.battle['log'] as List : const [];
+    _bossDrop = widget.battle['drop'] is Map
+        ? Map<String, dynamic>.from(widget.battle['drop'] as Map)
+        : null;
+    _loot = widget.battle['loot'] is Map
+        ? Map<String, dynamic>.from(widget.battle['loot'] as Map)
+        : null;
     _playerMax = math.max(1, _ArenaScreenState._int(widget.battle['player_max_hp'], 1));
     _opponentMax =
         math.max(1, _ArenaScreenState._int(widget.battle['opponent_max_hp'], 1));
@@ -2559,6 +2788,14 @@ class _BattleSheetState extends State<BattleSheet> {
                     _doubleBlock(),
                   ],
                 ],
+                if (_bossDrop != null) ...[
+                  const SizedBox(height: 10),
+                  _bossDropBlock(_bossDrop!),
+                ],
+                if (_loot != null && _loot!['occurred'] == true) ...[
+                  const SizedBox(height: 10),
+                  _lootBlock(_loot!),
+                ],
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
@@ -2580,6 +2817,123 @@ class _BattleSheetState extends State<BattleSheet> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// 보스 드롭 결과 — 등급 색카드로 이름·능력치·남은 서버 수량을 보여 줍니다.
+  Widget _bossDropBlock(Map<String, dynamic> drop) {
+    final dropped = drop['dropped'] == true;
+    final rarity = _mapOrNull(drop['rarity']);
+    final color = arenaRarityColor(_str(rarity?['id']));
+    final item = _mapOrNull(drop['item']);
+    final supply = _mapOrNull(drop['supply']) ?? <String, dynamic>{};
+    final remaining = supply['remaining'];
+    final stats = item != null && item['stats'] is Map
+        ? Map<String, dynamic>.from(item['stats'] as Map)
+        : <String, dynamic>{};
+    final statsLine = stats.entries
+        .map((entry) => '${_ArenaScreenState._statLabels[entry.key] ?? entry.key} +${_int(entry.value)}')
+        .join(' · ');
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: dropped ? 0.12 : 0.05),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: dropped ? 0.6 : 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(dropped ? '🎁' : '👑', style: const TextStyle(fontSize: 15)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  dropped
+                      ? '보스 드롭 · ${_str(item?['name'])}'
+                      : '보스 드롭 판정',
+                  style: TextStyle(
+                    color: dropped ? color : Colors.white70,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              if (rarity != null)
+                Text(
+                  '${_str(rarity['emoji'])} ${_str(rarity['label'])}',
+                  style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w900),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _str(drop['message']),
+            style: const TextStyle(color: Colors.white70, fontSize: 10.5, height: 1.45),
+          ),
+          if (dropped && statsLine.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              statsLine,
+              style: const TextStyle(color: Colors.white54, fontSize: 10),
+            ),
+          ],
+          if (remaining != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '서버 남은 수량 ${_int(supply['remaining'])}/${_int(supply['cap'])} · '
+              '드롭 확률 ${(_double(drop['chance']) * 100).toStringAsFixed(0)}%',
+              style: TextStyle(color: color.withValues(alpha: 0.85), fontSize: 9.5),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// PvP 약탈 결과 — 누가 무엇을 가져갔는지 선명하게.
+  Widget _lootBlock(Map<String, dynamic> loot) {
+    final lost = _str(loot['direction']) == 'lost';
+    final item = _mapOrNull(loot['item']) ?? <String, dynamic>{};
+    final color = lost ? _rose : _mint;
+    final level = _int(item['enhance_level']);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.55)),
+      ),
+      child: Row(
+        children: [
+          Text(lost ? '💥' : '⚔️', style: const TextStyle(fontSize: 18)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _str(loot['message']),
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                    height: 1.35,
+                  ),
+                ),
+                Text(
+                  '${_str(item['slot_label'])} · ${_str(item['rarity'] == 'mythic' ? '신화' : item['rarity'] == 'heroic' ? '영웅' : item['rarity'] == 'rare' ? '레어' : '일반')}'
+                  '${level > 0 ? ' · +$level' : ''}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2730,6 +3084,237 @@ class _BattleSheetState extends State<BattleSheet> {
           style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.4),
         ),
       ],
+    );
+  }
+}
+
+/// 랭킹·PvP 상대 목록에서 한 사람을 눌렀을 때 보여 주는 '착용 장비 구경' 팝업.
+///
+/// 서버(`GET /api/chat/community/arena/inspect/{nickname}`)가 닉네임·전투력·
+/// 레이팅·착용 장비(이름·등급·강화 수치)만 보내므로 이 팝업에는 개인정보가 없습니다.
+class ArenaInspectDialog extends StatelessWidget {
+  const ArenaInspectDialog({super.key, required this.profile});
+
+  final Map<String, dynamic> profile;
+
+  static const _gold = Color(0xFFF6C85F);
+
+  static int _int(dynamic value, [int fallback = 0]) => _ArenaScreenState._int(value, fallback);
+  static String _str(dynamic value) => _ArenaScreenState._str(value);
+
+  @override
+  Widget build(BuildContext context) {
+    final aura = profile['aura'] is Map
+        ? Map<String, dynamic>.from(profile['aura'] as Map)
+        : null;
+    final auraColor = arenaRarityColor(aura?['id']?.toString());
+    final equipped = profile['equipped'] is List
+        ? (profile['equipped'] as List)
+            .whereType<Map>()
+            .map((entry) => Map<String, dynamic>.from(entry))
+            .toList()
+        : <Map<String, dynamic>>[];
+    final slots = <String, String>{'weapon': '무기', 'armor': '방어구', 'accessory': '장신구'};
+    if (profile['slots'] is Map) {
+      for (final entry in (profile['slots'] as Map).entries) {
+        slots['${entry.key}'] = '${entry.value}';
+      }
+    }
+    final bySlot = <String, Map<String, dynamic>>{
+      for (final entry in equipped) _str(entry['slot']): entry,
+    };
+    final isMe = profile['is_me'] == true;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
+        decoration: BoxDecoration(
+          color: const Color(0xFF10233B),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: (aura != null ? auraColor : Colors.white24).withValues(alpha: 0.6),
+          ),
+          boxShadow: aura != null
+              ? [
+                  BoxShadow(
+                    color: auraColor.withValues(alpha: 0.28),
+                    blurRadius: 26,
+                    spreadRadius: 1,
+                  ),
+                ]
+              : null,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${_str(profile['nickname'])}${isMe ? ' (나)' : ''}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      Text(
+                        '${_int(profile['rating'])} 레이팅 · '
+                        '${_int(profile['wins'])}승 ${_int(profile['losses'])}패',
+                        style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '⚡ ${_int(profile['combat_power'])}',
+                      style: const TextStyle(
+                        color: _gold,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const Text(
+                      '전투력',
+                      style: TextStyle(color: Colors.white38, fontSize: 9),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            if (aura != null) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: auraColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: auraColor.withValues(alpha: 0.55)),
+                    ),
+                    child: Text(
+                      '${_str(aura['emoji'])} ${_str(aura['label'])} 오라 · ${_str(aura['item_name'])}',
+                      style: TextStyle(
+                        color: auraColor,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            for (final entry in slots.entries) ...[
+              _slotRow(entry.key, entry.value, bySlot[entry.key]),
+              const SizedBox(height: 6),
+            ],
+            const SizedBox(height: 4),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton(
+                onPressed: () => Navigator.pop(context),
+                style: TextButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.06),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text(
+                  '닫기',
+                  style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _slotRow(String slot, String label, Map<String, dynamic>? item) {
+    if (item == null) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.03),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Text(label, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+            const Spacer(),
+            const Text(
+              '착용 없음',
+              style: TextStyle(color: Colors.white24, fontSize: 10.5),
+            ),
+          ],
+        ),
+      );
+    }
+    final rarity = _str(item['rarity']);
+    final color = arenaRarityColor(rarity);
+    final level = _int(item['enhance_level']);
+    final stats = item['stats'] is Map
+        ? Map<String, dynamic>.from(item['stats'] as Map)
+        : <String, dynamic>{};
+    final statsLine = stats.entries
+        .map((entry) => '${_ArenaScreenState._statLabels[entry.key] ?? entry.key} +${_int(entry.value)}')
+        .join(' · ');
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          ArenaItemIcon(itemId: _str(item['item_id']), size: 32, tier: _int(item['tier'], 1)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '${_str(item['name'])}${level > 0 ? ' +$level' : ''}',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '${_str(item['emoji'])} ${_str(item['label'])}',
+                      style: TextStyle(color: color.withValues(alpha: 0.85), fontSize: 8.5),
+                    ),
+                  ],
+                ),
+                Text(
+                  '$label · $statsLine',
+                  style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
