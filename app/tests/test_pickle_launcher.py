@@ -6089,7 +6089,7 @@ class VersionProc:
 
 def test_backend_port_state_uses_health_to_tell_our_server_from_another_program():
     """포트가 열려 있어도 /health 가 200 이면 '우리 서버', 아니면 '다른 프로그램' (v1.6.7)."""
-    assert str(pl.APP_VERSION) == "1.6.13"
+    assert str(pl.APP_VERSION) == "1.6.14"
     assert pl.backend_port_state(8000, listen=lambda _p: False) == pl.BACKEND_PORT_FREE
 
     seen: list[str] = []

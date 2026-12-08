@@ -1,7 +1,9 @@
-"""pickle-launcher v1.6.13 — 폰 리모콘에서 만든 APK 파일을 바로 내려받는 테스트.
+"""pickle-launcher v1.6.14 — 폰 리모콘에서 만든 APK 파일을 바로 내려받고, 앱당 최신 1개만 남기는 테스트.
 
 검증 범위
-- [📦 공유용 APK] 결과를 런처 상태(config.json)에 남기는지 (경로·파일명·크기·시각·프로젝트명)
+- [📦 APK 파일 만들기] 결과를 런처 상태(config.json)에 남기는지 (경로·파일명·크기·시각·프로젝트명)
+- v1.6.14 — 새 APK 를 저장하면 **같은 앱의 예전 `.apk` 만** 지우고(다른 앱·사용자 파일은 그대로),
+  상태 기록도 앱당 최신 1개만 남기는지
 - 상태에 적힌 `.apk` 만 내려보내는지 (임의 경로·경로 조작 `../` 불가)
 - `GET /api/export-apk/download` — PIN 로그인 필요(401), 기록 없음/파일 없음(404),
   `application/vnd.android.package-archive` + `Content-Disposition: attachment` 로 **실제 파일** 전송
@@ -108,8 +110,8 @@ def free_port() -> int:
 # ──────────────────────────────────────────────────────────────
 
 
-def test_version_is_1_6_12():
-    assert pl.APP_VERSION == "1.6.13"
+def test_version_is_1_6_14():
+    assert pl.APP_VERSION == "1.6.14"
 
 
 def test_record_exported_apk_keeps_path_name_size_time_project(tmp_path):
@@ -190,6 +192,145 @@ def test_content_disposition_keeps_korean_filename(tmp_path):
     assert "filename*=UTF-8''" in header
     assert "%EC%9D%B8%EC%82%AC%EC%9D%B4%ED%8A%B8" in header  # 인사이트
     assert '"' in header.split(";")[1]
+
+
+# ──────────────────────────────────────────────────────────────
+# 1-1. 앱당 최신 APK 1개만 — 예전 APK 자동 정리 (v1.6.14)
+# ──────────────────────────────────────────────────────────────
+
+
+def test_apk_export_base_strips_timestamp():
+    assert pl.apk_export_base("AI_소설_스튜디오_20261208_1532.apk") == "AI_소설_스튜디오"
+    assert pl.apk_export_base("AI_소설_스튜디오_20261208_1532_2.apk") == "AI_소설_스튜디오"
+    assert pl.apk_export_base("인사이트_나우_20261208_1030.APK") == "인사이트_나우"
+    assert pl.apk_export_base("앱_2_20261208_1532.apk") == "앱_2"
+    # 런처가 만든 모양이 아니면 확장자만 뗀 이름 그대로 (사용자가 직접 넣은 파일)
+    assert pl.apk_export_base("myapp.apk") == "myapp"
+    assert pl.apk_export_base("AI_소설_스튜디오.apk") == "AI_소설_스튜디오"
+
+
+def test_prune_older_apks_keeps_only_latest_per_app(tmp_path):
+    old1 = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1507.apk", size=1024)
+    old2 = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1532.apk", size=1024)
+    new = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1601.apk", size=2048)
+    other = make_apk(tmp_path, "인사이트_나우_20261208_1030.apk", size=1024)
+    manual = make_apk(tmp_path, "myapp.apk", size=512)
+    memo = tmp_path / "메모.txt"
+    memo.write_text("건드리지 마세요", encoding="utf-8")
+
+    removed = pl.prune_older_apks(tmp_path, new)
+
+    assert sorted(item.name for item in removed) == sorted([old1.name, old2.name])
+    assert new.is_file()  # 방금 만든 파일은 그대로
+    assert other.is_file()  # 다른 프로젝트 APK 는 그대로
+    assert manual.is_file()  # 사용자가 직접 넣은 APK 는 그대로
+    assert memo.is_file()
+    left = sorted(item.name for item in tmp_path.iterdir() if item.suffix.lower() == ".apk")
+    assert left == sorted([new.name, other.name, manual.name])
+
+
+def test_prune_older_apks_leaves_user_file_named_like_app(tmp_path):
+    """이름이 앱 이름과 같아도 타임스탬프가 없으면(런처가 만든 모양이 아니면) 지우지 않는다."""
+    new = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1601.apk", size=2048)
+    kept = make_apk(tmp_path, "AI_소설_스튜디오.apk", size=1024)
+    stamped = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1507.apk", size=1024)
+
+    removed = pl.prune_older_apks(tmp_path, new, base="AI_소설_스튜디오")
+
+    assert [item.name for item in removed] == [stamped.name]
+    assert kept.is_file() and new.is_file()
+
+
+def test_prune_older_apks_without_folder_or_base(tmp_path):
+    new = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1601.apk")
+    assert pl.prune_older_apks(tmp_path / "없는폴더", new) == []
+    missing = tmp_path / "없는파일.apk"
+    assert pl.prune_older_apks(tmp_path, missing) == []
+
+
+def test_export_step_cleans_previous_apk_of_same_app(tmp_path, monkeypatch):
+    """[📦 APK 파일 만들기] 단계가 실제로 예전 APK 를 지우고 로그·기록을 남기는지."""
+    monkeypatch.setattr(pl, "reveal_in_folder", lambda path: None)
+    source = tmp_path / "build" / "app-release.apk"
+    source.parent.mkdir()
+    source.write_bytes(b"PK\x03\x04 build")
+    folder = tmp_path / "out"
+    folder.mkdir()
+    old = make_apk(folder, "AI_소설_스튜디오_20261208_1507.apk", size=1024)
+    other = make_apk(folder, "인사이트_나우_20261208_1030.apk", size=1024)
+    events: list[tuple[str, object]] = []
+    runner = pl.TaskRunner([], tmp_path, events.append, job_label="AI 소설 스튜디오")
+    step = pl.Step(
+        kind="export",
+        title="AI 소설 스튜디오",
+        args=[str(source)],
+        export_dir=str(folder),
+        export_name="AI_소설_스튜디오_20261208_1601.apk",
+    )
+
+    runner._run_export(step)
+
+    left = sorted(item.name for item in folder.iterdir())
+    assert left == ["AI_소설_스튜디오_20261208_1601.apk", "인사이트_나우_20261208_1030.apk"]
+    assert not old.exists() and other.is_file()
+    exported = [payload for kind, payload in events if kind == "apk_exported"]
+    assert exported, "폰 리모콘이 내려받을 수 있게 apk_exported 를 알려야 한다"
+    assert Path(exported[0][0]).name == "AI_소설_스튜디오_20261208_1601.apk"
+    logs = [str(payload[0]) for kind, payload in events if kind == "log"]
+    assert any("정리" in line for line in logs)
+
+
+def test_record_exported_apk_keeps_one_record_per_app(tmp_path):
+    config = make_config()
+    old = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1507.apk", size=1024)
+    other = make_apk(tmp_path, "인사이트_나우_20261208_1030.apk", size=1024)
+    new = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1532.apk", size=2048)
+    pl.record_exported_apk(config, old, "AI 소설 스튜디오", when=1_800_000_000)
+    pl.record_exported_apk(config, other, "인사이트 나우", when=1_800_000_100)
+    pl.record_exported_apk(config, new, "AI 소설 스튜디오", when=1_800_000_200)
+
+    names = [item["name"] for item in config["export_apk_history"]]
+    assert names == [new.name, other.name]
+    assert [record["name"] for record in pl.exported_apk_records(config)] == [new.name, other.name]
+
+
+def test_exported_apk_records_hides_legacy_duplicates(tmp_path):
+    """v1.6.13 이하가 남긴 상태에 같은 앱 기록이 쌓여 있어도 최신 1개만 보여 준다."""
+    old = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1507.apk", size=1024)
+    new = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1532.apk", size=2048)
+    other = make_apk(tmp_path, "인사이트_나우_20261208_1030.apk", size=1024)
+    records = [
+        pl.export_apk_record(new, "AI 소설 스튜디오", when=1_800_000_200),
+        pl.export_apk_record(old, "AI 소설 스튜디오", when=1_800_000_000),
+        pl.export_apk_record(other, "인사이트 나우", when=1_800_000_100),
+    ]
+    config = make_config(last_export_apk=dict(records[0]), export_apk_history=records)
+
+    shown = pl.exported_apk_records(config)
+
+    assert [item["name"] for item in shown] == [new.name, other.name]
+    # 목록의 번호(index)로 내려받으면 최신 파일이 온다
+    assert pl.pick_exported_apk(shown, "0") == new
+    assert pl.pick_exported_apk(shown, "1") == other
+    assert pl.pick_exported_apk(shown, old.name) is None  # 정리된 예전 파일은 열리지 않는다
+
+
+def test_gui_export_drops_previous_apk_of_same_app(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    old = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1507.apk", size=1024)
+    new = make_apk(tmp_path, "AI_소설_스튜디오_20261208_1532.apk", size=2048)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), make_config(work_dir=str(tmp_path)), tmp_path / "config.json")
+
+    app.queue.put(("apk_exported", (str(old), str(tmp_path), "AI 소설 스튜디오")))
+    app._drain_queue()
+    app.queue.put(("apk_exported", (str(new), str(tmp_path), "AI 소설 스튜디오")))
+    app._drain_queue()
+
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert [item["name"] for item in saved["export_apk_history"]] == [new.name]
+    snapshot = app.mobile_snapshot("100.64.0.9")
+    assert [item["name"] for item in snapshot["export"]["items"]] == [new.name]
+    assert snapshot["export"]["latest"]["name"] == new.name
 
 
 # ──────────────────────────────────────────────────────────────
@@ -412,3 +553,11 @@ def test_mobile_html_has_direct_download_card():
         "1.6.11",
     ):
         assert needle in html
+
+
+def test_mobile_html_says_one_latest_apk_per_app():
+    html = pl.mobile_html()
+
+    assert "앱마다 최신 1개만" in html
+    assert "예전 APK 는 자동 정리" in html
+    assert "ready.slice(0, 6)" in html

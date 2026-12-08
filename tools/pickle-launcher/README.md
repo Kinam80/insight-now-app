@@ -20,11 +20,13 @@ v1.6.10 부터는 **텔레그램 봇 토큰만 넣으면 chat_id 를 스스로 �
 v1.6.11 부터는 **[📦 공유용 APK] 가 끝나면 폰 리모콘 카드에서 [⬇️ 내 폰으로 바로 다운받기] 한 번으로 `.apk` 를 내려받습니다** — USB·메신저·텔레그램을 거치지 않고, 텔레그램 봇 토큰도 필요 없습니다.
 v1.6.12 는 **폰 리모콘 [연결] 먹통 핫픽스**입니다 — 폰 화면 HTML 안의 안내 문구 한 줄에 백슬래시가 하나만 들어가(파이썬이 `\n` 을 **진짜 줄바꿈**으로 바꿔 버림) `<script>` 전체가 `SyntaxError: Unterminated string literal` 로 죽어, PIN 을 넣고 **[연결]** 을 눌러도 아무 일이 없었습니다. 그 줄을 `\\n` 으로 고치고, **렌더링한 `<script>` 를 JavaScript 로 어휘 분석·파싱하는 테스트**(`tests/test_pickle_launcher_mobile_html.py`)를 넣어 같은 실수가 다시 들어오면 pytest 가 막습니다.
 v1.6.13 은 **버튼 이름을 헷갈리지 않게 바꾼 버전**입니다 — PC 화면과 폰 리모콘 모두 **[📱 폰 설치] → [🔌 USB 폰 설치]**(집 PC에 USB로 꽂힌 공기계를 설치하는 버튼), **[📦 공유 APK] → [📦 APK 파일 만들기]**(APK 를 만들어 텔레그램 전송·폰 바로 받기)로 통일하고, 안내 문구에 나오는 버튼 이름도 모두 새 이름으로 맞췄습니다.
+v1.6.14 는 **APK 가 쌓이지 않는 버전**입니다 — [📦 APK 파일 만들기] 로 새 APK 를 저장하면 **같은 앱(프로젝트)의 예전 `.apk` 를 저장 폴더에서 자동으로 지워 앱당 최신 1개만** 남기고, 폰 리모콘의 [📦 APK 파일 만들기 — 내 폰으로 바로 받기] 목록도 앱마다 최신 1개만 보입니다. 다른 프로젝트 APK·사용자가 직접 넣은 파일은 건드리지 않습니다.
 v1.6.7 부터는 **[🖥️ PC 서버 켜기]를 두 번 눌러도 `WinError 10048` 로 죽지 않습니다** — ① 그 포트에 이미 서버가 떠 있으면(`/health` 200) **새로 켜지 않고 그 서버를 그대로 쓰고**, 다른 프로그램이 잡고 있으면 **분명히 알려 주고 멈춥니다**. ② USB 로 폰이 붙어 있으면 **`adb reverse tcp:8000 tcp:8000` 을 자동으로** 걸어 폰 앱에서 `http://127.0.0.1:8000` 으로도 붙습니다. ③ `--self-test`·`--check`·`--mobile-info` 가 **한글 윈도우 콘솔(cp949)** 에서 기호 때문에 죽지 않습니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.6.13**
+- 현재 버전: **v1.6.14**
+  - v1.6.14: **앱당 최신 APK 1개만 유지 — 예전 APK 자동 정리** — ① [📦 APK 파일 만들기] 가 새 APK 를 저장 폴더에 복사한 **직후**, 같은 폴더에서 **같은 앱(파일 이름의 앱이름)으로 된 예전 `.apk`** 를 지웁니다(`prune_older_apks`). 지우는 대상은 이름이 `앱이름_YYYYMMDD_HHMM.apk`(같은 분 재빌드의 `_2` 포함) 모양이면서 앱이름까지 같은 파일뿐이고, **다른 프로젝트의 APK·사용자가 직접 넣은 파일(`myapp.apk`, `메모.txt` 등)은 그대로** 둡니다. 방금 만든 파일은 절대 지우지 않으며, 지우지 못한 파일이 있어도 빌드·저장은 그대로 성공합니다. ② 로그에 `🧹 같은 앱의 예전 APK 2개를 정리했습니다 — …` 가 남습니다. ③ 상태(`config.json` 의 `export_apk_history`)도 **앱마다 최신 1개**만 남기고, 예전 버전이 남긴 중복 기록이 있어도 폰 리모콘 목록은 앱당 최신 1개만 보여 줍니다. ④ 폰 리모콘 카드는 최근 3개 대신 **앱마다 최신 1개(최대 6개)** 를 보여 주고, 안내에 `앱(프로젝트)마다 최신 APK 1개만 보입니다 — 새로 만들면 예전 APK 는 자동으로 정리됩니다` 가 나옵니다. ⑤ PC 화면의 APK 안내 줄에도 `앱당 최신 1개만` 이 표시됩니다. ⑥ 자동 정리 단위 테스트(`test_prune_older_apks_*`·`test_export_step_cleans_previous_apk_of_same_app`·`test_record_exported_apk_keeps_one_record_per_app`·`test_exported_apk_records_hides_legacy_duplicates`)를 추가했습니다.
   - v1.6.13: **버튼 명칭 직관화 — [🔌 USB 폰 설치] · [📦 APK 파일 만들기]** — ① PC 화면과 폰 리모콘(`MOBILE_HTML_TEMPLATE`) 양쪽에서 **[📱 폰 설치] → [🔌 USB 폰 설치]**, **[📦 공유 APK] → [📦 APK 파일 만들기]** 로 이름을 바꿨습니다. 폰 리모콘의 [📱 폰 설치] 는 USB가 꽂혀 있지 않으면 그냥 APK 만 만들고 끝나서 '폰에 설치'라는 이름이 오해를 만들었기 때문입니다. ② 프로젝트 카드 칩(`PROJECT_MODE_LABELS`)·작업 제목(`ACTION_TITLES`)·동작 라벨(`MOBILE_ACTION_LABELS`) 도 같은 이름으로 맞췄습니다. ③ 안내 문구에 나오는 `[📦 공유용 APK 만들기]`·`[📦 공유 APK]` 언급도 `[📦 APK 파일 만들기]` 로 통일했습니다(폰 리모콘 텔레그램 카드·APK 카드·404 안내 포함). ④ 동작·API 는 v1.6.12 와 같습니다(이름만 바뀜).
   - v1.6.12: **폰 리모콘 [연결] 먹통 핫픽스** — ① 원인: `MOBILE_HTML_TEMPLATE` 은 raw 문자열이 아닌 일반 `"""` 문자열이라, `window.confirm("런처를 다시 시작할까요?\n\n돌고 …")` 처럼 `\n` 을 **백슬래시 하나**로 적으면 렌더링된 HTML 에서 **진짜 줄바꿈**이 되고, 그 줄바꿈이 JavaScript 문자열 리터럴 안에 들어가 `SyntaxError: Unterminated string literal` 이 됩니다. ② 그러면 `<script>` 전체가 파싱되지 않아 `$("loginBtn").onclick = login;` 같은 등록이 하나도 실행되지 않고, PIN 을 넣고 **[연결]** 을 눌러도 아무 반응이 없습니다(폰 리모콘 전체 먹통). ③ 그 줄을 `\\n\\n` 으로 고쳤고, 폰 화면 HTML 을 **실제로 렌더링한 뒤 `<script>` 를 뽑아** JavaScript 어휘 분석(문자열 리터럴 안 날 줄바꿈·닫히지 않은 문자열·괄호 짝)으로 검사하고, esprima 또는 node 가 있으면 **실제 JS 파서**로도 파싱하는 테스트를 추가했습니다 — 앞으로 같은 실수가 들어오면 `pytest` 가 머지 전에 막습니다. ④ 폰 화면의 동작·API 는 v1.6.11 과 같습니다(문구 한 줄만 다름).
   - v1.6.11: **폰 리모콘에서 공유 APK 바로 다운로드** — ① [📦 공유용 APK 만들기] 가 성공하면 런처가 마지막 APK 의 **경로·파일명·크기·시각·프로젝트명**을 상태(`config.json` 의 `last_export_apk`, 최근 10개는 `export_apk_history`)에 적습니다. ② PIN 로그인한 폰 리모콘의 **[📦 공유 APK]** 카드에 **`[⬇️ 내 폰으로 바로 다운받기 (파일명 · 크기)]`** 버튼이 생기고, 누르면 `GET /api/export-apk/download` 가 `Content-Type: application/vnd.android.package-archive` · `Content-Disposition: attachment` 로 **실제 `.apk` 를 스트리밍**합니다(50MB 라도 메모리에 통째로 올리지 않음). ③ **런처가 직접 기록한 `.apk` 만** 내보냅니다 — 요청의 `?index=`·`?name=` 은 목록에서 항목을 고르는 데만 쓰고 경로로 쓰지 않으므로 `../` 경로 조작이 불가능하며, 파일이 지워졌으면 404. ④ 로그인하지 않은 요청은 401, 목록 응답에는 PC 의 전체 경로를 담지 않습니다. ⑤ 쿠키가 막힌 브라우저에서는 자동으로 Bearer 토큰으로 받아 저장합니다.
@@ -350,7 +352,7 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
 | 내 프로젝트 → 🔄 **최신 받기** | 그 프로젝트만 `git pull --ff-only` |
 | 🌐 **PC 웹** | 개발 서버를 켜고 **[실행 중인 서버]** 에 올립니다 |
 | 🔌 **USB 폰 설치** | APK 빌드 → **USB로 연결된 공기계**에 설치 (USB 없이 만들려면 아래 [📦 APK 파일 만들기]) |
-| 📦 **APK 파일 만들기** → ⬇️ **내 폰으로 바로 다운받기** | PC 에서 APK 빌드 → 끝나면 **이 폰에 바로 다운로드** (텔레그램·USB 불필요, v1.6.11) |
+| 📦 **APK 파일 만들기** → ⬇️ **내 폰으로 바로 다운받기** | PC 에서 APK 빌드 → 끝나면 **이 폰에 바로 다운로드** (텔레그램·USB 불필요, v1.6.11) · 목록은 **앱마다 최신 1개** (v1.6.14) |
 | **실행 중인 서버** → 📱 **폰에서 열기** | 그 서버를 폰 브라우저 새 탭으로 엽니다 (Tailscale 주소 + 서버 포트) |
 | ■ **서버 중지** | 그 서버 하나만 멈춥니다 |
 | **자동 감시 켜기/끄기** | GitHub 새 커밋 자동 배포 on/off |
@@ -657,7 +659,7 @@ Cloudflare 의 **이름 있는 터널(Named Tunnel)** 을 서버와 함께 켭�
 
 ---
 
-## 11. APK 파일 만들기 · 텔레그램 · 폰 바로 받기 (v1.6.4 · v1.6.11)
+## 11. APK 파일 만들기 · 텔레그램 · 폰 바로 받기 (v1.6.4 · v1.6.11 · v1.6.14)
 
 폰을 USB 로 연결하지 않아도 **APK 파일 하나**를 만들어 폴더에 내보냅니다. 카카오톡·메일·USB 로 보내 폰에서 설치하면 됩니다.
 
@@ -666,8 +668,20 @@ Cloudflare 의 **이름 있는 터널(Named Tunnel)** 을 서버와 함께 켭�
 2. 빌드가 끝나면 **바탕화면**(또는 설정한 폴더)에 **`프로젝트명_YYYYMMDD_HHMM.apk`** 로 복사합니다
    - 예) `AI_소설_스튜디오_20261206_2310.apk`
    - 같은 분에 두 번 만들면 `…_2.apk` 로 비켜 저장합니다 (덮어쓰지 않음)
+   - **같은 앱의 예전 `.apk` 는 자동으로 지웁니다** (v1.6.14) → 폴더에는 **앱마다 최신 1개**만 남습니다
 3. 탐색기에서 **그 파일을 선택한 채로** 폴더를 열어 줍니다
 4. **[⚙ 내보내기 설정]** — 저장 폴더를 바꾸고, 텔레그램 전송을 켜고 끕니다
+
+### 앱당 최신 APK 1개만 — 예전 APK 자동 정리 (v1.6.14)
+
+같은 앱을 여러 번 빌드해도 저장 폴더와 폰 리모콘 목록이 지저분해지지 않습니다.
+
+- 새 APK 복사가 **끝난 뒤**, 저장 폴더에서 **같은 앱 이름으로 된 예전 `.apk`** 를 지웁니다.
+  - 지우는 것: `AI_소설_스튜디오_20261208_1507.apk`, `AI_소설_스튜디오_20261208_1532.apk` → 새로 만든 `AI_소설_스튜디오_20261208_1601.apk` 만 남김
+  - 로그: `🧹 같은 앱의 예전 APK 2개를 정리했습니다 — AI_소설_스튜디오_20261208_1507.apk, …`
+- **건드리지 않는 것** — 다른 프로젝트의 APK(`인사이트_나우_…apk`), 사용자가 직접 넣은 파일(`myapp.apk`·`메모.txt`), 런처가 만든 모양이 아닌 이름(타임스탬프 없음).
+- 지우지 못한 파일(실행 중·권한)이 있어도 **빌드·저장은 성공**하고, 그 파일만 남습니다.
+- 폰 리모콘 목록도 **앱마다 최신 1개**만 보여 줍니다 (예전 버전이 남긴 중복 기록도 자동으로 가려 줌).
 
 ### 폰으로 바로 받기 — 텔레그램 없이 (v1.6.11)
 
@@ -679,7 +693,7 @@ Cloudflare 의 **이름 있는 터널(Named Tunnel)** 을 서버와 함께 켭�
 버튼이 생깁니다. 누르면 폰 브라우저가 `.apk` 를 그대로 내려받고, 파일을 열어 설치하면 끝입니다 — USB·메신저·텔레그램을 거치지 않습니다.
 
 - **순서** — PC 에서 (또는 **폰 리모콘 프로젝트 카드의 [📦 APK 파일 만들기]** 로) 빌드 → 끝나면 카드가 2.5초 안에 새로 고쳐지며 버튼이 나타납니다.
-- 최근 것부터 **3개**까지 버튼이 보입니다 (내부 기록은 10개까지 남습니다).
+- **앱마다 최신 1개**만 보입니다 (최대 6개). 새로 만들면 PC 가 예전 APK 파일과 기록을 정리하므로, 목록에는 앱(프로젝트)마다 가장 최근 APK 하나씩만 남습니다 (v1.6.14).
 - **이 실행기가 직접 기록한 `.apk` 만** 내려보냅니다 — 주소에 `../` 같은 경로를 넣어도 기록에 없는 파일은 절대 열리지 않고 404 로 끝납니다. 기록은 있는데 파일이 지워졌으면 404 와 함께 다시 빌드하라는 안내가 나옵니다.
 - **PIN 로그인(세션)이 필요합니다** — 로그인하지 않은 요청은 401 로 거절합니다.
 - 쿠키가 막힌 브라우저(사생활 보호·앱 내 브라우저)에서는 자동으로 Bearer 토큰으로 받아 저장합니다.
@@ -798,6 +812,7 @@ pip install playwright && playwright install chromium
 10. **사무실 서버 모니터링 (v1.6.0)** — `OfficeMonitor`(주기 확인·백그라운드 스레드·상태 스냅샷) · `office_state_from_health`(🟢/🟡/🔴 판정) · `http_json_request` · `OfficeHeartbeatReceiver`(하트비트 수신) · `normalize_office_url`/`office_heartbeat_url`
 11. **화면** — `LauncherApp` (tkinter). 오른쪽은 `_build_right_panel`(1줄 요약 + `ttk.Notebook` 3탭), 창 크기는 `fit_window_size` / `fit_window_geometry`(화면 밖으로 나가지 않게) · `_ensure_log_visible`(뜨고 나서 로그 높이 확인) 가 맡습니다. 스크롤 목록은 `_make_scroll_area` / `_sync_canvas_width`(캔버스 폭에 안쪽 프레임 폭을 맞춤) · 카드 버튼은 `CARD_BUTTON_TEXTS` / `CARD_DELETE_BUTTON_WIDTH` + `Card.TButton` 스타일(v1.6.2) 이 맡습니다.
 13. **로컬 백엔드 · 서버별 로그 · APK 내보내기 (v1.6.4)** — `detect_backend`/`BackendPlan`(`backend/main.py`·`start_server.bat` 인식, 포트·uvicorn 대상 파싱) · `build_backend_steps`(`Step.skip_if_file` 로 `.venv` 재설치 생략, `Step.phone_hint` 로 폰 주소 안내) · `LogTabs`/`LogTab`(탭별 500줄 링버퍼, `chip_text` ●/○) · `ServerManager.logs`(서버 출력을 자기 탭에만) · `apk_export_name`/`copy_apk_to`/`reveal_in_folder` · `telegram_send_document`(stdlib multipart `sendDocument`, 50MB 제한) · `firewall_command`/`allow_firewall_rule`(netsh · UAC)
+    - **앱당 최신 APK 1개 (v1.6.14)** — `apk_export_base`(파일 이름에서 앱이름만 뽑기) · `prune_older_apks`(같은 앱의 예전 `.apk` 만 지움) · `record_exported_apk`/`exported_apk_records`(앱마다 최신 1개만 기록·표시)
 12. **Flutter 앱 폴더 찾기 (v1.6.3)** — `looks_like_flutter_app`(pubspec.yaml + android/) · `find_flutter_project`(루트 → 1단계 하위 폴더) · `flutter_project_in_repo` · `can_try_android` / `android_ready`. 직접 입력 저장소는 `Step.cwd_from_repo` 로 **실행 시점에** 폴더를 찾고, APK 경로는 `APK_PLACEHOLDER`(`{apk}`) 로 두어 `TaskRunner._step_cwd` / `Step.resolved_args` 가 실제 경로로 바꿉니다.
 
 윈도우 명령줄 인용은 `windows_command_line` / `wrap_batch_command` 가 한 곳에서 맡습니다.
