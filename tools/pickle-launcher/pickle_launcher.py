@@ -12469,7 +12469,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             messagebox.showinfo(
                 APP_NAME,
                 f"'{spec.label}' 은(는) 안드로이드 APK 를 만드는 프로젝트가 아닙니다.\n"
-                "Flutter 앱(인사이트 나우 앱 · AI 소설 스튜디오)에서만 [📦 공유용 APK 만들기]를 쓸 수 있습니다.",
+                "Flutter 앱(인사이트 나우 앱 · AI 소설 스튜디오)에서만 [📦 APK 파일 만들기]를 쓸 수 있습니다.",
                 parent=self.root,
             )
             return
