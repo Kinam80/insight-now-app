@@ -90,7 +90,19 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   void _onAuthChanged() {
-    if (mounted) _loadIdentity();
+    if (!mounted) return;
+    _loadIdentity();
+    if (_isLoggedIn) {
+      // 로그인하면 라운지 WebSocket을 토큰과 함께 새로 연결합니다.
+      _connectLiveLounge();
+    } else {
+      _heartbeatTimer?.cancel();
+      _liveSubscription?.cancel();
+      _liveChannel?.sink.close();
+      _liveChannel = null;
+      _liveSubscription = null;
+      if (_liveConnected) setState(() => _liveConnected = false);
+    }
   }
 
   @override
@@ -465,6 +477,13 @@ class _CommunityTabState extends State<CommunityTab>
     _heartbeatTimer?.cancel();
     _liveSubscription?.cancel();
     _liveChannel?.sink.close();
+    if (!_isLoggedIn) {
+      // 게스트는 라운지 WebSocket을 열지 않습니다(서버가 토큰 없으면 4401로 닫음).
+      _liveChannel = null;
+      _liveSubscription = null;
+      if (mounted && _liveConnected) setState(() => _liveConnected = false);
+      return;
+    }
     try {
       final channel = WebSocketChannel.connect(_liveSocketUri);
       _liveChannel = channel;
@@ -543,11 +562,12 @@ class _CommunityTabState extends State<CommunityTab>
   void _handleLiveDisconnect() {
     _heartbeatTimer?.cancel();
     if (mounted) setState(() => _liveConnected = false);
-    _scheduleReconnect();
+    // 게스트는 재연결을 시도하지 않습니다(열어도 서버가 4401로 닫습니다).
+    if (_isLoggedIn) _scheduleReconnect();
   }
 
   void _scheduleReconnect() {
-    if (!mounted) return;
+    if (!mounted || !_isLoggedIn) return;
     Timer(const Duration(seconds: 4), () {
       if (mounted && !_liveConnected) _connectLiveLounge();
     });
@@ -945,7 +965,7 @@ class _CommunityTabState extends State<CommunityTab>
                   ],
                 ),
               ),
-              _liveStateBadge(),
+              _liveStateBadge(loggedIn),
             ],
           ),
           const SizedBox(height: 12),
@@ -1012,10 +1032,12 @@ class _CommunityTabState extends State<CommunityTab>
           SizedBox(
             height: 150,
             child: _liveMessages.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
-                      '지금 라운지의 첫 대화를 시작해 보세요.',
-                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                      loggedIn
+                          ? '지금 라운지의 첫 대화를 시작해 보세요.'
+                          : '로그인하면 실시간 대화를 함께 볼 수 있습니다.',
+                      style: const TextStyle(color: Colors.white54, fontSize: 12),
                     ),
                   )
                 : ListView.separated(
@@ -1076,7 +1098,24 @@ class _CommunityTabState extends State<CommunityTab>
     );
   }
 
-  Widget _liveStateBadge() {
+  Widget _liveStateBadge(bool loggedIn) {
+    if (!loggedIn) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: _gold.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: const Text(
+          '🔑 로그인 필요',
+          style: TextStyle(
+            color: _gold,
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      );
+    }
     final label = _liveConnected ? 'LIVE $_onlineCount명' : '연결 중';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
