@@ -12,6 +12,7 @@ import '../screens/login_screen.dart';
 import '../services/api_http.dart';
 import '../services/background_music_controller.dart';
 import '../services/legal_service.dart';
+import '../theme/app_theme.dart';
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key});
@@ -61,9 +62,9 @@ class _SettingsTabState extends State<SettingsTab> {
     }
 
     try {
-      final response = await ApiHttp
-          .get(Uri.parse('${ApiConstants.baseUrl}/api/automation/status'))
-          .timeout(const Duration(seconds: 12));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/automation/status'),
+      ).timeout(const Duration(seconds: 12));
       if (response.statusCode != 200) {
         throw Exception('상태 조회 실패');
       }
@@ -117,9 +118,9 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _login() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-    );
+    await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
     if (!mounted) return;
     if (context.read<AuthProvider>().isAuthenticated) {
       await _loadEntitlements();
@@ -135,11 +136,11 @@ class _SettingsTabState extends State<SettingsTab> {
     return await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            backgroundColor: const Color(0xFF172A45),
-            title: Text(title, style: const TextStyle(color: Colors.white)),
+            backgroundColor: AppColors.surface,
+            title: Text(title, style: const TextStyle(color: AppColors.ink)),
             content: Text(
               message,
-              style: const TextStyle(color: Colors.white70),
+              style: const TextStyle(color: AppColors.ink2),
             ),
             actions: [
               TextButton(
@@ -149,9 +150,9 @@ class _SettingsTabState extends State<SettingsTab> {
               FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: destructive
-                      ? const Color(0xFFE76F51)
-                      : const Color(0xFF4FD1C5),
-                  foregroundColor: const Color(0xFF071523),
+                      ? AppColors.danger
+                      : AppColors.teal,
+                  foregroundColor: AppColors.bg,
                 ),
                 onPressed: () => Navigator.pop(dialogContext, true),
                 child: Text(confirmLabel),
@@ -169,10 +170,10 @@ class _SettingsTabState extends State<SettingsTab> {
     final musicOn = music?.enabled ?? false;
     final musicReady = music?.ready ?? false;
     return Scaffold(
-      backgroundColor: const Color(0xFF081426),
+      backgroundColor: AppColors.bg,
       body: SafeArea(
         child: RefreshIndicator(
-          color: const Color(0xFF4FD1C5),
+          color: AppColors.teal,
           onRefresh: () async {
             await _loadAutomationStatus();
             await _loadEntitlements();
@@ -189,7 +190,7 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 10),
               _buildActionTile(
                 icon: Icons.refresh_rounded,
-                iconColor: const Color(0xFF4FD1C5),
+                iconColor: AppColors.teal,
                 title: '데이터 상태 새로고침',
                 subtitle: '뉴스 · ETF · 정부 보고서 자동화 상태를 다시 확인합니다.',
                 onTap: _isRefreshing ? null : _loadAutomationStatus,
@@ -199,12 +200,12 @@ class _SettingsTabState extends State<SettingsTab> {
                         height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: Color(0xFF4FD1C5),
+                          color: AppColors.teal,
                         ),
                       )
                     : const Icon(
                         Icons.chevron_right_rounded,
-                        color: Color(0xFF8CA8C1),
+                        color: AppColors.ink2,
                       ),
               ),
               const SizedBox(height: 22),
@@ -218,17 +219,13 @@ class _SettingsTabState extends State<SettingsTab> {
                 icon: musicOn
                     ? Icons.volume_up_rounded
                     : Icons.volume_off_rounded,
-                iconColor: musicOn
-                    ? const Color(0xFFFFD166)
-                    : const Color(0xFF8CA8C1),
+                iconColor: musicOn ? AppColors.amber : AppColors.ink2,
                 title: '클래식 배경음',
-                subtitle: musicOn
-                    ? '잔잔한 클래식 앰비언트가 재생 중입니다.'
-                    : '배경음이 꺼져 있습니다.',
+                subtitle: musicOn ? '잔잔한 클래식 앰비언트가 재생 중입니다.' : '배경음이 꺼져 있습니다.',
                 onTap: musicReady ? music!.toggle : null,
                 trailing: Switch.adaptive(
                   value: musicOn,
-                  activeTrackColor: const Color(0xFFFFD166),
+                  activeTrackColor: AppColors.amber,
                   onChanged: musicReady ? music!.setEnabled : null,
                 ),
               ),
@@ -238,7 +235,7 @@ class _SettingsTabState extends State<SettingsTab> {
               if (loggedIn)
                 _buildActionTile(
                   icon: Icons.logout_rounded,
-                  iconColor: const Color(0xFFE76F51),
+                  iconColor: AppColors.danger,
                   title: '로그아웃',
                   subtitle: '이 기기의 로그인 세션을 안전하게 종료합니다.',
                   onTap: _logout,
@@ -246,7 +243,7 @@ class _SettingsTabState extends State<SettingsTab> {
               else
                 _buildActionTile(
                   icon: Icons.key_rounded,
-                  iconColor: const Color(0xFFFFD166),
+                  iconColor: AppColors.amber,
                   title: '🔑 로그인 / 회원가입',
                   subtitle: '포인트 적립·게임 칩을 쓰려면 로그인해 주세요.',
                   onTap: _login,
@@ -256,7 +253,7 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 8),
               _buildActionTile(
                 icon: Icons.tune_rounded,
-                iconColor: const Color(0xFFFFD166),
+                iconColor: AppColors.amber,
                 title: '화면 설정 초기화',
                 subtitle: '저장된 학습·화면 설정을 기본값으로 되돌립니다.',
                 onTap: _clearLocalSettings,
@@ -266,7 +263,7 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 8),
               _buildActionTile(
                 icon: Icons.policy_rounded,
-                iconColor: const Color(0xFF7DD3FC),
+                iconColor: AppColors.sky,
                 title: '이용약관 · 개인정보처리방침',
                 subtitle: '서비스 이용 조건과 개인정보 처리 방법을 확인합니다.',
                 onTap: () => _openLegal(),
@@ -274,7 +271,7 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 10),
               _buildActionTile(
                 icon: Icons.gavel_rounded,
-                iconColor: const Color(0xFFFFD166),
+                iconColor: AppColors.amber,
                 title: '금융투자 면책 고지',
                 subtitle: 'AI 리포트·뉴스는 투자 권유가 아닙니다.',
                 onTap: () => _openLegal(initialIndex: 1),
@@ -282,7 +279,7 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 10),
               _buildActionTile(
                 icon: Icons.casino_rounded,
-                iconColor: const Color(0xFFC084FC),
+                iconColor: AppColors.violet,
                 title: '아케이드 확률 · 환수율 공시',
                 subtitle: '게임 칩은 환전 불가 재화 · 게임 7종 배당표',
                 onTap: () => _openLegal(initialIndex: 3),
@@ -303,7 +300,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   '데이터는 자동 수집되며, 투자 판단의 책임은 사용자에게 있습니다.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: Color(0xFF7189A1),
+                    color: AppColors.ink3,
                     fontSize: 11,
                     height: 1.5,
                   ),
@@ -321,7 +318,7 @@ class _SettingsTabState extends State<SettingsTab> {
     if (entitlements == null) {
       return _buildActionTile(
         icon: Icons.workspace_premium_rounded,
-        iconColor: const Color(0xFF8CA8C1),
+        iconColor: AppColors.ink2,
         title: _entitlementsLoading ? '이용권한 확인 중…' : '이용권한을 불러오지 못했습니다',
         subtitle: _entitlementsLoading
             ? '프리미엄·광고 제거 상태를 확인하고 있습니다.'
@@ -333,21 +330,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 height: 18,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: Color(0xFF4FD1C5),
+                  color: AppColors.teal,
                 ),
               )
-            : const Icon(Icons.refresh_rounded, color: Color(0xFF8CA8C1)),
+            : const Icon(Icons.refresh_rounded, color: AppColors.ink2),
       );
     }
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF11223A),
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFFFD166).withValues(alpha: 0.25),
-        ),
+        border: Border.all(color: AppColors.amber.withValues(alpha: 0.25)),
       ),
       child: Column(
         children: [
@@ -359,27 +354,25 @@ class _SettingsTabState extends State<SettingsTab> {
                 : '무료 이용자',
             healthy: entitlements.isPremium,
           ),
-          const Divider(height: 22, color: Colors.white12),
+          const Divider(height: 22, color: AppColors.border),
           _statusRow(
             Icons.block_rounded,
             '광고',
             entitlements.adFreeActive ? '광고 제거 적용' : '배너·보상형 광고 표시',
             healthy: entitlements.adFreeActive,
           ),
-          const Divider(height: 22, color: Colors.white12),
+          const Divider(height: 22, color: AppColors.border),
           _statusRow(
             Icons.payments_rounded,
             '결제 모드',
-            entitlements.isTestPayment
-                ? '테스트 결제 · 실제 승인 없음'
-                : '실결제 연결됨',
+            entitlements.isTestPayment ? '테스트 결제 · 실제 승인 없음' : '실결제 연결됨',
             healthy: !entitlements.isTestPayment,
           ),
           if (entitlements.adFreeUntil != null) ...[
             const SizedBox(height: 10),
             Text(
               '광고 제거 만료: ${_formatDateTime(entitlements.adFreeUntil!)}',
-              style: const TextStyle(color: Color(0xFF9CB4CC), fontSize: 10),
+              style: const TextStyle(color: AppColors.ink2, fontSize: 10),
             ),
           ],
         ],
@@ -401,14 +394,12 @@ class _SettingsTabState extends State<SettingsTab> {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF163A58), Color(0xFF10233B)],
+          colors: [AppColors.surface, AppColors.surface],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: const Color(0xFF7DD3FC).withValues(alpha: 0.22),
-        ),
+        border: Border.all(color: AppColors.sky.withValues(alpha: 0.22)),
       ),
       child: const Row(
         children: [
@@ -417,7 +408,7 @@ class _SettingsTabState extends State<SettingsTab> {
             backgroundColor: Color(0x284FD1C5),
             child: Icon(
               Icons.settings_rounded,
-              color: Color(0xFF7DECE2),
+              color: AppColors.teal,
               size: 28,
             ),
           ),
@@ -429,7 +420,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 Text(
                   '환경설정',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 21,
                     fontWeight: FontWeight.w900,
                   ),
@@ -437,7 +428,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 SizedBox(height: 4),
                 Text(
                   '자동화 상태와 내 기기 설정을 관리하세요.',
-                  style: TextStyle(color: Color(0xFFB4C8DC), fontSize: 12),
+                  style: TextStyle(color: AppColors.ink2, fontSize: 12),
                 ),
               ],
             ),
@@ -453,7 +444,7 @@ class _SettingsTabState extends State<SettingsTab> {
       child: Text(
         title,
         style: const TextStyle(
-          color: Color(0xFF8CA8C1),
+          color: AppColors.ink2,
           fontSize: 12,
           fontWeight: FontWeight.w800,
         ),
@@ -465,7 +456,7 @@ class _SettingsTabState extends State<SettingsTab> {
     if (_statusError != null) {
       return _buildActionTile(
         icon: Icons.cloud_off_rounded,
-        iconColor: const Color(0xFFE76F51),
+        iconColor: AppColors.danger,
         title: '자동화 상태 확인 필요',
         subtitle: _statusError!,
         onTap: _loadAutomationStatus,
@@ -478,16 +469,16 @@ class _SettingsTabState extends State<SettingsTab> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF11223A),
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+        border: Border.all(color: AppColors.ink.withValues(alpha: 0.07)),
       ),
       child: Column(
         children: [
           _statusRow(Icons.newspaper_rounded, '뉴스', _jobText(news, '2시간 주기')),
-          const Divider(height: 22, color: Colors.white12),
+          const Divider(height: 22, color: AppColors.border),
           _statusRow(Icons.pie_chart_rounded, 'ETF', _jobText(etfs, '6시간 주기')),
-          const Divider(height: 22, color: Colors.white12),
+          const Divider(height: 22, color: AppColors.border),
           _statusRow(
             Icons.account_balance_rounded,
             '정부 보고서',
@@ -506,23 +497,28 @@ class _SettingsTabState extends State<SettingsTab> {
     return '상태 확인 중 · $schedule';
   }
 
-  Widget _statusRow(IconData icon, String title, String value, {bool? healthy}) {
+  Widget _statusRow(
+    IconData icon,
+    String title,
+    String value, {
+    bool? healthy,
+  }) {
     final ok = healthy ?? value.startsWith('정상');
     return Row(
       children: [
-        Icon(icon, color: const Color(0xFF7DECE2), size: 20),
+        Icon(icon, color: AppColors.teal, size: 20),
         const SizedBox(width: 10),
         Text(
           title,
           style: const TextStyle(
-            color: Colors.white,
+            color: AppColors.ink,
             fontWeight: FontWeight.w700,
           ),
         ),
         const Spacer(),
         Icon(
           ok ? Icons.check_circle_rounded : Icons.schedule_rounded,
-          color: ok ? const Color(0xFF4FD1C5) : const Color(0xFFFFD166),
+          color: ok ? AppColors.teal : AppColors.amber,
           size: 16,
         ),
         const SizedBox(width: 5),
@@ -530,7 +526,7 @@ class _SettingsTabState extends State<SettingsTab> {
           child: Text(
             value,
             textAlign: TextAlign.right,
-            style: const TextStyle(color: Color(0xFF9CB4CC), fontSize: 11),
+            style: const TextStyle(color: AppColors.ink2, fontSize: 11),
           ),
         ),
       ],
@@ -553,9 +549,9 @@ class _SettingsTabState extends State<SettingsTab> {
         child: Ink(
           padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(
-            color: const Color(0xFF11223A),
+            color: AppColors.surface,
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+            border: Border.all(color: AppColors.ink.withValues(alpha: 0.07)),
           ),
           child: Row(
             children: [
@@ -576,7 +572,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     Text(
                       title,
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -584,7 +580,7 @@ class _SettingsTabState extends State<SettingsTab> {
                     Text(
                       subtitle,
                       style: const TextStyle(
-                        color: Color(0xFF9CB4CC),
+                        color: AppColors.ink2,
                         fontSize: 11,
                         height: 1.4,
                       ),
@@ -595,7 +591,7 @@ class _SettingsTabState extends State<SettingsTab> {
               trailing ??
                   const Icon(
                     Icons.chevron_right_rounded,
-                    color: Color(0xFF8CA8C1),
+                    color: AppColors.ink2,
                   ),
             ],
           ),
@@ -608,22 +604,22 @@ class _SettingsTabState extends State<SettingsTab> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
-        color: const Color(0xFF0E1E33),
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          Icon(icon, color: const Color(0xFF8CA8C1), size: 20),
+          Icon(icon, color: AppColors.ink2, size: 20),
           const SizedBox(width: 11),
           Expanded(
             child: Text(
               title,
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              style: const TextStyle(color: AppColors.ink2, fontSize: 13),
             ),
           ),
           Text(
             value,
-            style: const TextStyle(color: Color(0xFF9CB4CC), fontSize: 11),
+            style: const TextStyle(color: AppColors.ink2, fontSize: 11),
           ),
         ],
       ),

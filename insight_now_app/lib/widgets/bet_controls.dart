@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+
+import '../theme/app_theme.dart';
 import 'package:flutter/services.dart';
 
 /// 서버가 허용하는 1회 베팅의 기술적 상한입니다.
@@ -15,17 +17,17 @@ const Color _allInColor = Color(0xFFFF5A3C);
 
 /// 칩(선택 버튼)의 기본 바탕색.
 ///
-/// 예전에는 `Colors.white10` 같은 **반투명** 색을 썼는데, 칩 내부 Material의
+/// 예전에는 `AppColors.border` 같은 **반투명** 색을 썼는데, 칩 내부 Material의
 /// 기본 바탕이 밝아 반투명 흰색이 거의 흰 바탕으로 보였습니다(흰 글자와 겹쳐
 /// 숫자가 사라짐 — 실제 폰 제보). 그래서 다크 배경(#111827 계열) 위에서도
 /// 항상 어둡게 보이는 **불투명** 남색을 씁니다.
-const Color kChipSurface = Color(0xFF1F2A3B);
+const Color kChipSurface = AppColors.surfaceAlt;
 
 /// 고를 수 없는(잔액 부족 등) 칩의 바탕색.
-const Color kChipSurfaceDisabled = Color(0xFF161F2C);
+const Color kChipSurfaceDisabled = AppColors.surfaceSunken;
 
 /// 칩 테두리 — 어두운 바탕에서도 경계가 보이도록 조금 밝게.
-const Color kChipBorder = Color(0x33FFFFFF);
+const Color kChipBorder = AppColors.border;
 
 /// 선택된 칩의 바탕색 — 강조색을 어두운 바탕에 **불투명하게** 섞습니다.
 ///
@@ -172,7 +174,7 @@ class BetAmountPanel extends StatefulWidget {
     required this.wager,
     required this.onChanged,
     this.presets = const <int>[1, 5, 10, 20],
-    this.accent = const Color(0xFFC084FC),
+    this.accent = AppColors.violet,
     this.enabled = true,
     this.title = '베팅 칩',
   });
@@ -249,8 +251,7 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
   @override
   Widget build(BuildContext context) {
     final rules = widget.rules;
-    final hint =
-        '최소 ${rules.min}칩 · 보유 ${formatChips(widget.balance)}칩까지';
+    final hint = '최소 ${rules.min}칩 · 보유 ${formatChips(widget.balance)}칩까지';
     final maxBet = rules.maxAffordable(widget.balance);
     final allInBet = rules.allIn(widget.balance);
     return Column(
@@ -261,7 +262,7 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
             Text(
               widget.title,
               style: const TextStyle(
-                color: Colors.white70,
+                color: AppColors.ink2,
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
               ),
@@ -269,7 +270,7 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
             const Spacer(),
             Text(
               hint,
-              style: const TextStyle(color: Colors.white38, fontSize: 10),
+              style: const TextStyle(color: AppColors.ink3, fontSize: 10),
             ),
           ],
         ),
@@ -288,10 +289,10 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
                   fontSize: 12,
                   fontWeight: FontWeight.w900,
                   color: selected
-                      ? const Color(0xFF101C2C)
-                      : affordable
                       ? Colors.white
-                      : Colors.white38,
+                      : affordable
+                      ? AppColors.ink
+                      : AppColors.ink3,
                 ),
               ),
               selected: selected,
@@ -304,11 +305,9 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
               selectedColor: widget.accent,
               backgroundColor: kChipSurface,
               disabledColor: kChipSurfaceDisabled,
-              side: BorderSide(
-                color: selected ? widget.accent : kChipBorder,
-              ),
+              side: BorderSide(color: selected ? widget.accent : kChipBorder),
               showCheckmark: true,
-              checkmarkColor: const Color(0xFF101C2C),
+              checkmarkColor: Colors.white,
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             );
@@ -353,13 +352,13 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
                     contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     hintText: '금액',
                     hintStyle: const TextStyle(
-                      color: Colors.white24,
+                      color: AppColors.border,
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
                     ),
                     suffixText: '칩',
                     suffixStyle: const TextStyle(
-                      color: Colors.white38,
+                      color: AppColors.ink3,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                     ),
@@ -369,8 +368,8 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide(
                         color: _error == null
-                            ? Colors.white12
-                            : const Color(0xFFFB7185),
+                            ? AppColors.border
+                            : AppColors.rose,
                       ),
                     ),
                     focusedBorder: OutlineInputBorder(
@@ -379,7 +378,7 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
                     ),
                     disabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Colors.white10),
+                      borderSide: const BorderSide(color: AppColors.border),
                     ),
                   ),
                 ),
@@ -434,7 +433,7 @@ class _BetAmountPanelState extends State<BetAmountPanel> {
             child: Text(
               _error!,
               style: const TextStyle(
-                color: Color(0xFFFB7185),
+                color: AppColors.rose,
                 fontSize: 10.5,
                 fontWeight: FontWeight.w700,
               ),
@@ -466,8 +465,8 @@ class _StepButton extends StatelessWidget {
         onPressed: enabled ? onTap : null,
         style: OutlinedButton.styleFrom(
           padding: EdgeInsets.zero,
-          foregroundColor: Colors.white70,
-          side: const BorderSide(color: Colors.white12),
+          foregroundColor: AppColors.ink2,
+          side: const BorderSide(color: AppColors.border),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
@@ -483,7 +482,7 @@ class _QuickButton extends StatelessWidget {
     required this.label,
     required this.enabled,
     required this.onTap,
-    this.accent = Colors.white70,
+    this.accent = AppColors.ink2,
     this.filled = false,
   });
 
@@ -506,8 +505,8 @@ class _QuickButton extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             backgroundColor: accent,
             foregroundColor: const Color(0xFF1A0B06),
-            disabledBackgroundColor: Colors.white.withValues(alpha: 0.06),
-            disabledForegroundColor: Colors.white30,
+            disabledBackgroundColor: AppColors.border.withValues(alpha: 0.6),
+            disabledForegroundColor: AppColors.ink3,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
@@ -527,11 +526,9 @@ class _QuickButton extends StatelessWidget {
         style: OutlinedButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           foregroundColor: accent,
-          disabledForegroundColor: Colors.white24,
+          disabledForegroundColor: AppColors.border,
           side: BorderSide(
-            color: enabled
-                ? accent.withValues(alpha: 0.45)
-                : Colors.white12,
+            color: enabled ? accent.withValues(alpha: 0.45) : AppColors.border,
           ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
@@ -556,7 +553,7 @@ class PlayModeSelector extends StatelessWidget {
     required this.onRoundsChanged,
     this.enabled = true,
     this.options = const <int>[5, 10, 20],
-    this.accent = const Color(0xFFC084FC),
+    this.accent = AppColors.violet,
     this.maxRounds = 100,
     this.roundsFieldKey,
   });
@@ -581,7 +578,7 @@ class PlayModeSelector extends StatelessWidget {
             const Text(
               '플레이 모드',
               style: TextStyle(
-                color: Colors.white70,
+                color: AppColors.ink2,
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
               ),
@@ -596,11 +593,11 @@ class PlayModeSelector extends StatelessWidget {
                       onAutoChanged(false);
                     }
                   : null,
-              selectedColor: chipSelectedFill(const Color(0xFF4FD1C5)),
+              selectedColor: chipSelectedFill(AppColors.teal),
               backgroundColor: kChipSurface,
               disabledColor: kChipSurfaceDisabled,
               labelStyle: TextStyle(
-                color: !auto ? const Color(0xFF4FD1C5) : Colors.white70,
+                color: !auto ? AppColors.teal : AppColors.ink2,
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
               ),
@@ -622,7 +619,7 @@ class PlayModeSelector extends StatelessWidget {
               backgroundColor: kChipSurface,
               disabledColor: kChipSurfaceDisabled,
               labelStyle: TextStyle(
-                color: auto ? accent : Colors.white70,
+                color: auto ? accent : AppColors.ink2,
                 fontWeight: FontWeight.w800,
                 fontSize: 12,
               ),
@@ -638,7 +635,7 @@ class PlayModeSelector extends StatelessWidget {
             children: [
               const Text(
                 '반복',
-                style: TextStyle(color: Colors.white54, fontSize: 11),
+                style: TextStyle(color: AppColors.ink3, fontSize: 11),
               ),
               const SizedBox(width: 8),
               ...options.map((count) {
@@ -651,7 +648,7 @@ class PlayModeSelector extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w800,
-                        color: selected ? const Color(0xFF101C2C) : Colors.white70,
+                        color: selected ? Colors.white : AppColors.ink2,
                       ),
                     ),
                     selected: selected,
@@ -665,7 +662,7 @@ class PlayModeSelector extends StatelessWidget {
                     backgroundColor: kChipSurface,
                     disabledColor: kChipSurfaceDisabled,
                     side: const BorderSide(color: kChipBorder),
-                    checkmarkColor: const Color(0xFF101C2C),
+                    checkmarkColor: Colors.white,
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -775,10 +772,10 @@ class _RoundsFieldState extends State<_RoundsField> {
         isDense: true,
         contentPadding: const EdgeInsets.symmetric(vertical: 8),
         hintText: '직접',
-        hintStyle: const TextStyle(color: Colors.white24, fontSize: 11),
+        hintStyle: const TextStyle(color: AppColors.border, fontSize: 11),
         suffixText: _error ?? '회',
         suffixStyle: TextStyle(
-          color: _error == null ? Colors.white38 : const Color(0xFFFB7185),
+          color: _error == null ? AppColors.ink3 : AppColors.rose,
           fontSize: 10.5,
           fontWeight: FontWeight.w700,
         ),
@@ -786,11 +783,11 @@ class _RoundsFieldState extends State<_RoundsField> {
         fillColor: Colors.black.withValues(alpha: 0.22),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: Colors.white12),
+          borderSide: const BorderSide(color: AppColors.border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: Colors.white12),
+          borderSide: const BorderSide(color: AppColors.border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
@@ -808,7 +805,7 @@ class SkipToggle extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.enabled = true,
-    this.accent = const Color(0xFFF6C85F),
+    this.accent = AppColors.primary,
     this.label = '연출 스킵 · 결과 바로 보기',
   });
 
@@ -829,10 +826,10 @@ class SkipToggle extends StatelessWidget {
         decoration: BoxDecoration(
           color: value
               ? accent.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.04),
+              : AppColors.ink.withValues(alpha: 0.04),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: value ? accent.withValues(alpha: 0.5) : Colors.white12,
+            color: value ? accent.withValues(alpha: 0.5) : AppColors.border,
           ),
         ),
         child: Row(
@@ -840,14 +837,14 @@ class SkipToggle extends StatelessWidget {
             Icon(
               value ? Icons.bolt_rounded : Icons.bolt_outlined,
               size: 16,
-              color: value ? accent : Colors.white38,
+              color: value ? accent : AppColors.ink3,
             ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
                 label,
                 style: TextStyle(
-                  color: value ? accent : Colors.white54,
+                  color: value ? accent : AppColors.ink3,
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
                 ),

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
 import '../services/session.dart';
+import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
 
 /// 하이로우 세븐 — 기준 카드와 다음 카드를 비교하는 칩 전용 테이블.
@@ -30,7 +31,8 @@ class HighLowScreen extends StatefulWidget {
 
 class _HighLowScreenState extends State<HighLowScreen>
     with SingleTickerProviderStateMixin {
-  static const _background = Color(0xFF05101C);
+  // 게임 테이블(펠트)은 어둡게 유지하고 화면 바탕·머리말만 라이트 톤입니다.
+  static const _background = AppColors.bg;
   static const _felt = Color(0xFF102B3A);
   static const _feltDark = Color(0xFF071A26);
   static const _gold = Color(0xFFF6C85F);
@@ -71,12 +73,10 @@ class _HighLowScreenState extends State<HighLowScreen>
 
   Future<void> _syncChips() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       final chipsMap = body is Map ? body['chips'] : null;
       final balance = chipsMap is Map
@@ -92,13 +92,13 @@ class _HighLowScreenState extends State<HighLowScreen>
   }
 
   Future<void> _post(String path, Map<String, dynamic> payload) async {
-    final response = await ApiHttp
-        .post(
-          Uri.parse('${ApiConstants.baseUrl}/api/chat/community/game/highlow/$path'),
-          headers: Session.headers(json: true),
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(seconds: 20));
+    final response = await ApiHttp.post(
+      Uri.parse(
+        '${ApiConstants.baseUrl}/api/chat/community/game/highlow/$path',
+      ),
+      headers: Session.headers(json: true),
+      body: jsonEncode(payload),
+    ).timeout(const Duration(seconds: 20));
     final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (response.statusCode >= 300) {
       throw Exception(_errorText(body, '게임을 진행하지 못했습니다.'));
@@ -173,20 +173,20 @@ class _HighLowScreenState extends State<HighLowScreen>
   Future<void> _pick(String choice) {
     final game = _game;
     if (game == null || !game.canGuess) return Future<void>.value();
-    return _run(() => _post('guess', {'session': game.session, 'pick': choice}));
+    return _run(
+      () => _post('guess', {'session': game.session, 'pick': choice}),
+    );
   }
 
   Future<void> _claimDailyChips() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
-            headers: Session.headers(json: true),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
+        headers: Session.headers(json: true),
+        body: '{}',
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '무료 칩을 받지 못했습니다.'));
@@ -282,7 +282,8 @@ class _HighLowScreenState extends State<HighLowScreen>
                     SkipToggle(
                       value: _skipAnimation,
                       enabled: !_busy,
-                      onChanged: (value) => setState(() => _skipAnimation = value),
+                      onChanged: (value) =>
+                          setState(() => _skipAnimation = value),
                       label: '연출 스킵 · 카드 공개 연출 없이 바로 결과',
                     ),
                     const SizedBox(height: 12),
@@ -294,7 +295,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                       '게임 칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Colors.white38,
+                        color: AppColors.ink3,
                         fontSize: 10,
                         height: 1.5,
                       ),
@@ -316,7 +317,7 @@ class _HighLowScreenState extends State<HighLowScreen>
         children: [
           IconButton(
             onPressed: _handleBack,
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
+            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink2),
           ),
           const Text('🃏', style: TextStyle(fontSize: 18)),
           const SizedBox(width: 6),
@@ -324,7 +325,7 @@ class _HighLowScreenState extends State<HighLowScreen>
             child: Text(
               '하이로우 세븐',
               style: TextStyle(
-                color: Colors.white,
+                color: AppColors.ink,
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
@@ -333,13 +334,19 @@ class _HighLowScreenState extends State<HighLowScreen>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.28),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _gold.withValues(alpha: 0.4)),
+              border: Border.all(
+                color: AppColors.amber.withValues(alpha: 0.28),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.paid_rounded, color: _gold, size: 16),
+                const Icon(
+                  Icons.paid_rounded,
+                  color: AppColors.amber,
+                  size: 16,
+                ),
                 const SizedBox(width: 6),
                 Text(
                   '$_chips 칩',
@@ -395,9 +402,7 @@ class _HighLowScreenState extends State<HighLowScreen>
           const SizedBox(height: 14),
           Row(
             children: [
-              const Expanded(
-                child: Divider(color: Colors.white12, height: 1),
-              ),
+              const Expanded(child: Divider(color: Colors.white12, height: 1)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: Text(
@@ -405,9 +410,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                   style: const TextStyle(color: Colors.white38, fontSize: 10),
                 ),
               ),
-              const Expanded(
-                child: Divider(color: Colors.white12, height: 1),
-              ),
+              const Expanded(child: Divider(color: Colors.white12, height: 1)),
             ],
           ),
           const SizedBox(height: 14),
@@ -439,7 +442,9 @@ class _HighLowScreenState extends State<HighLowScreen>
         borderRadius: BorderRadius.circular(9),
       ),
       child: Text(
-        active ? '🔥 ${game.streak}연승 · +${bonus.toStringAsFixed(2)}x' : '연승 보너스 대기',
+        active
+            ? '🔥 ${game.streak}연승 · +${bonus.toStringAsFixed(2)}x'
+            : '연승 보너스 대기',
         style: TextStyle(
           color: active ? _gold : Colors.white38,
           fontSize: 10,
@@ -457,11 +462,19 @@ class _HighLowScreenState extends State<HighLowScreen>
     return Row(
       children: [
         Expanded(
-          child: _payChip('하이', high == null ? '불가' : '${high.toStringAsFixed(2)}x', _mint),
+          child: _payChip(
+            '하이',
+            high == null ? '불가' : '${high.toStringAsFixed(2)}x',
+            _mint,
+          ),
         ),
         const SizedBox(width: 6),
         Expanded(
-          child: _payChip('로우', low == null ? '불가' : '${low.toStringAsFixed(2)}x', _rose),
+          child: _payChip(
+            '로우',
+            low == null ? '불가' : '${low.toStringAsFixed(2)}x',
+            _rose,
+          ),
         ),
         const SizedBox(width: 6),
         Expanded(
@@ -483,7 +496,11 @@ class _HighLowScreenState extends State<HighLowScreen>
         children: [
           Text(
             label,
-            style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
           ),
           const SizedBox(height: 2),
           Text(
@@ -533,7 +550,12 @@ class _HighLowScreenState extends State<HighLowScreen>
                 height: height,
                 icon: placeholderIcon ?? Icons.style_rounded,
               )
-            : _cardFace(card, key: ValueKey('card-${card.rank}-${card.suit}'), width: width, height: height),
+            : _cardFace(
+                card,
+                key: ValueKey('card-${card.rank}-${card.suit}'),
+                width: width,
+                height: height,
+              ),
       ),
     );
   }
@@ -561,7 +583,12 @@ class _HighLowScreenState extends State<HighLowScreen>
     );
   }
 
-  Widget _cardFace(_HighLowCard card, {required Key key, required double width, required double height}) {
+  Widget _cardFace(
+    _HighLowCard card, {
+    required Key key,
+    required double width,
+    required double height,
+  }) {
     final red = card.color == 'red';
     return Container(
       key: key,
@@ -643,7 +670,11 @@ class _HighLowScreenState extends State<HighLowScreen>
           ),
           child: Text(
             label,
-            style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w900),
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
+            ),
           ),
         ),
         const SizedBox(width: 8),
@@ -670,7 +701,11 @@ class _HighLowScreenState extends State<HighLowScreen>
       ),
       child: Text(
         _notice ?? '',
-        style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+        style: const TextStyle(
+          color: Colors.white70,
+          fontSize: 12,
+          height: 1.4,
+        ),
       ),
     );
   }
@@ -718,7 +753,9 @@ class _HighLowScreenState extends State<HighLowScreen>
             Expanded(
               child: _guessButton(
                 label: '하이',
-                sublabel: high == null ? '이 기준 카드에서는 불가' : '${high.toStringAsFixed(2)}x',
+                sublabel: high == null
+                    ? '이 기준 카드에서는 불가'
+                    : '${high.toStringAsFixed(2)}x',
                 color: _mint,
                 icon: Icons.arrow_upward_rounded,
                 enabled: high != null && !_busy,
@@ -729,7 +766,9 @@ class _HighLowScreenState extends State<HighLowScreen>
             Expanded(
               child: _guessButton(
                 label: '로우',
-                sublabel: low == null ? '이 기준 카드에서는 불가' : '${low.toStringAsFixed(2)}x',
+                sublabel: low == null
+                    ? '이 기준 카드에서는 불가'
+                    : '${low.toStringAsFixed(2)}x',
                 color: _rose,
                 icon: Icons.arrow_downward_rounded,
                 enabled: low != null && !_busy,
@@ -868,7 +907,9 @@ class _HighLowGame {
       state: (json['state'] ?? 'guessing').toString(),
       wager: (json['wager'] as num?)?.toInt() ?? 0,
       baseCard: _HighLowCard.fromJson(
-        base is Map ? Map<String, dynamic>.from(base) : const {'rank': '?', 'suit': '?'},
+        base is Map
+            ? Map<String, dynamic>.from(base)
+            : const {'rank': '?', 'suit': '?'},
       ),
       paytable: json['paytable'] is Map
           ? Map<String, dynamic>.from(json['paytable'] as Map)

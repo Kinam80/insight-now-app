@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
 import '../services/session.dart';
+import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
 import 'oddeven_screen.dart' show DieFace;
 
@@ -31,7 +32,8 @@ class DiceDuelScreen extends StatefulWidget {
 }
 
 class _DiceDuelScreenState extends State<DiceDuelScreen> {
-  static const _background = Color(0xFF05101C);
+  // 게임 테이블(펠트)은 어둡게 유지하고 화면 바탕·머리말만 라이트 톤입니다.
+  static const _background = AppColors.bg;
   static const _felt = Color(0xFF231934);
   static const _feltDark = Color(0xFF120C1E);
   static const _gold = Color(0xFFF6C85F);
@@ -98,13 +100,13 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     }
     final startedAt = DateTime.now();
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/game/diceduel/play'),
-            headers: Session.headers(json: true),
-            body: jsonEncode({'wager': _wager}),
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/game/diceduel/play',
+        ),
+        headers: Session.headers(json: true),
+        body: jsonEncode({'wager': _wager}),
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '게임을 진행하지 못했습니다.'));
@@ -204,13 +206,11 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
-            headers: Session.headers(json: true),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
+        headers: Session.headers(json: true),
+        body: '{}',
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '무료 칩을 받지 못했습니다.'));
@@ -238,7 +238,10 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     final detail = body is Map ? body['detail'] : null;
     if (detail is List) {
       return detail
-          .map((item) => item is Map ? item['msg'] ?? item.toString() : item.toString())
+          .map(
+            (item) =>
+                item is Map ? item['msg'] ?? item.toString() : item.toString(),
+          )
           .join(' ');
     }
     if (detail is Map) return detail['msg']?.toString() ?? fallback;
@@ -277,7 +280,11 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
                       '패배는 0배입니다(환수율 94.7%). 결과는 서버가 굴립니다. '
                       '게임 칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+                      style: TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 10,
+                        height: 1.5,
+                      ),
                     ),
                   ],
                 ),
@@ -296,7 +303,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
         children: [
           IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
+            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink2),
           ),
           const Text('🎲', style: TextStyle(fontSize: 18)),
           const SizedBox(width: 6),
@@ -304,7 +311,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
             child: Text(
               '주사위 대전',
               style: TextStyle(
-                color: Colors.white,
+                color: AppColors.ink,
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
@@ -313,17 +320,26 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.28),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _gold.withValues(alpha: 0.4)),
+              border: Border.all(
+                color: AppColors.amber.withValues(alpha: 0.28),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.paid_rounded, color: _gold, size: 16),
+                const Icon(
+                  Icons.paid_rounded,
+                  color: AppColors.amber,
+                  size: 16,
+                ),
                 const SizedBox(width: 6),
                 Text(
                   '$_chips 칩',
-                  style: const TextStyle(color: _gold, fontWeight: FontWeight.w900),
+                  style: const TextStyle(
+                    color: AppColors.amber,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ],
             ),
@@ -510,7 +526,11 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
           const SizedBox(width: 8),
           Text(
             label,
-            style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w900),
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w900,
+            ),
           ),
           const SizedBox(width: 10),
           Text(
@@ -537,7 +557,11 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       child: Text(
         _notice ?? '',
         textAlign: TextAlign.center,
-        style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+        style: const TextStyle(
+          color: Colors.white70,
+          fontSize: 12,
+          height: 1.4,
+        ),
       ),
     );
   }
@@ -575,9 +599,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       child: ElevatedButton(
         onPressed: _autoPlaying
             ? _stopAuto
-            : (_busy
-                  ? null
-                  : (auto ? _startAuto : _roll)),
+            : (_busy ? null : (auto ? _startAuto : _roll)),
         style: ElevatedButton.styleFrom(
           backgroundColor: _autoPlaying
               ? _rose.withValues(alpha: 0.2)
@@ -631,14 +653,25 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       children: [
         Row(
           children: [
-            const Text('베팅 설정', style: TextStyle(color: Colors.white54, fontSize: 11)),
+            const Text(
+              '베팅 설정',
+              style: TextStyle(color: Colors.white54, fontSize: 11),
+            ),
             const Spacer(),
             TextButton.icon(
               onPressed: _busy ? null : _claimDailyChips,
-              icon: const Icon(Icons.card_giftcard_rounded, size: 15, color: _mint),
+              icon: const Icon(
+                Icons.card_giftcard_rounded,
+                size: 15,
+                color: _mint,
+              ),
               label: const Text(
                 '무료 칩 200',
-                style: TextStyle(color: _mint, fontSize: 11, fontWeight: FontWeight.w800),
+                style: TextStyle(
+                  color: _mint,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ],
@@ -692,7 +725,9 @@ class _DiceDuelGame {
     }
 
     final chipsMap = json['chips'];
-    final chips = chipsMap is Map ? (chipsMap['balance'] as num?)?.toInt() : null;
+    final chips = chipsMap is Map
+        ? (chipsMap['balance'] as num?)?.toInt()
+        : null;
     return _DiceDuelGame(
       playerDice: dice(json['player_dice']),
       dealerDice: dice(json['dealer_dice']),

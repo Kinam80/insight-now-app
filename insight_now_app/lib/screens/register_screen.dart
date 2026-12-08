@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../auth_provider.dart';
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
+import '../theme/app_theme.dart';
 
 /// 회원가입 화면.
 ///
@@ -68,17 +69,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     setState(() => _isSubmitting = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse(ApiConstants.registerEndpoint),
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'email': _emailController.text.trim(),
-              'password': _passwordController.text,
-              'nickname': _nicknameController.text.trim(),
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse(ApiConstants.registerEndpoint),
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'email': _emailController.text.trim(),
+          'password': _passwordController.text,
+          'nickname': _nicknameController.text.trim(),
+        }),
+      ).timeout(const Duration(seconds: 20));
 
       if (response.statusCode >= 300) {
         throw Exception(_errorMessage(response.body));
@@ -119,7 +118,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         if (detail is String) return detail;
         if (detail is List && detail.isNotEmpty) {
           final first = detail.first;
-          if (first is Map && first['msg'] != null) return first['msg'].toString();
+          if (first is Map && first['msg'] != null) {
+            return first['msg'].toString();
+          }
         }
       }
     } catch (_) {
@@ -148,11 +149,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       resizeToAvoidBottomInset: true,
-      backgroundColor: const Color(0xFF071827),
+      backgroundColor: AppColors.bg,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        foregroundColor: Colors.white,
+        foregroundColor: AppColors.ink,
         title: const Text(
           '회원가입',
           style: TextStyle(fontWeight: FontWeight.w900),
@@ -171,7 +172,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     '인사이트나우 계정 만들기',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontSize: 22,
                       fontWeight: FontWeight.w900,
                     ),
@@ -180,7 +181,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   const Text(
                     '시장 인사이트와 포인트 놀이터를 함께 이용하세요.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                    style: TextStyle(color: AppColors.ink2, fontSize: 12),
                   ),
                   const SizedBox(height: 22),
                   _field(
@@ -205,7 +206,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       onPressed: () => setState(() => _obscure = !_obscure),
                       icon: Icon(
                         _obscure ? Icons.visibility_off : Icons.visibility,
-                        color: Colors.white54,
+                        color: AppColors.ink3,
                         size: 20,
                       ),
                     ),
@@ -223,8 +224,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     child: FilledButton(
                       onPressed: _isSubmitting ? null : _handleRegister,
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF4FD1C5),
-                        foregroundColor: const Color(0xFF04202A),
+                        backgroundColor: AppColors.teal,
+                        foregroundColor: AppColors.bg,
                       ),
                       child: _isSubmitting
                           ? const SizedBox(
@@ -232,7 +233,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               height: 22,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: Color(0xFF04202A),
+                                color: AppColors.bg,
                               ),
                             )
                           : const Text(
@@ -251,7 +252,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         : () => Navigator.of(context).pop(),
                     child: const Text(
                       '이미 계정이 있으신가요? 로그인',
-                      style: TextStyle(color: Colors.white70),
+                      style: TextStyle(color: AppColors.ink2),
                     ),
                   ),
                 ],
@@ -275,26 +276,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
       controller: controller,
       obscureText: obscure,
       keyboardType: keyboardType,
-      style: const TextStyle(color: Colors.white),
+      style: const TextStyle(color: AppColors.ink),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
-        hintStyle: const TextStyle(color: Colors.white38),
-        labelStyle: const TextStyle(color: Colors.white70),
+        hintStyle: const TextStyle(color: AppColors.ink3),
+        labelStyle: const TextStyle(color: AppColors.ink2),
         filled: true,
-        fillColor: Colors.white.withValues(alpha: 0.06),
+        fillColor: AppColors.ink.withValues(alpha: 0.06),
         suffixIcon: suffix,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
+          borderSide: BorderSide(color: AppColors.ink.withValues(alpha: 0.15)),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
+          borderSide: BorderSide(color: AppColors.ink.withValues(alpha: 0.15)),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Color(0xFF4FD1C5)),
+          borderSide: const BorderSide(color: AppColors.teal),
         ),
       ),
     );

@@ -17,6 +17,7 @@ import '../widgets/arena_daily.dart';
 import '../widgets/arena_sprites.dart';
 import '../widgets/arena_stage.dart';
 import '../widgets/bet_controls.dart';
+import '../theme/app_theme.dart';
 
 /// 아레나 API 오류(HTTP 상태 + 서버가 준 한국어 안내).
 class ArenaApiError implements Exception {
@@ -65,14 +66,14 @@ class ArenaScreen extends StatefulWidget {
 
 class _ArenaScreenState extends State<ArenaScreen>
     with SingleTickerProviderStateMixin {
-  static const _background = Color(0xFF05101C);
-  static const _surface = Color(0xFF0D1F30);
-  static const _card = Color(0xFF102B3A);
-  static const _gold = Color(0xFFF6C85F);
-  static const _mint = Color(0xFF4FD1C5);
-  static const _rose = Color(0xFFFB7185);
-  static const _violet = Color(0xFFC084FC);
-  static const _blue = Color(0xFF60A5FA);
+  static const _background = AppColors.bg;
+  static const _surface = AppColors.surface;
+  static const _card = AppColors.surface;
+  static const _gold = AppColors.amber;
+  static const _mint = AppColors.teal;
+  static const _rose = AppColors.rose;
+  static const _violet = AppColors.violet;
+  static const _blue = AppColors.sky;
 
   static const _statOrder = <String>['attack', 'defense', 'hp', 'crit'];
   static const _statLabels = <String, String>{
@@ -124,6 +125,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   int _wager = 10;
   bool _busy = false;
   bool _skipAnimation = false;
+
   /// 랭킹 탭 정렬 — `rating`(레이팅) 또는 `power`(전투력).
   String _leaderboardSort = 'rating';
 
@@ -174,15 +176,15 @@ class _ArenaScreenState extends State<ArenaScreen>
     final uri = Uri.parse('${ApiConstants.baseUrl}$path');
     final response = method == 'GET'
         ? await _client
-            .get(uri, headers: Session.headers())
-            .timeout(const Duration(seconds: 20))
+              .get(uri, headers: Session.headers())
+              .timeout(const Duration(seconds: 20))
         : await _client
-            .post(
-              uri,
-              headers: Session.headers(json: true),
-              body: jsonEncode(body ?? const {}),
-            )
-            .timeout(const Duration(seconds: 20));
+              .post(
+                uri,
+                headers: Session.headers(json: true),
+                body: jsonEncode(body ?? const {}),
+              )
+              .timeout(const Duration(seconds: 20));
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
     if (response.statusCode >= 300) {
       throw ArenaApiError(
@@ -190,14 +192,19 @@ class _ArenaScreenState extends State<ArenaScreen>
         _errorText(decoded, '아레나 요청을 처리하지 못했습니다.'),
       );
     }
-    return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+    return decoded is Map
+        ? Map<String, dynamic>.from(decoded)
+        : <String, dynamic>{};
   }
 
   String _errorText(dynamic body, String fallback) {
     final detail = body is Map ? body['detail'] : null;
     if (detail is List) {
       return detail
-          .map((item) => item is Map ? item['msg'] ?? item.toString() : item.toString())
+          .map(
+            (item) =>
+                item is Map ? item['msg'] ?? item.toString() : item.toString(),
+          )
           .join(' ');
     }
     if (detail is Map) return detail['msg']?.toString() ?? fallback;
@@ -259,8 +266,12 @@ class _ArenaScreenState extends State<ArenaScreen>
     final character = body['character'];
     if (!mounted) return;
     setState(() {
-      _character = character is Map ? Map<String, dynamic>.from(character) : null;
-      _equipment = body['equipment'] is List ? body['equipment'] as List : const [];
+      _character = character is Map
+          ? Map<String, dynamic>.from(character)
+          : null;
+      _equipment = body['equipment'] is List
+          ? body['equipment'] as List
+          : const [];
       _chips = _int(body['chips'], _chips);
       _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily']));
     });
@@ -305,7 +316,9 @@ class _ArenaScreenState extends State<ArenaScreen>
     final body = await _request('GET', '/api/chat/community/arena/opponents');
     if (!mounted) return;
     setState(() {
-      _opponents = body['opponents'] is List ? body['opponents'] as List : const [];
+      _opponents = body['opponents'] is List
+          ? body['opponents'] as List
+          : const [];
     });
   }
 
@@ -316,12 +329,17 @@ class _ArenaScreenState extends State<ArenaScreen>
     );
     if (!mounted) return;
     setState(() {
-      _standings = body['standings'] is List ? body['standings'] as List : const [];
+      _standings = body['standings'] is List
+          ? body['standings'] as List
+          : const [];
     });
   }
 
   Future<void> _loadBattles() async {
-    final body = await _request('GET', '/api/chat/community/arena/battles?limit=10');
+    final body = await _request(
+      'GET',
+      '/api/chat/community/arena/battles?limit=10',
+    );
     if (!mounted) return;
     setState(() {
       _battles = body['battles'] is List ? body['battles'] as List : const [];
@@ -332,7 +350,9 @@ class _ArenaScreenState extends State<ArenaScreen>
   /// 서버가 아직 이 기능을 모르는 구버전이거나 일시 오류면 화면을 막지 않습니다.
   Future<void> _loadStages({int? stage}) async {
     try {
-      final query = StringBuffer('/api/chat/community/arena/stages?wager=$_wager');
+      final query = StringBuffer(
+        '/api/chat/community/arena/stages?wager=$_wager',
+      );
       if (stage != null) query.write('&stage=$stage');
       final body = await _request('GET', query.toString());
       if (!mounted) return;
@@ -391,13 +411,19 @@ class _ArenaScreenState extends State<ArenaScreen>
         SnackBar(
           content: Text(
             message,
-            style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.4),
+            style: const TextStyle(
+              color: AppColors.ink,
+              fontSize: 12.5,
+              height: 1.4,
+            ),
           ),
-          backgroundColor: error ? const Color(0xFF5A1F2B) : const Color(0xFF14344A),
+          backgroundColor: error ? AppColors.roseSoft : AppColors.surface,
           behavior: SnackBarBehavior.floating,
           margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
           duration: Duration(seconds: error ? 4 : 3),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
       );
   }
@@ -423,7 +449,8 @@ class _ArenaScreenState extends State<ArenaScreen>
     }
     final confirmed = await _confirm(
       title: '$name 구매',
-      message: '$price칩을 사용합니다. 현재 $_chips칩 → ${_chips - price}칩\n'
+      message:
+          '$price칩을 사용합니다. 현재 $_chips칩 → ${_chips - price}칩\n'
           '빈 슬롯이면 구매와 동시에 장착되고, 이미 다른 장비를 쓰고 있으면 [장착]으로 바꿀 수 있습니다.',
       action: '구매',
     );
@@ -441,8 +468,8 @@ class _ArenaScreenState extends State<ArenaScreen>
       final message = _str(body['message']).isNotEmpty
           ? _str(body['message'])
           : (body['auto_equipped'] == true
-              ? '$name 구매 완료! 바로 장착했어요.'
-              : '$name 구매 완료! [장착] 버튼을 눌러 착용해 보세요.');
+                ? '$name 구매 완료! 바로 장착했어요.'
+                : '$name 구매 완료! [장착] 버튼을 눌러 착용해 보세요.');
       setState(() => _notice = message);
       _toast(message);
       widget.onBalanceChanged?.call(_chips);
@@ -490,7 +517,8 @@ class _ArenaScreenState extends State<ArenaScreen>
     final safe = item['enhance_safe'] != false;
     final confirmed = await _confirm(
       title: '$name +${level + 1} 도전',
-      message: '$cost칩을 사용합니다. 성공 확률 ${(rate * 100).toStringAsFixed(0)}%\n'
+      message:
+          '$cost칩을 사용합니다. 성공 확률 ${(rate * 100).toStringAsFixed(0)}%\n'
           '${safe ? '실패해도 레벨은 유지됩니다(+3까지 안전).' : '⚠️ +4부터 강화 실패 시 장비가 파괴될 수 있습니다.\n이번 도전 파괴 확률 ${(breakRate * 100).toStringAsFixed(1)}% · 파괴되면 파편(칩)만 남습니다.'}',
       action: '도전',
     );
@@ -543,14 +571,21 @@ class _ArenaScreenState extends State<ArenaScreen>
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF10233B),
-        title: Text(title, style: const TextStyle(color: Colors.white, fontSize: 16)),
+        backgroundColor: AppColors.surface,
+        title: Text(
+          title,
+          style: const TextStyle(color: AppColors.ink, fontSize: 16),
+        ),
         content: Text(
           '$name에 $price칩이 필요합니다.\n'
           '현재 $_chips칩 · $gap칩 부족\n\n'
           '게임 칩은 매일 200칩 무료로 받거나, 아케이드 게임에서 늘릴 수 있습니다. '
           '(리워드 포인트와는 별개이며 서로 바꿀 수 없습니다.)',
-          style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.6),
+          style: const TextStyle(
+            color: AppColors.ink2,
+            fontSize: 12.5,
+            height: 1.6,
+          ),
         ),
         actions: [
           TextButton(
@@ -717,7 +752,8 @@ class _ArenaScreenState extends State<ArenaScreen>
     if (await _blockedByDailyLimit()) return;
     final confirmed = await _confirm(
       title: '${bot['name']}와 대전',
-      message: '$_wager칩을 겁니다. 예상 승률 '
+      message:
+          '$_wager칩을 겁니다. 예상 승률 '
           '${(_double(bot['win_chance']) * 100).toStringAsFixed(0)}% · '
           '승리 시 ${_double(bot['win_payout_multiplier']).toStringAsFixed(2)}배\n'
           '오늘 남은 도전 ${_daily.remaining}/${_daily.limit}회',
@@ -738,7 +774,8 @@ class _ArenaScreenState extends State<ArenaScreen>
     if (await _blockedByDailyLimit()) return;
     final confirmed = await _confirm(
       title: '${opponent['name']}님과 대전',
-      message: '$_wager칩을 겁니다. 예상 승률 '
+      message:
+          '$_wager칩을 겁니다. 예상 승률 '
           '${(_double(opponent['win_chance']) * 100).toStringAsFixed(0)}% · '
           '오늘 ${_int(opponent['battles_today'])}/${_int(opponent['daily_limit'])}회 대전',
       action: '도전',
@@ -783,7 +820,10 @@ class _ArenaScreenState extends State<ArenaScreen>
       return;
     }
     if (info.stage > highest + 1 || !info.playable) {
-      _toast('${info.stage}층은 아직 열리지 않았습니다. ${highest + 1}층부터 도전할 수 있습니다.', error: true);
+      _toast(
+        '${info.stage}층은 아직 열리지 않았습니다. ${highest + 1}층부터 도전할 수 있습니다.',
+        error: true,
+      );
       return;
     }
     if (await _blockedByDailyLimit()) return;
@@ -794,7 +834,8 @@ class _ArenaScreenState extends State<ArenaScreen>
     }
     final confirmed = await _confirm(
       title: '${info.isBoss ? '👑 ' : ''}${info.stage}층 · ${info.name}',
-      message: '$_wager칩을 겁니다. 예상 승률 '
+      message:
+          '$_wager칩을 겁니다. 예상 승률 '
           '${(info.winChance * 100).toStringAsFixed(0)}% · 승리 시 '
           '${info.winPayoutMultiplier.toStringAsFixed(2)}배(약 ${info.expectedWinChips}칩)\n'
           '🎬 광고를 보면 이 승리 보상을 한 번 더 받아 약 ${info.expectedDoubleChips}칩이 됩니다.\n'
@@ -807,7 +848,11 @@ class _ArenaScreenState extends State<ArenaScreen>
       final body = await _request(
         'POST',
         '/api/chat/community/arena/stages/battle',
-        body: {'stage': info.stage, 'wager': _wager, 'request_id': _requestId()},
+        body: {
+          'stage': info.stage,
+          'wager': _wager,
+          'request_id': _requestId(),
+        },
       );
       await _afterBattle(
         body,
@@ -824,15 +869,22 @@ class _ArenaScreenState extends State<ArenaScreen>
     final refill = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF10233B),
-        title: const Text('오늘 도전권을 모두 사용했어요', style: TextStyle(color: Colors.white, fontSize: 16)),
+        backgroundColor: AppColors.surface,
+        title: const Text(
+          '오늘 도전권을 모두 사용했어요',
+          style: TextStyle(color: AppColors.ink, fontSize: 16),
+        ),
         content: Text(
           _daily.refillMaxed
               ? '광고 충전도 오늘 ${_daily.refillDailyMax}회를 모두 썼습니다.\n'
-                  '도전권은 내일(KST 자정)에 다시 채워집니다.'
+                    '도전권은 내일(KST 자정)에 다시 채워집니다.'
               : '광고를 보고 도전권 +${_daily.refillAmount}회를 받아 보세요.\n'
-                  '오늘 광고 충전 ${_daily.refillsToday}/${_daily.refillDailyMax}회 사용',
-          style: const TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.6),
+                    '오늘 광고 충전 ${_daily.refillsToday}/${_daily.refillDailyMax}회 사용',
+          style: const TextStyle(
+            color: AppColors.ink2,
+            fontSize: 12.5,
+            height: 1.6,
+          ),
         ),
         actions: [
           TextButton(
@@ -864,7 +916,9 @@ class _ArenaScreenState extends State<ArenaScreen>
   }) async {
     _chips = _int(body['chips'], _chips);
     if (body['daily'] is Map) {
-      setState(() => _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily'])));
+      setState(
+        () => _daily = ArenaDailyQuota.fromJson(_mapOrNull(body['daily'])),
+      );
     }
     widget.onBalanceChanged?.call(_chips);
     if (!mounted) return;
@@ -904,11 +958,18 @@ class _ArenaScreenState extends State<ArenaScreen>
     return showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF10233B),
-        title: Text(title, style: const TextStyle(color: Colors.white, fontSize: 16)),
+        backgroundColor: AppColors.surface,
+        title: Text(
+          title,
+          style: const TextStyle(color: AppColors.ink, fontSize: 16),
+        ),
         content: Text(
           message,
-          style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
+          style: const TextStyle(
+            color: AppColors.ink2,
+            fontSize: 13,
+            height: 1.5,
+          ),
         ),
         actions: [
           TextButton(
@@ -954,13 +1015,16 @@ class _ArenaScreenState extends State<ArenaScreen>
           tween: Tween(begin: 0.85, end: 1),
           duration: const Duration(milliseconds: 260),
           curve: Curves.easeOutBack,
-          builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
+          builder: (context, scale, child) =>
+              Transform.scale(scale: scale, child: child),
           child: Container(
             padding: const EdgeInsets.fromLTRB(22, 24, 22, 18),
             decoration: BoxDecoration(
-              color: const Color(0xFF10233B),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: color.withValues(alpha: broke ? 0.85 : 0.5)),
+              border: Border.all(
+                color: color.withValues(alpha: broke ? 0.85 : 0.5),
+              ),
               boxShadow: broke
                   ? [
                       BoxShadow(
@@ -998,7 +1062,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                       ? '$itemName +$fromLevel → 산산조각'
                       : '$itemName  +$fromLevel → +$toLevel',
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
                   ),
@@ -1006,19 +1070,21 @@ class _ArenaScreenState extends State<ArenaScreen>
                 const SizedBox(height: 6),
                 Text(
                   '성공 확률 ${(rate * 100).toStringAsFixed(0)}% · $spent칩 사용',
-                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 11),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   broke
                       ? '장비가 영구 소멸했습니다. 파편 $fragments칩만 돌려받았습니다.\n'
-                          '신화 장비였다면 서버 보유 수량이 1 줄어 다른 사람의 드롭 기회가 열렸습니다.'
+                            '신화 장비였다면 서버 보유 수량이 1 줄어 다른 사람의 드롭 기회가 열렸습니다.'
                       : success
                       ? '다음 단계 강화도 도전해 보세요.'
                       : '+4부터는 실패 시 장비가 파괴될 수 있습니다.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: broke ? _rose.withValues(alpha: 0.9) : Colors.white38,
+                    color: broke
+                        ? _rose.withValues(alpha: 0.9)
+                        : AppColors.ink3,
                     fontSize: 10.5,
                     height: 1.5,
                   ),
@@ -1036,7 +1102,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                     ),
                     child: Text(
                       broke ? '파편 확인' : '확인',
-                      style: TextStyle(color: color, fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                        color: color,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ),
@@ -1053,16 +1122,19 @@ class _ArenaScreenState extends State<ArenaScreen>
     final name = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF10233B),
-        title: const Text('캐릭터 이름', style: TextStyle(color: Colors.white, fontSize: 16)),
+        backgroundColor: AppColors.surface,
+        title: const Text(
+          '캐릭터 이름',
+          style: TextStyle(color: AppColors.ink, fontSize: 16),
+        ),
         content: TextField(
           controller: controller,
           maxLength: 12,
           autofocus: true,
-          style: const TextStyle(color: Colors.white),
+          style: const TextStyle(color: AppColors.ink),
           decoration: const InputDecoration(
             hintText: '2~12자',
-            hintStyle: TextStyle(color: Colors.white38),
+            hintStyle: TextStyle(color: AppColors.ink3),
           ),
         ),
         actions: [
@@ -1071,7 +1143,8 @@ class _ArenaScreenState extends State<ArenaScreen>
             child: const Text('취소'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
             child: const Text('저장', style: TextStyle(color: _gold)),
           ),
         ],
@@ -1137,8 +1210,11 @@ class _ArenaScreenState extends State<ArenaScreen>
               tabAlignment: TabAlignment.start,
               indicatorColor: _gold,
               labelColor: _gold,
-              unselectedLabelColor: Colors.white54,
-              labelStyle: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+              unselectedLabelColor: AppColors.ink3,
+              labelStyle: const TextStyle(
+                fontWeight: FontWeight.w900,
+                fontSize: 13,
+              ),
               tabs: const [
                 Tab(text: '캐릭터'),
                 Tab(text: '장비 · 강화'),
@@ -1149,7 +1225,13 @@ class _ArenaScreenState extends State<ArenaScreen>
             ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: _gold))
+                  ? const Center(
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.4),
+                      ),
+                    )
                   : _error != null
                   ? _errorView()
                   : TabBarView(
@@ -1177,7 +1259,7 @@ class _ArenaScreenState extends State<ArenaScreen>
         children: [
           IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
+            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink2),
           ),
           const Text('⚔️', style: TextStyle(fontSize: 18)),
           const SizedBox(width: 6),
@@ -1185,7 +1267,7 @@ class _ArenaScreenState extends State<ArenaScreen>
             child: Text(
               '캐릭터 아레나',
               style: TextStyle(
-                color: Colors.white,
+                color: AppColors.ink,
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
@@ -1198,16 +1280,18 @@ class _ArenaScreenState extends State<ArenaScreen>
             visualDensity: VisualDensity.compact,
             icon: Icon(
               _audio.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-              color: _audio.muted ? Colors.white38 : _gold,
+              color: _audio.muted ? AppColors.ink3 : _gold,
               size: 20,
             ),
           ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.28),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _gold.withValues(alpha: 0.4)),
+              border: Border.all(
+                color: AppColors.amber.withValues(alpha: 0.28),
+              ),
             ),
             child: Row(
               children: [
@@ -1215,7 +1299,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                 const SizedBox(width: 6),
                 Text(
                   '$_chips 칩',
-                  style: const TextStyle(color: _gold, fontWeight: FontWeight.w900),
+                  style: const TextStyle(
+                    color: _gold,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ],
             ),
@@ -1232,12 +1319,20 @@ class _ArenaScreenState extends State<ArenaScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.cloud_off_rounded, color: Colors.white38, size: 42),
+            const Icon(
+              Icons.cloud_off_rounded,
+              color: AppColors.ink3,
+              size: 42,
+            ),
             const SizedBox(height: 12),
             Text(
               _error ?? '',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
+              style: const TextStyle(
+                color: AppColors.ink2,
+                fontSize: 13,
+                height: 1.5,
+              ),
             ),
             const SizedBox(height: 16),
             OutlinedButton(
@@ -1258,7 +1353,11 @@ class _ArenaScreenState extends State<ArenaScreen>
       color: _surface,
       child: Text(
         _notice ?? '',
-        style: const TextStyle(color: Colors.white70, fontSize: 11, height: 1.4),
+        style: const TextStyle(
+          color: AppColors.ink2,
+          fontSize: 11,
+          height: 1.4,
+        ),
       ),
     );
   }
@@ -1269,7 +1368,10 @@ class _ArenaScreenState extends State<ArenaScreen>
     final character = _character;
     if (character == null) {
       return const Center(
-        child: Text('캐릭터 정보를 불러오지 못했습니다.', style: TextStyle(color: Colors.white54)),
+        child: Text(
+          '캐릭터 정보를 불러오지 못했습니다.',
+          style: TextStyle(color: AppColors.ink3),
+        ),
       );
     }
     final stats = character['stats'] is Map
@@ -1331,7 +1433,11 @@ class _ArenaScreenState extends State<ArenaScreen>
             padding: const EdgeInsets.only(top: 2, bottom: 4),
             child: Text(
               '무기 · 방어구 · 장신구를 하나씩 장착하면 공격 · 방어 · 체력 · 치명타가 바로 올라갑니다.',
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 10, height: 1.5),
+              style: TextStyle(
+                color: AppColors.ink.withValues(alpha: 0.45),
+                fontSize: 10,
+                height: 1.5,
+              ),
             ),
           ),
         const SizedBox(height: 14),
@@ -1340,13 +1446,15 @@ class _ArenaScreenState extends State<ArenaScreen>
         if (_battles.isEmpty)
           _emptyCard('아직 대전 기록이 없습니다. [대전] 탭에서 첫 승리를 노려 보세요.')
         else
-          ..._battles.map((row) => _battleRow(Map<String, dynamic>.from(row as Map))),
+          ..._battles.map(
+            (row) => _battleRow(Map<String, dynamic>.from(row as Map)),
+          ),
         const SizedBox(height: 14),
         const Text(
           '모든 성장과 대전은 게임 칩으로만 이루어집니다. 칩은 현금·리워드 포인트·'
           '기프티콘으로 바꿀 수 없으며, 장비와 강화 레벨은 이 계정에만 남습니다.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+          style: TextStyle(color: AppColors.ink3, fontSize: 10, height: 1.5),
         ),
       ],
     );
@@ -1364,7 +1472,7 @@ class _ArenaScreenState extends State<ArenaScreen>
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [_card, Color(0xFF071A26)],
+          colors: [_card, AppColors.bg],
         ),
         borderRadius: BorderRadius.circular(22),
         border: Border.all(color: _gold.withValues(alpha: 0.22)),
@@ -1382,7 +1490,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                   color: _gold.withValues(alpha: 0.14),
                   border: Border.all(color: _gold.withValues(alpha: 0.5)),
                 ),
-                child: Text(_tierEmoji(rating), style: const TextStyle(fontSize: 28)),
+                child: Text(
+                  _tierEmoji(rating),
+                  style: const TextStyle(fontSize: 28),
+                ),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -1396,7 +1507,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                             _str(character['name']),
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: Colors.white,
+                              color: AppColors.ink,
                               fontSize: 18,
                               fontWeight: FontWeight.w900,
                             ),
@@ -1404,15 +1515,26 @@ class _ArenaScreenState extends State<ArenaScreen>
                         ),
                         IconButton(
                           onPressed: _busy ? null : _rename,
-                          icon: const Icon(Icons.edit_rounded, size: 15, color: Colors.white38),
+                          icon: const Icon(
+                            Icons.edit_rounded,
+                            size: 15,
+                            color: AppColors.ink3,
+                          ),
                           padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
                         ),
                       ],
                     ),
                     Text(
                       '${_tierName(rating)} · 레이팅 $rating',
-                      style: const TextStyle(color: _gold, fontSize: 12, fontWeight: FontWeight.w700),
+                      style: const TextStyle(
+                        color: _gold,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const SizedBox(height: 3),
                     Row(
@@ -1420,7 +1542,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                         Text(
                           '⚡ 전투력 ${_int(character['combat_power'])}',
                           style: const TextStyle(
-                            color: Colors.white,
+                            color: AppColors.ink,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -1434,7 +1556,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                     const SizedBox(height: 2),
                     Text(
                       '닉네임 ${_str(character['nickname'])}',
-                      style: const TextStyle(color: Colors.white38, fontSize: 10),
+                      style: const TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 10,
+                      ),
                     ),
                   ],
                 ),
@@ -1448,7 +1573,10 @@ class _ArenaScreenState extends State<ArenaScreen>
               _recordChip('승리', '$wins', color: _mint),
               _recordChip('패배', '$losses', color: _rose),
               _recordChip('무승부', '$draws', color: _gold),
-              _recordChip('승률', '${_double(character['win_rate']).toStringAsFixed(1)}%'),
+              _recordChip(
+                '승률',
+                '${_double(character['win_rate']).toStringAsFixed(1)}%',
+              ),
             ],
           ),
         ],
@@ -1456,22 +1584,37 @@ class _ArenaScreenState extends State<ArenaScreen>
     );
   }
 
-  Widget _recordChip(String label, String value, {Color color = Colors.white}) {
+  Widget _recordChip(
+    String label,
+    String value, {
+    Color color = AppColors.ink,
+  }) {
     return Expanded(
       child: Column(
         children: [
           Text(
             value,
-            style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w900),
+            style: TextStyle(
+              color: color,
+              fontSize: 14,
+              fontWeight: FontWeight.w900,
+            ),
           ),
           const SizedBox(height: 2),
-          Text(label, style: const TextStyle(color: Colors.white38, fontSize: 9)),
+          Text(
+            label,
+            style: const TextStyle(color: AppColors.ink3, fontSize: 9),
+          ),
         ],
       ),
     );
   }
 
-  Widget _statTile({required String key, required String value, required int bonus}) {
+  Widget _statTile({
+    required String key,
+    required String value,
+    required int bonus,
+  }) {
     final color = switch (key) {
       'attack' => _rose,
       'defense' => _blue,
@@ -1496,14 +1639,14 @@ class _ArenaScreenState extends State<ArenaScreen>
               children: [
                 Text(
                   _statLabels[key] ?? key,
-                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
                 Row(
                   children: [
                     Text(
                       value,
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontSize: 17,
                         fontWeight: FontWeight.w900,
                       ),
@@ -1512,7 +1655,11 @@ class _ArenaScreenState extends State<ArenaScreen>
                       const SizedBox(width: 4),
                       Text(
                         '+$bonus',
-                        style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w800),
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ],
                   ],
@@ -1554,50 +1701,64 @@ class _ArenaScreenState extends State<ArenaScreen>
         ? 'PvP'
         : 'AI';
     final loot = _mapOrNull(row['loot']);
-    final lootMessage = loot != null && loot['occurred'] == true ? _str(loot['message']) : '';
+    final lootMessage = loot != null && loot['occurred'] == true
+        ? _str(loot['message'])
+        : '';
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.035),
+        color: AppColors.ink.withValues(alpha: 0.035),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(7),
-            ),
-            child: Text(
-              result == 'win' ? '승' : result == 'lose' ? '패' : '무',
-              style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w900),
-            ),
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Text(
+                  result == 'win'
+                      ? '승'
+                      : result == 'lose'
+                      ? '패'
+                      : '무',
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '$label · ${_str(row['opponent_name'])}',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: AppColors.ink2, fontSize: 11),
+                ),
+              ),
+              Text(
+                '${_int(row['payout']) - _int(row['wager']) >= 0 ? '+' : ''}'
+                '${_int(row['payout']) - _int(row['wager'])}칩',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${_int(row['rating_after'])}',
+                style: const TextStyle(color: AppColors.ink3, fontSize: 10),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '$label · ${_str(row['opponent_name'])}',
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white70, fontSize: 11),
-            ),
-          ),
-          Text(
-            '${_int(row['payout']) - _int(row['wager']) >= 0 ? '+' : ''}'
-            '${_int(row['payout']) - _int(row['wager'])}칩',
-            style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            '${_int(row['rating_after'])}',
-            style: const TextStyle(color: Colors.white38, fontSize: 10),
-          ),
-          ],
-        ),
           if (lootMessage.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(left: 2, top: 5),
@@ -1618,7 +1779,9 @@ class _ArenaScreenState extends State<ArenaScreen>
   // --- 장비 탭 ---
 
   Widget _equipmentTab() {
-    final slots = <String, List<dynamic>>{for (final slot in _slotLabels.keys) slot: []};
+    final slots = <String, List<dynamic>>{
+      for (final slot in _slotLabels.keys) slot: [],
+    };
     for (final raw in _equipment) {
       if (raw is! Map) continue;
       final slot = _str(raw['slot']);
@@ -1637,7 +1800,7 @@ class _ArenaScreenState extends State<ArenaScreen>
               Text(
                 _slotLabels[slot] ?? slot,
                 style: const TextStyle(
-                  color: Colors.white,
+                  color: AppColors.ink,
                   fontSize: 14,
                   fontWeight: FontWeight.w900,
                 ),
@@ -1645,7 +1808,7 @@ class _ArenaScreenState extends State<ArenaScreen>
               const SizedBox(width: 6),
               Text(
                 '${_equipCount(slot, slots[slot] ?? const [])}/1 장착',
-                style: const TextStyle(color: Colors.white38, fontSize: 10),
+                style: const TextStyle(color: AppColors.ink3, fontSize: 10),
               ),
             ],
           ),
@@ -1668,33 +1831,41 @@ class _ArenaScreenState extends State<ArenaScreen>
           '장비 구매·장착·강화는 게임 칩만 사용합니다. 강화는 +10까지 가능하고, '
           '실패해도 레벨이 내려가지 않습니다. 장착한 장비는 바로 다음 대전부터 반영됩니다.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+          style: TextStyle(color: AppColors.ink3, fontSize: 10, height: 1.5),
         ),
       ],
     );
   }
 
   int _equipCount(String slot, List<dynamic> items) {
-    return items.where((item) => item is Map && item['equipped'] == true).length;
+    return items
+        .where((item) => item is Map && item['equipped'] == true)
+        .length;
   }
 
   /// "보유 3/9 · 장착 2/3" 요약 — 구매·장착 상태를 한 줄로 파악하게 합니다.
   Widget _ownedSummary() {
-    final owned = _equipment.whereType<Map>().where((e) => e['owned'] == true).length;
-    final equipped = _equipment.whereType<Map>().where((e) => e['equipped'] == true).length;
+    final owned = _equipment
+        .whereType<Map>()
+        .where((e) => e['owned'] == true)
+        .length;
+    final equipped = _equipment
+        .whereType<Map>()
+        .where((e) => e['equipped'] == true)
+        .length;
     final total = _equipment.whereType<Map>().length;
     return Row(
       children: [
         Expanded(
           child: Text(
             '내 장비 $owned/$total 보유 · $equipped/3 장착',
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+            style: const TextStyle(color: AppColors.ink3, fontSize: 10.5),
           ),
         ),
         TextButton(
           onPressed: _busy ? null : () => _run(_loadShop),
           style: TextButton.styleFrom(
-            foregroundColor: Colors.white54,
+            foregroundColor: AppColors.ink3,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             minimumSize: const Size(0, 28),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1719,12 +1890,20 @@ class _ArenaScreenState extends State<ArenaScreen>
           const SizedBox(width: 8),
           const Text(
             '게임 칩',
-            style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w700),
+            style: TextStyle(
+              color: AppColors.ink2,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
           ),
           const Spacer(),
           Text(
             '$_chips칩',
-            style: const TextStyle(color: _gold, fontSize: 16, fontWeight: FontWeight.w900),
+            style: const TextStyle(
+              color: _gold,
+              fontSize: 16,
+              fontWeight: FontWeight.w900,
+            ),
           ),
         ],
       ),
@@ -1758,14 +1937,20 @@ class _ArenaScreenState extends State<ArenaScreen>
         if (_bots.isEmpty)
           _emptyCard('AI 상대를 불러오지 못했습니다. 새로고침해 주세요.')
         else
-          ..._bots.map((raw) => _botCard(Map<String, dynamic>.from(raw as Map))),
+          ..._bots.map(
+            (raw) => _botCard(Map<String, dynamic>.from(raw as Map)),
+          ),
         const SizedBox(height: 16),
         Row(
           children: [
             Expanded(child: _sectionTitle('유저 PvP', '비슷한 레이팅')),
             IconButton(
               onPressed: _busy ? null : () => _run(_loadOpponents),
-              icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.white38),
+              icon: const Icon(
+                Icons.refresh_rounded,
+                size: 18,
+                color: AppColors.ink3,
+              ),
             ),
           ],
         ),
@@ -1776,7 +1961,9 @@ class _ArenaScreenState extends State<ArenaScreen>
             '레이팅이 비슷한 순서로 여기에 나타납니다.',
           )
         else
-          ..._opponents.map((raw) => _opponentCard(Map<String, dynamic>.from(raw as Map))),
+          ..._opponents.map(
+            (raw) => _opponentCard(Map<String, dynamic>.from(raw as Map)),
+          ),
         const SizedBox(height: 12),
         Text(
           '대전은 상대의 저장된 장착 상태와 비동기로 진행되며, 상대가 접속하지 않아도 '
@@ -1785,7 +1972,11 @@ class _ArenaScreenState extends State<ArenaScreen>
           '대전은 하루 ${_daily.freePerDay}회 무료, 광고 1편당 +${_daily.refillAmount}회'
           '(하루 ${_daily.refillDailyMax}회까지)입니다.',
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+          style: const TextStyle(
+            color: AppColors.ink3,
+            fontSize: 10,
+            height: 1.5,
+          ),
         ),
       ],
     );
@@ -1814,10 +2005,7 @@ class _ArenaScreenState extends State<ArenaScreen>
         children: [
           Row(
             children: [
-              ArenaFighterThumb(
-                look: _lookFor(bot),
-                size: 40,
-              ),
+              ArenaFighterThumb(look: _lookFor(bot), size: 40),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -1826,7 +2014,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                     Text(
                       _str(bot['name']),
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontSize: 13.5,
                         fontWeight: FontWeight.w900,
                       ),
@@ -1834,7 +2022,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                     Text(
                       '공격 ${_int(stats['attack'])} · 방어 ${_int(stats['defense'])} · '
                       '체력 ${_int(stats['hp'])} · 치명 ${_int(stats['crit'])}%',
-                      style: const TextStyle(color: Colors.white54, fontSize: 10),
+                      style: const TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 10,
+                      ),
                     ),
                   ],
                 ),
@@ -1863,7 +2054,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                 child: Text(
                   '승리 시 ${multiplier.toStringAsFixed(2)}배 · '
                   '레이팅 +${_int(bot['rating_win'])} / ${_int(bot['rating_loss'])}',
-                  style: const TextStyle(color: Colors.white38, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
               ),
               SizedBox(
@@ -1881,7 +2072,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                   ),
                   child: const Text(
                     '도전',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
               ),
@@ -1901,9 +2095,9 @@ class _ArenaScreenState extends State<ArenaScreen>
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
+        color: AppColors.ink.withValues(alpha: 0.04),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white12),
+        border: Border.all(color: AppColors.border),
       ),
       child: Row(
         children: [
@@ -1911,10 +2105,7 @@ class _ArenaScreenState extends State<ArenaScreen>
             width: 40,
             height: 40,
             alignment: Alignment.center,
-            child: ArenaFighterThumb(
-              look: _lookFor(opponent),
-              size: 38,
-            ),
+            child: ArenaFighterThumb(look: _lookFor(opponent), size: 38),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -1925,7 +2116,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                   '${_str(opponent['name'])}  ${_int(opponent['rating'])}'
                   '${_mapOrNull(opponent['aura']) == null ? '' : "  ${_str(_mapOrNull(opponent['aura'])?['emoji'])}${_str(_mapOrNull(opponent['aura'])?['label'])}"}',
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
                   ),
@@ -1935,7 +2126,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                   '승률 ${(_double(opponent['win_rate'])).toStringAsFixed(0)}% · '
                   '내 예상 ${(chance * 100).toStringAsFixed(0)}% · '
                   '오늘 $used/$limit',
-                  style: const TextStyle(color: Colors.white38, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
               ],
             ),
@@ -1947,28 +2138,36 @@ class _ArenaScreenState extends State<ArenaScreen>
                   : _str(opponent['name']),
             ),
             style: TextButton.styleFrom(
-              foregroundColor: Colors.white54,
+              foregroundColor: AppColors.ink3,
               padding: const EdgeInsets.symmetric(horizontal: 4),
               minimumSize: const Size(0, 32),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            child: const Text('구경', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700)),
+            child: const Text(
+              '구경',
+              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+            ),
           ),
           SizedBox(
             height: 32,
             child: ElevatedButton(
               onPressed: _busy || exhausted ? null : () => _battlePvp(opponent),
               style: ElevatedButton.styleFrom(
-                backgroundColor: (exhausted ? Colors.white24 : _violet)
+                backgroundColor: (exhausted ? AppColors.border : _violet)
                     .withValues(alpha: 0.22),
-                foregroundColor: exhausted ? Colors.white38 : _violet,
+                foregroundColor: exhausted ? AppColors.ink3 : _violet,
                 elevation: 0,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
               child: Text(
                 exhausted ? '한도' : '도전',
-                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
           ),
@@ -1985,9 +2184,7 @@ class _ArenaScreenState extends State<ArenaScreen>
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
         children: [
-          _emptyCard(
-            '스테이지 정보를 불러오지 못했습니다.\n네트워크를 확인하고 다시 시도해 주세요.',
-          ),
+          _emptyCard('스테이지 정보를 불러오지 못했습니다.\n네트워크를 확인하고 다시 시도해 주세요.'),
           const SizedBox(height: 10),
           Center(
             child: OutlinedButton(
@@ -2001,7 +2198,9 @@ class _ArenaScreenState extends State<ArenaScreen>
     }
     final current = ArenaStageInfo.fromJson(dashboard['current']);
     final nextBoss = ArenaStageInfo.fromJson(dashboard['next_boss']);
-    final nextBossDrop = _mapOrNull(_mapOrNull(dashboard['next_boss'])?['boss_drop']);
+    final nextBossDrop = _mapOrNull(
+      _mapOrNull(dashboard['next_boss'])?['boss_drop'],
+    );
     final zones = ArenaZone.listFrom(dashboard['zones']);
     final highest = _int(dashboard['highest_cleared_stage']);
     final maxDesigned = _int(dashboard['max_designed_stage'], 100);
@@ -2037,7 +2236,11 @@ class _ArenaScreenState extends State<ArenaScreen>
             ),
             IconButton(
               onPressed: _busy ? null : () => _run(_loadStages),
-              icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.white38),
+              icon: const Icon(
+                Icons.refresh_rounded,
+                size: 18,
+                color: AppColors.ink3,
+              ),
             ),
           ],
         ),
@@ -2049,7 +2252,9 @@ class _ArenaScreenState extends State<ArenaScreen>
             wager: _wager,
             busy: _busy,
             onChallenge: () => _challengeStage(),
-            onReplay: highest >= 1 ? () => _challengeStage(stage: highest) : null,
+            onReplay: highest >= 1
+                ? () => _challengeStage(stage: highest)
+                : null,
           ),
         const SizedBox(height: 10),
         if (nextBoss != null)
@@ -2076,14 +2281,17 @@ class _ArenaScreenState extends State<ArenaScreen>
                       Text(
                         '다음 보스 · ${nextBoss.stage}층 ${nextBoss.name}',
                         style: const TextStyle(
-                          color: Colors.white,
+                          color: AppColors.ink,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                       Text(
                         '${nextBoss.zoneName} · ${nextBoss.statsLine}',
-                        style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+                        style: const TextStyle(
+                          color: AppColors.ink3,
+                          fontSize: 9.5,
+                        ),
                       ),
                       if (nextBossDrop != null)
                         Text(
@@ -2093,7 +2301,9 @@ class _ArenaScreenState extends State<ArenaScreen>
                           '${_int(_mapOrNull(nextBossDrop['supply'])?['remaining'])}/'
                           '${_int(_mapOrNull(nextBossDrop['supply'])?['cap'])}',
                           style: TextStyle(
-                            color: arenaRarityColor(_str(nextBossDrop['rarity'])),
+                            color: arenaRarityColor(
+                              _str(nextBossDrop['rarity']),
+                            ),
                             fontSize: 9,
                           ),
                         ),
@@ -2131,7 +2341,7 @@ class _ArenaScreenState extends State<ArenaScreen>
           '상대가 강할수록 큰 게임 칩 보상을 받습니다(기대 환수율 94% 고정). '
           '🎬 승리 직후 광고를 보면 그 승리 보상을 한 번 더(2배) 받을 수 있습니다.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+          style: TextStyle(color: AppColors.ink3, fontSize: 10, height: 1.5),
         ),
       ],
     );
@@ -2157,7 +2367,11 @@ class _ArenaScreenState extends State<ArenaScreen>
             ),
             IconButton(
               onPressed: _busy ? null : () => _run(_loadLeaderboard),
-              icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.white38),
+              icon: const Icon(
+                Icons.refresh_rounded,
+                size: 18,
+                color: AppColors.ink3,
+              ),
             ),
           ],
         ),
@@ -2176,7 +2390,8 @@ class _ArenaScreenState extends State<ArenaScreen>
           ..._standings.map((raw) {
             final row = Map<String, dynamic>.from(raw as Map);
             final rank = _int(row['rank']);
-            final mine = _str(row['nickname']) == myNickname && myNickname.isNotEmpty;
+            final mine =
+                _str(row['nickname']) == myNickname && myNickname.isNotEmpty;
             final aura = _mapOrNull(row['aura']);
             return InkWell(
               onTap: () => _inspect(
@@ -2187,17 +2402,23 @@ class _ArenaScreenState extends State<ArenaScreen>
               borderRadius: BorderRadius.circular(12),
               child: Container(
                 margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
                 decoration: BoxDecoration(
                   color: mine
                       ? _gold.withValues(alpha: 0.12)
-                      : Colors.white.withValues(alpha: 0.035),
+                      : AppColors.ink.withValues(alpha: 0.035),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: aura != null
-                        ? arenaRarityColor(_str(aura['id']))
-                            .withValues(alpha: aura['id'] == 'mythic' ? 0.6 : 0.32)
-                        : (mine ? _gold.withValues(alpha: 0.45) : Colors.transparent),
+                        ? arenaRarityColor(_str(aura['id'])).withValues(
+                            alpha: aura['id'] == 'mythic' ? 0.6 : 0.32,
+                          )
+                        : (mine
+                              ? _gold.withValues(alpha: 0.45)
+                              : Colors.transparent),
                   ),
                 ),
                 child: Row(
@@ -2207,7 +2428,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                       child: Text(
                         rank <= 3 ? ['🥇', '🥈', '🥉'][rank - 1] : '$rank',
                         style: const TextStyle(
-                          color: Colors.white70,
+                          color: AppColors.ink2,
                           fontSize: 13,
                           fontWeight: FontWeight.w900,
                         ),
@@ -2222,7 +2443,7 @@ class _ArenaScreenState extends State<ArenaScreen>
                             '${aura == null ? '' : '  ${_str(aura['emoji'])}${_str(aura['label'])}'}',
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: Colors.white,
+                              color: AppColors.ink,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                             ),
@@ -2230,7 +2451,10 @@ class _ArenaScreenState extends State<ArenaScreen>
                           Text(
                             '${_int(row['wins'])}승 ${_int(row['losses'])}패 · '
                             '⚡${_int(row['combat_power'])}',
-                            style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+                            style: const TextStyle(
+                              color: AppColors.ink3,
+                              fontSize: 9.5,
+                            ),
                           ),
                         ],
                       ),
@@ -2244,7 +2468,11 @@ class _ArenaScreenState extends State<ArenaScreen>
                       ),
                     ),
                     const SizedBox(width: 4),
-                    const Icon(Icons.visibility_rounded, size: 14, color: Colors.white24),
+                    const Icon(
+                      Icons.visibility_rounded,
+                      size: 14,
+                      color: AppColors.border,
+                    ),
                   ],
                 ),
               ),
@@ -2255,7 +2483,7 @@ class _ArenaScreenState extends State<ArenaScreen>
           '레이팅은 PvP 승·패에 따라 Elo 방식으로 변합니다. 전투력은 기본 스탯 + '
           '장착 장비 + 강화를 합산한 값입니다. 랭커를 탭하면 착용 장비를 구경할 수 있습니다.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+          style: TextStyle(color: AppColors.ink3, fontSize: 10, height: 1.5),
         ),
       ],
     );
@@ -2277,16 +2505,20 @@ class _ArenaScreenState extends State<ArenaScreen>
           height: 32,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: selected ? _gold.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.04),
+            color: selected
+                ? _gold.withValues(alpha: 0.16)
+                : AppColors.ink.withValues(alpha: 0.04),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: selected ? _gold.withValues(alpha: 0.55) : Colors.white12,
+              color: selected
+                  ? _gold.withValues(alpha: 0.55)
+                  : AppColors.border,
             ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? _gold : Colors.white54,
+              color: selected ? _gold : AppColors.ink3,
               fontSize: 11,
               fontWeight: FontWeight.w800,
             ),
@@ -2333,7 +2565,11 @@ class _ArenaScreenState extends State<ArenaScreen>
       ),
       child: Text(
         '${_str(aura['emoji'])} ${_str(aura['label'])} 오라',
-        style: TextStyle(color: color, fontSize: 9.5, fontWeight: FontWeight.w900),
+        style: TextStyle(
+          color: color,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w900,
+        ),
       ),
     );
   }
@@ -2346,13 +2582,16 @@ class _ArenaScreenState extends State<ArenaScreen>
         Text(
           title,
           style: const TextStyle(
-            color: Colors.white,
+            color: AppColors.ink,
             fontSize: 13.5,
             fontWeight: FontWeight.w900,
           ),
         ),
         const SizedBox(width: 8),
-        Text(subtitle, style: const TextStyle(color: Colors.white38, fontSize: 10)),
+        Text(
+          subtitle,
+          style: const TextStyle(color: AppColors.ink3, fontSize: 10),
+        ),
       ],
     );
   }
@@ -2362,13 +2601,17 @@ class _ArenaScreenState extends State<ArenaScreen>
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.03),
+        color: AppColors.ink.withValues(alpha: 0.03),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Text(
         message,
         textAlign: TextAlign.center,
-        style: const TextStyle(color: Colors.white38, fontSize: 11, height: 1.5),
+        style: const TextStyle(
+          color: AppColors.ink3,
+          fontSize: 11,
+          height: 1.5,
+        ),
       ),
     );
   }
@@ -2440,7 +2683,7 @@ class ArenaBetSelector extends StatelessWidget {
             const Text(
               '베팅 칩',
               style: TextStyle(
-                color: Colors.white,
+                color: AppColors.ink,
                 fontSize: 13.5,
                 fontWeight: FontWeight.w900,
               ),
@@ -2449,7 +2692,7 @@ class ArenaBetSelector extends StatelessWidget {
             Text(
               '$wager칩',
               style: const TextStyle(
-                color: Color(0xFFF6C85F),
+                color: AppColors.amber,
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
               ),
@@ -2462,7 +2705,7 @@ class ArenaBetSelector extends StatelessWidget {
           balance: chips,
           wager: wager,
           presets: presets,
-          accent: const Color(0xFFF6C85F),
+          accent: AppColors.amber,
           enabled: enabled,
           onChanged: onWagerChanged,
         ),
@@ -2516,9 +2759,9 @@ class BattleSheet extends StatefulWidget {
 }
 
 class _BattleSheetState extends State<BattleSheet> {
-  static const _mint = Color(0xFF4FD1C5);
-  static const _rose = Color(0xFFFB7185);
-  static const _gold = Color(0xFFF6C85F);
+  static const _mint = AppColors.teal;
+  static const _rose = AppColors.rose;
+  static const _gold = AppColors.amber;
 
   Timer? _timer;
   late int _visible;
@@ -2532,27 +2775,34 @@ class _BattleSheetState extends State<BattleSheet> {
   Map<String, dynamic>? _bossDrop;
   Map<String, dynamic>? _loot;
 
-  static int _int(dynamic value, [int fallback = 0]) => _ArenaScreenState._int(value, fallback);
+  static int _int(dynamic value, [int fallback = 0]) =>
+      _ArenaScreenState._int(value, fallback);
   static double _double(dynamic value, [double fallback = 0]) =>
       _ArenaScreenState._double(value, fallback);
   static String _str(dynamic value) => _ArenaScreenState._str(value);
-  static Map<String, dynamic>? _mapOrNull(dynamic value) => value is Map
-      ? Map<String, dynamic>.from(value)
-      : null;
+  static Map<String, dynamic>? _mapOrNull(dynamic value) =>
+      value is Map ? Map<String, dynamic>.from(value) : null;
 
   @override
   void initState() {
     super.initState();
-    _log = widget.battle['log'] is List ? widget.battle['log'] as List : const [];
+    _log = widget.battle['log'] is List
+        ? widget.battle['log'] as List
+        : const [];
     _bossDrop = widget.battle['drop'] is Map
         ? Map<String, dynamic>.from(widget.battle['drop'] as Map)
         : null;
     _loot = widget.battle['loot'] is Map
         ? Map<String, dynamic>.from(widget.battle['loot'] as Map)
         : null;
-    _playerMax = math.max(1, _ArenaScreenState._int(widget.battle['player_max_hp'], 1));
-    _opponentMax =
-        math.max(1, _ArenaScreenState._int(widget.battle['opponent_max_hp'], 1));
+    _playerMax = math.max(
+      1,
+      _ArenaScreenState._int(widget.battle['player_max_hp'], 1),
+    );
+    _opponentMax = math.max(
+      1,
+      _ArenaScreenState._int(widget.battle['opponent_max_hp'], 1),
+    );
     if (widget.skip) {
       _visible = _log.length;
       _finished = true;
@@ -2634,7 +2884,9 @@ class _BattleSheetState extends State<BattleSheet> {
   }
 
   int get _opponentHp {
-    if (_log.isEmpty) return _ArenaScreenState._int(widget.battle['opponent_hp']);
+    if (_log.isEmpty) {
+      return _ArenaScreenState._int(widget.battle['opponent_hp']);
+    }
     if (_visible == 0) return _opponentMax;
     final entry = _log[(_visible - 1).clamp(0, _log.length - 1)];
     return _ArenaScreenState._int((entry as Map)['opponent_hp'], _opponentMax);
@@ -2668,14 +2920,15 @@ class _BattleSheetState extends State<BattleSheet> {
         ? Map<String, dynamic>.from(widget.battle['opponent'] as Map)
         : <String, dynamic>{};
     final opponentName = _ArenaScreenState._str(opponent['name']);
-    final net = _ArenaScreenState._int(widget.battle['payout']) -
+    final net =
+        _ArenaScreenState._int(widget.battle['payout']) -
         _ArenaScreenState._int(widget.battle['wager']);
     return SafeArea(
       top: false,
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
         decoration: const BoxDecoration(
-          color: Color(0xFF0B1A28),
+          color: AppColors.bg,
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
         child: SingleChildScrollView(
@@ -2686,7 +2939,7 @@ class _BattleSheetState extends State<BattleSheet> {
                 width: 42,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: Colors.white24,
+                  color: AppColors.border,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -2694,13 +2947,13 @@ class _BattleSheetState extends State<BattleSheet> {
               Text(
                 _finished
                     ? result == 'win'
-                        ? '승리!'
-                        : result == 'lose'
-                        ? '패배'
-                        : '무승부'
+                          ? '승리!'
+                          : result == 'lose'
+                          ? '패배'
+                          : '무승부'
                     : '전투 중…',
                 style: TextStyle(
-                  color: _finished ? color : Colors.white70,
+                  color: _finished ? color : AppColors.ink2,
                   fontSize: 20,
                   fontWeight: FontWeight.w900,
                 ),
@@ -2708,7 +2961,7 @@ class _BattleSheetState extends State<BattleSheet> {
               const SizedBox(height: 2),
               Text(
                 'vs $opponentName',
-                style: const TextStyle(color: Colors.white38, fontSize: 11),
+                style: const TextStyle(color: AppColors.ink3, fontSize: 11),
               ),
               const SizedBox(height: 10),
               ArenaBattleStage(
@@ -2730,19 +2983,23 @@ class _BattleSheetState extends State<BattleSheet> {
                 height: 120,
                 width: double.infinity,
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.25),
+                  color: AppColors.surfaceAlt,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: ListView.builder(
                   reverse: true,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   itemCount: _visible.clamp(0, 6),
                   itemBuilder: (context, i) {
                     final index = _visible - 1 - i;
                     final entry = _log[index] is Map
                         ? Map<String, dynamic>.from(_log[index] as Map)
                         : <String, dynamic>{};
-                    final mine = _ArenaScreenState._str(entry['actor']) == 'player';
+                    final mine =
+                        _ArenaScreenState._str(entry['actor']) == 'player';
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 3),
                       child: Row(
@@ -2759,7 +3016,9 @@ class _BattleSheetState extends State<BattleSheet> {
                             child: Text(
                               _ArenaScreenState._str(entry['text']),
                               style: TextStyle(
-                                color: entry['crit'] == true ? _gold : Colors.white70,
+                                color: entry['crit'] == true
+                                    ? _gold
+                                    : AppColors.ink2,
                                 fontSize: 11.5,
                                 fontWeight: entry['crit'] == true
                                     ? FontWeight.w900
@@ -2778,7 +3037,10 @@ class _BattleSheetState extends State<BattleSheet> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _resultStat('베팅', '${_ArenaScreenState._int(widget.battle['wager'])}칩'),
+                    _resultStat(
+                      '베팅',
+                      '${_ArenaScreenState._int(widget.battle['wager'])}칩',
+                    ),
                     _resultStat(
                       '정산',
                       '${net >= 0 ? '+' : ''}$net칩',
@@ -2821,7 +3083,10 @@ class _BattleSheetState extends State<BattleSheet> {
                     ),
                     child: Text(
                       '닫기',
-                      style: TextStyle(color: color, fontWeight: FontWeight.w900),
+                      style: TextStyle(
+                        color: color,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
                   ),
                 ),
@@ -2845,7 +3110,10 @@ class _BattleSheetState extends State<BattleSheet> {
         ? Map<String, dynamic>.from(item['stats'] as Map)
         : <String, dynamic>{};
     final statsLine = stats.entries
-        .map((entry) => '${_ArenaScreenState._statLabels[entry.key] ?? entry.key} +${_int(entry.value)}')
+        .map(
+          (entry) =>
+              '${_ArenaScreenState._statLabels[entry.key] ?? entry.key} +${_int(entry.value)}',
+        )
         .join(' · ');
     return Container(
       width: double.infinity,
@@ -2853,7 +3121,9 @@ class _BattleSheetState extends State<BattleSheet> {
       decoration: BoxDecoration(
         color: color.withValues(alpha: dropped ? 0.12 : 0.05),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: dropped ? 0.6 : 0.22)),
+        border: Border.all(
+          color: color.withValues(alpha: dropped ? 0.6 : 0.22),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2864,11 +3134,9 @@ class _BattleSheetState extends State<BattleSheet> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  dropped
-                      ? '보스 드롭 · ${_str(item?['name'])}'
-                      : '보스 드롭 판정',
+                  dropped ? '보스 드롭 · ${_str(item?['name'])}' : '보스 드롭 판정',
                   style: TextStyle(
-                    color: dropped ? color : Colors.white70,
+                    color: dropped ? color : AppColors.ink2,
                     fontSize: 12,
                     fontWeight: FontWeight.w900,
                   ),
@@ -2877,20 +3145,28 @@ class _BattleSheetState extends State<BattleSheet> {
               if (rarity != null)
                 Text(
                   '${_str(rarity['emoji'])} ${_str(rarity['label'])}',
-                  style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w900),
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             _str(drop['message']),
-            style: const TextStyle(color: Colors.white70, fontSize: 10.5, height: 1.45),
+            style: const TextStyle(
+              color: AppColors.ink2,
+              fontSize: 10.5,
+              height: 1.45,
+            ),
           ),
           if (dropped && statsLine.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
               statsLine,
-              style: const TextStyle(color: Colors.white54, fontSize: 10),
+              style: const TextStyle(color: AppColors.ink3, fontSize: 10),
             ),
           ],
           if (remaining != null) ...[
@@ -2898,7 +3174,10 @@ class _BattleSheetState extends State<BattleSheet> {
             Text(
               '서버 남은 수량 ${_int(supply['remaining'])}/${_int(supply['cap'])} · '
               '드롭 확률 ${(_double(drop['chance']) * 100).toStringAsFixed(0)}%',
-              style: TextStyle(color: color.withValues(alpha: 0.85), fontSize: 9.5),
+              style: TextStyle(
+                color: color.withValues(alpha: 0.85),
+                fontSize: 9.5,
+              ),
             ),
           ],
         ],
@@ -2938,9 +3217,15 @@ class _BattleSheetState extends State<BattleSheet> {
                   ),
                 ),
                 Text(
-                  '${_str(item['slot_label'])} · ${_str(item['rarity'] == 'mythic' ? '신화' : item['rarity'] == 'heroic' ? '영웅' : item['rarity'] == 'rare' ? '레어' : '일반')}'
+                  '${_str(item['slot_label'])} · ${_str(item['rarity'] == 'mythic'
+                      ? '신화'
+                      : item['rarity'] == 'heroic'
+                      ? '영웅'
+                      : item['rarity'] == 'rare'
+                      ? '레어'
+                      : '일반')}'
                   '${level > 0 ? ' · +$level' : ''}',
-                  style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 9.5),
                 ),
               ],
             ),
@@ -2950,15 +3235,26 @@ class _BattleSheetState extends State<BattleSheet> {
     );
   }
 
-  Widget _resultStat(String label, String value, {Color color = Colors.white}) {
+  Widget _resultStat(
+    String label,
+    String value, {
+    Color color = AppColors.ink,
+  }) {
     return Column(
       children: [
         Text(
           value,
-          style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w900),
+          style: TextStyle(
+            color: color,
+            fontSize: 13,
+            fontWeight: FontWeight.w900,
+          ),
         ),
         const SizedBox(height: 2),
-        Text(label, style: const TextStyle(color: Colors.white38, fontSize: 9.5)),
+        Text(
+          label,
+          style: const TextStyle(color: AppColors.ink3, fontSize: 9.5),
+        ),
       ],
     );
   }
@@ -2966,8 +3262,13 @@ class _BattleSheetState extends State<BattleSheet> {
   /// 스테이지 진행도 한 줄 — 몇 층을 넘었고 다음이 어느 층인지.
   Widget _stageSummary(String result) {
     final stage = _ArenaScreenState._int(widget.battle['stage']);
-    final highest = _ArenaScreenState._int(widget.battle['highest_cleared_stage']);
-    final next = _ArenaScreenState._int(widget.battle['next_stage'], highest + 1);
+    final highest = _ArenaScreenState._int(
+      widget.battle['highest_cleared_stage'],
+    );
+    final next = _ArenaScreenState._int(
+      widget.battle['next_stage'],
+      highest + 1,
+    );
     final zone = _ArenaScreenState._str(widget.battle['zone_name']);
     final firstClear = widget.battle['first_clear'] == true;
     final isBoss = widget.battle['is_boss'] == true;
@@ -2983,22 +3284,21 @@ class _BattleSheetState extends State<BattleSheet> {
       decoration: BoxDecoration(
         color: (cleared ? _mint : _rose).withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: (cleared ? _mint : _rose).withValues(alpha: 0.28)),
+        border: Border.all(
+          color: (cleared ? _mint : _rose).withValues(alpha: 0.28),
+        ),
       ),
       child: Column(
         children: [
           Row(
             children: [
-              Text(
-                isBoss ? '👑' : '🗺️',
-                style: const TextStyle(fontSize: 15),
-              ),
+              Text(isBoss ? '👑' : '🗺️', style: const TextStyle(fontSize: 15)),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   '$stage층 · $zone',
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w800,
                   ),
@@ -3022,7 +3322,7 @@ class _BattleSheetState extends State<BattleSheet> {
                   cleared
                       ? '최고 기록 $highest층 · 다음은 $next층'
                       : '최고 기록 $highest층 · 다음은 ${highest + 1}층',
-                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
               ),
               Text(
@@ -3074,13 +3374,18 @@ class _BattleSheetState extends State<BattleSheet> {
               backgroundColor: _gold.withValues(alpha: 0.2),
               foregroundColor: _gold,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
             icon: _doubleBusy
                 ? const SizedBox(
                     width: 14,
                     height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: _gold),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: _gold,
+                    ),
                   )
                 : const Icon(Icons.movie_creation_rounded, size: 17),
             label: Text(
@@ -3093,7 +3398,11 @@ class _BattleSheetState extends State<BattleSheet> {
         Text(
           '이 승리의 보상 $bonus칩을 한 번 더 받아 총 ${bonus * 2}칩이 됩니다. (전투당 1회)',
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.4),
+          style: const TextStyle(
+            color: AppColors.ink3,
+            fontSize: 9.5,
+            height: 1.4,
+          ),
         ),
       ],
     );
@@ -3109,9 +3418,10 @@ class ArenaInspectDialog extends StatelessWidget {
 
   final Map<String, dynamic> profile;
 
-  static const _gold = Color(0xFFF6C85F);
+  static const _gold = AppColors.amber;
 
-  static int _int(dynamic value, [int fallback = 0]) => _ArenaScreenState._int(value, fallback);
+  static int _int(dynamic value, [int fallback = 0]) =>
+      _ArenaScreenState._int(value, fallback);
   static String _str(dynamic value) => _ArenaScreenState._str(value);
 
   @override
@@ -3122,11 +3432,15 @@ class ArenaInspectDialog extends StatelessWidget {
     final auraColor = arenaRarityColor(aura?['id']?.toString());
     final equipped = profile['equipped'] is List
         ? (profile['equipped'] as List)
-            .whereType<Map>()
-            .map((entry) => Map<String, dynamic>.from(entry))
-            .toList()
+              .whereType<Map>()
+              .map((entry) => Map<String, dynamic>.from(entry))
+              .toList()
         : <Map<String, dynamic>>[];
-    final slots = <String, String>{'weapon': '무기', 'armor': '방어구', 'accessory': '장신구'};
+    final slots = <String, String>{
+      'weapon': '무기',
+      'armor': '방어구',
+      'accessory': '장신구',
+    };
     if (profile['slots'] is Map) {
       for (final entry in (profile['slots'] as Map).entries) {
         slots['${entry.key}'] = '${entry.value}';
@@ -3141,10 +3455,12 @@ class ArenaInspectDialog extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
         decoration: BoxDecoration(
-          color: const Color(0xFF10233B),
+          color: AppColors.surface,
           borderRadius: BorderRadius.circular(22),
           border: Border.all(
-            color: (aura != null ? auraColor : Colors.white24).withValues(alpha: 0.6),
+            color: (aura != null ? auraColor : AppColors.border).withValues(
+              alpha: 0.6,
+            ),
           ),
           boxShadow: aura != null
               ? [
@@ -3169,7 +3485,7 @@ class ArenaInspectDialog extends StatelessWidget {
                         '${_str(profile['nickname'])}${isMe ? ' (나)' : ''}',
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: Colors.white,
+                          color: AppColors.ink,
                           fontSize: 17,
                           fontWeight: FontWeight.w900,
                         ),
@@ -3177,7 +3493,10 @@ class ArenaInspectDialog extends StatelessWidget {
                       Text(
                         '${_int(profile['rating'])} 레이팅 · '
                         '${_int(profile['wins'])}승 ${_int(profile['losses'])}패',
-                        style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                        style: const TextStyle(
+                          color: AppColors.ink3,
+                          fontSize: 10.5,
+                        ),
                       ),
                     ],
                   ),
@@ -3195,7 +3514,7 @@ class ArenaInspectDialog extends StatelessWidget {
                     ),
                     const Text(
                       '전투력',
-                      style: TextStyle(color: Colors.white38, fontSize: 9),
+                      style: TextStyle(color: AppColors.ink3, fontSize: 9),
                     ),
                   ],
                 ),
@@ -3206,11 +3525,16 @@ class ArenaInspectDialog extends StatelessWidget {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: auraColor.withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: auraColor.withValues(alpha: 0.55)),
+                      border: Border.all(
+                        color: auraColor.withValues(alpha: 0.55),
+                      ),
                     ),
                     child: Text(
                       '${_str(aura['emoji'])} ${_str(aura['label'])} 오라 · ${_str(aura['item_name'])}',
@@ -3235,14 +3559,17 @@ class ArenaInspectDialog extends StatelessWidget {
               child: TextButton(
                 onPressed: () => Navigator.pop(context),
                 style: TextButton.styleFrom(
-                  backgroundColor: Colors.white.withValues(alpha: 0.06),
+                  backgroundColor: AppColors.ink.withValues(alpha: 0.06),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
                 child: const Text(
                   '닫기',
-                  style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: AppColors.ink2,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ),
@@ -3258,16 +3585,19 @@ class ArenaInspectDialog extends StatelessWidget {
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.03),
+          color: AppColors.ink.withValues(alpha: 0.03),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Row(
           children: [
-            Text(label, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+            Text(
+              label,
+              style: const TextStyle(color: AppColors.ink3, fontSize: 11),
+            ),
             const Spacer(),
             const Text(
               '착용 없음',
-              style: TextStyle(color: Colors.white24, fontSize: 10.5),
+              style: TextStyle(color: AppColors.border, fontSize: 10.5),
             ),
           ],
         ),
@@ -3280,7 +3610,10 @@ class ArenaInspectDialog extends StatelessWidget {
         ? Map<String, dynamic>.from(item['stats'] as Map)
         : <String, dynamic>{};
     final statsLine = stats.entries
-        .map((entry) => '${_ArenaScreenState._statLabels[entry.key] ?? entry.key} +${_int(entry.value)}')
+        .map(
+          (entry) =>
+              '${_ArenaScreenState._statLabels[entry.key] ?? entry.key} +${_int(entry.value)}',
+        )
         .join(' · ');
     return Container(
       width: double.infinity,
@@ -3292,7 +3625,11 @@ class ArenaInspectDialog extends StatelessWidget {
       ),
       child: Row(
         children: [
-          ArenaItemIcon(itemId: _str(item['item_id']), size: 32, tier: _int(item['tier'], 1)),
+          ArenaItemIcon(
+            itemId: _str(item['item_id']),
+            size: 32,
+            tier: _int(item['tier'], 1),
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -3314,13 +3651,16 @@ class ArenaInspectDialog extends StatelessWidget {
                     const SizedBox(width: 5),
                     Text(
                       '${_str(item['emoji'])} ${_str(item['label'])}',
-                      style: TextStyle(color: color.withValues(alpha: 0.85), fontSize: 8.5),
+                      style: TextStyle(
+                        color: color.withValues(alpha: 0.85),
+                        fontSize: 8.5,
+                      ),
                     ),
                   ],
                 ),
                 Text(
                   '$label · $statsLine',
-                  style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 9.5),
                 ),
               ],
             ),

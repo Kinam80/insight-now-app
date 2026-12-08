@@ -1,0 +1,175 @@
+{
+  "updated": "2026-12-08",
+  "source": "미 연준(FOMC)·노동통계국(BLS)·경제분석국(BEA)·한국은행 발표 일정",
+  "timezone": "KST",
+  "events": [
+    {
+      "date": "2026-12-08",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 무역수지 (10월)",
+      "importance": 1,
+      "category": "지표"
+    },
+    {
+      "date": "2026-12-10",
+      "time": "",
+      "market": "KR",
+      "title": "선물·옵션 동시만기일",
+      "importance": 2,
+      "category": "수급"
+    },
+    {
+      "date": "2026-12-10",
+      "time": "",
+      "market": "KR",
+      "title": "한국은행 금통위 (금융안정회의)",
+      "importance": 1,
+      "category": "금리"
+    },
+    {
+      "date": "2026-12-10",
+      "time": "04:00",
+      "market": "US",
+      "title": "FOMC 기준금리 결정 · 점도표(SEP)",
+      "importance": 3,
+      "category": "금리"
+    },
+    {
+      "date": "2026-12-10",
+      "time": "04:30",
+      "market": "US",
+      "title": "FOMC 의장 기자회견",
+      "importance": 2,
+      "category": "금리"
+    },
+    {
+      "date": "2026-12-10",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 소비자물가(CPI) 11월",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2026-12-18",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 국제수지 (3분기)",
+      "importance": 1,
+      "category": "지표"
+    },
+    {
+      "date": "2026-12-23",
+      "time": "",
+      "market": "KR",
+      "title": "한국은행 금통위 (금융안정회의)",
+      "importance": 1,
+      "category": "금리"
+    },
+    {
+      "date": "2026-12-23",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 GDP 3차 추정(3분기) · PCE 물가 11월",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2026-12-25",
+      "time": "",
+      "market": "KR",
+      "title": "성탄절 — 국내 증시 휴장",
+      "importance": 2,
+      "category": "휴장"
+    },
+    {
+      "date": "2027-01-01",
+      "time": "",
+      "market": "KR",
+      "title": "신정 — 국내 증시 휴장",
+      "importance": 2,
+      "category": "휴장"
+    },
+    {
+      "date": "2027-01-08",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 고용보고서 12월 (비농업 고용)",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-01-13",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 소비자물가(CPI) 12월",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-01-28",
+      "time": "04:00",
+      "market": "US",
+      "title": "FOMC 기준금리 결정",
+      "importance": 3,
+      "category": "금리"
+    },
+    {
+      "date": "2027-01-28",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 GDP 속보(4분기) · PCE 물가 12월",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-02-05",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 고용보고서 1월 (비농업 고용)",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-02-11",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 소비자물가(CPI) 1월",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-02-25",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 GDP 2차 추정(4분기) · PCE 물가 1월",
+      "importance": 2,
+      "category": "지표"
+    },
+    {
+      "date": "2027-03-05",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 고용보고서 2월 (비농업 고용)",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-03-10",
+      "time": "22:30",
+      "market": "US",
+      "title": "미국 소비자물가(CPI) 2월",
+      "importance": 3,
+      "category": "지표"
+    },
+    {
+      "date": "2027-03-18",
+      "time": "03:00",
+      "market": "US",
+      "title": "FOMC 기준금리 결정",
+      "importance": 3,
+      "category": "금리"
+    }
+  ]
+}

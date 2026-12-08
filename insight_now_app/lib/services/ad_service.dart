@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 class AdService {
+  /// 테스트·미리보기 환경에서 광고 SDK 호출을 끄는 스위치.
+  /// (위젯 테스트에서는 광고 플러그인이 없어 호출이 예외로 이어집니다.)
+  static bool enabled = true;
+
   InterstitialAd? _interstitialAd;
   bool _isLoading = false;
 
@@ -11,7 +15,7 @@ class AdService {
   bool _disposed = false;
 
   void loadInterstitialAd(String adUnitId) {
-    if (adUnitId.isEmpty || _isLoading || _interstitialAd != null) {
+    if (!enabled || adUnitId.isEmpty || _isLoading || _interstitialAd != null) {
       return;
     }
 
@@ -33,6 +37,10 @@ class AdService {
   }
 
   void showInterstitialAd(void Function() onAdDismissed) {
+    if (!enabled) {
+      onAdDismissed();
+      return;
+    }
     final ad = _interstitialAd;
     _interstitialAd = null;
     if (ad == null) {
@@ -56,7 +64,7 @@ class AdService {
   /// 보상형 광고 1편을 불러옵니다(이미 받아 둔 광고가 있으면 그대로 돌려줍니다).
   /// 광고 단위가 없거나 채우지 못하면 null을 돌려주며, 예외를 밖으로 던지지 않습니다.
   Future<RewardedAd?> loadRewardedAd(String adUnitId) {
-    if (_disposed || adUnitId.isEmpty) {
+    if (!enabled || _disposed || adUnitId.isEmpty) {
       return Future<RewardedAd?>.value(null);
     }
     final cached = _rewardedAd;

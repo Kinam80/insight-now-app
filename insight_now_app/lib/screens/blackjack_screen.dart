@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
 import '../services/session.dart';
+import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
 
 /// 클래식 블랙잭 21 — 게임 칩 전용 테이블.
@@ -29,7 +30,9 @@ class BlackjackScreen extends StatefulWidget {
 
 class _BlackjackScreenState extends State<BlackjackScreen>
     with TickerProviderStateMixin {
-  static const _background = Color(0xFF05101C);
+  // 게임 테이블(펠트)은 실제 카지노 테이블처럼 어둡게 유지하고,
+  // 화면 바탕과 머리말만 앱의 라이트 톤을 따릅니다.
+  static const _background = AppColors.bg;
   static const _felt = Color(0xFF0B3B2E);
   static const _feltDark = Color(0xFF072A21);
   static const _gold = Color(0xFFF6C85F);
@@ -69,12 +72,10 @@ class _BlackjackScreenState extends State<BlackjackScreen>
 
   Future<void> _loadChips() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       final chipsMap = body is Map ? body['chips'] : null;
       final balance = chipsMap is Map
@@ -106,13 +107,11 @@ class _BlackjackScreenState extends State<BlackjackScreen>
   }
 
   Future<void> _post(String path, Map<String, dynamic> payload) async {
-    final response = await ApiHttp
-        .post(
-          Uri.parse('${ApiConstants.baseUrl}/api/chat/community/$path'),
-          headers: Session.headers(json: true),
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(seconds: 20));
+    final response = await ApiHttp.post(
+      Uri.parse('${ApiConstants.baseUrl}/api/chat/community/$path'),
+      headers: Session.headers(json: true),
+      body: jsonEncode(payload),
+    ).timeout(const Duration(seconds: 20));
     final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (response.statusCode >= 300) {
       throw Exception(_errorText(body, '게임을 진행하지 못했습니다.'));
@@ -187,9 +186,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
       return Future<void>.value();
     }
-    return _run(
-      () => _post('game/blackjack/start', {'wager': _wager}),
-    );
+    return _run(() => _post('game/blackjack/start', {'wager': _wager}));
   }
 
   Future<void> _hit() {
@@ -220,13 +217,11 @@ class _BlackjackScreenState extends State<BlackjackScreen>
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
-            headers: Session.headers(json: true),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
+        headers: Session.headers(json: true),
+        body: '{}',
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '무료 칩을 받지 못했습니다.'));
@@ -285,7 +280,8 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                     SkipToggle(
                       value: _skipAnimation,
                       enabled: !_busy,
-                      onChanged: (value) => setState(() => _skipAnimation = value),
+                      onChanged: (value) =>
+                          setState(() => _skipAnimation = value),
                       label: '연출 스킵 · 카드 배분 연출 없이 바로 결과',
                     ),
                     const SizedBox(height: 12),
@@ -296,7 +292,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                       '결과는 서버가 52장 덱으로 만들고, 정산된 판은 다시 굴릴 수 없습니다.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Colors.white38,
+                        color: AppColors.ink3,
                         fontSize: 10,
                         height: 1.5,
                       ),
@@ -318,15 +314,15 @@ class _BlackjackScreenState extends State<BlackjackScreen>
         children: [
           IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
+            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink2),
           ),
-          const Text('♠', style: TextStyle(color: Colors.white, fontSize: 20)),
+          const Text('♠', style: TextStyle(color: AppColors.ink, fontSize: 20)),
           const SizedBox(width: 6),
           const Expanded(
             child: Text(
               '클래식 블랙잭 21',
               style: TextStyle(
-                color: Colors.white,
+                color: AppColors.ink,
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
@@ -335,18 +331,24 @@ class _BlackjackScreenState extends State<BlackjackScreen>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.28),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _gold.withValues(alpha: 0.4)),
+              border: Border.all(
+                color: AppColors.amber.withValues(alpha: 0.28),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.paid_rounded, color: _gold, size: 16),
+                const Icon(
+                  Icons.paid_rounded,
+                  color: AppColors.amber,
+                  size: 16,
+                ),
                 const SizedBox(width: 6),
                 Text(
                   '$_chips 칩',
                   style: const TextStyle(
-                    color: _gold,
+                    color: AppColors.amber,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
@@ -537,8 +539,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
               ),
             ),
             const SizedBox(width: 7),
-            if (hand != null)
-              _totalPill(hand),
+            if (hand != null) _totalPill(hand),
             if (badge != null) ...[
               const SizedBox(width: 6),
               Container(
@@ -750,7 +751,9 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       decoration: BoxDecoration(
         color: (positive ? _mint : _rose).withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: (positive ? _mint : _rose).withValues(alpha: 0.4)),
+        border: Border.all(
+          color: (positive ? _mint : _rose).withValues(alpha: 0.4),
+        ),
       ),
       child: Text(
         _notice ?? '',
@@ -796,9 +799,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                 settled ? Icons.replay_rounded : Icons.play_arrow_rounded,
               ),
               label: Text(
-                settled
-                    ? '새 게임 · $_wager칩'
-                    : '게임 시작 · $_wager칩',
+                settled ? '새 게임 · $_wager칩' : '게임 시작 · $_wager칩',
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w900,
@@ -814,10 +815,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                 icon: const Icon(Icons.card_giftcard_rounded, color: _mint),
                 label: const Text(
                   '무료 칩 200개 받기',
-                  style: TextStyle(
-                    color: _mint,
-                    fontWeight: FontWeight.w800,
-                  ),
+                  style: TextStyle(color: _mint, fontWeight: FontWeight.w800),
                 ),
               ),
             ),
@@ -845,10 +843,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                   ),
                   child: const Text(
                     '히트',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w900,
-                    ),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
                   ),
                 ),
               ),
@@ -868,10 +863,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                   ),
                   child: const Text(
                     '스탠드',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w900,
-                    ),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
                   ),
                 ),
               ),
@@ -954,7 +946,9 @@ class _HandData {
     final cards = json['cards'] is List
         ? (json['cards'] as List)
               .whereType<Map>()
-              .map((item) => _CardData.fromJson(Map<String, dynamic>.from(item)))
+              .map(
+                (item) => _CardData.fromJson(Map<String, dynamic>.from(item)),
+              )
               .toList()
         : const <_CardData>[];
     return _HandData(

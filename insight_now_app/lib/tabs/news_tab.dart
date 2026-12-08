@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
+import '../theme/app_theme.dart';
 
 class NewsTab extends StatefulWidget {
   const NewsTab({super.key});
@@ -69,13 +70,13 @@ class _NewsTabState extends State<NewsTab> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF111318),
+      backgroundColor: AppColors.bg,
       appBar: AppBar(
         title: const Text(
           '마켓 인사이트',
           style: TextStyle(fontWeight: FontWeight.w900),
         ),
-        backgroundColor: const Color(0xFF1E222D),
+        backgroundColor: AppColors.surface,
         elevation: 0,
         actions: [
           IconButton(
@@ -134,12 +135,12 @@ class _NewsTabState extends State<NewsTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: Colors.white54, size: 52),
+            Icon(icon, color: AppColors.ink3, size: 52),
             const SizedBox(height: 16),
             Text(
               message,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, height: 1.5),
+              style: const TextStyle(color: AppColors.ink2, height: 1.5),
             ),
             const SizedBox(height: 16),
             OutlinedButton.icon(
@@ -158,7 +159,7 @@ class _NewsTabState extends State<NewsTab> {
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E222D),
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
@@ -177,7 +178,7 @@ class _NewsTabState extends State<NewsTab> {
               ),
               Text(
                 item['time_ago'] ?? '방금 전',
-                style: const TextStyle(color: Colors.white38, fontSize: 12),
+                style: const TextStyle(color: AppColors.ink3, fontSize: 12),
               ),
             ],
           ),
@@ -185,7 +186,7 @@ class _NewsTabState extends State<NewsTab> {
           Text(
             item['title'] ?? '',
             style: const TextStyle(
-              color: Colors.white,
+              color: AppColors.ink,
               fontSize: 18,
               fontWeight: FontWeight.w800,
               height: 1.3,
@@ -195,7 +196,7 @@ class _NewsTabState extends State<NewsTab> {
           Text(
             item['summary'] ?? '',
             style: const TextStyle(
-              color: Colors.white70,
+              color: AppColors.ink2,
               fontSize: 14,
               height: 1.5,
             ),
@@ -209,12 +210,12 @@ class _NewsTabState extends State<NewsTab> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.white10,
+                  color: AppColors.border,
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   "${item['premium_metrics']?['badge'] ?? 'Yahoo Finance'} | ${item['premium_metrics']?['insight_score'] ?? '원문 제공'}",
-                  style: const TextStyle(color: Colors.white60, fontSize: 11),
+                  style: const TextStyle(color: AppColors.ink2, fontSize: 11),
                 ),
               ),
               InkWell(
