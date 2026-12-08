@@ -22,7 +22,7 @@ void main() async {
   await ServerFailover.instance.start();
 
   // 4. 앱 실행 전 Supabase를 먼저 연결합니다.
-  await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
+  await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseKey);
   await MobileAds.instance.initialize();
 
   runApp(

@@ -59,7 +59,7 @@ class ApiService {
         return body.map((dynamic item) => MarketIndex.fromJson(item)).toList();
       }
     } catch (e) {
-      print("❌ 시장 데이터 호출 오류: $e");
+      debugPrint("❌ 시장 데이터 호출 오류: $e");
     }
     return [];
   }
@@ -97,7 +97,7 @@ class ApiService {
         }
       }
     } catch (e) {
-      print("일일 레포트 호출 오류: $e");
+      debugPrint("일일 레포트 호출 오류: $e");
     }
     return [];
   }
@@ -176,10 +176,10 @@ class ApiService {
         // 서버 응답이 바로 리스트인 경우
         return body is List ? body : [];
       } else {
-        print("❌ 서버 응답 오류: ${response.statusCode}");
+        debugPrint("❌ 서버 응답 오류: ${response.statusCode}");
       }
     } catch (e) {
-      print("❌ 게시글 데이터 호출 오류: $e");
+      debugPrint("❌ 게시글 데이터 호출 오류: $e");
     }
     return [];
   }

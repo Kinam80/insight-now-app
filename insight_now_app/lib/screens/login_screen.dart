@@ -41,6 +41,10 @@ class _LoginScreenState extends State<LoginScreen> {
         _passwordController.text,
         rememberMe: _isRememberMe,
       );
+      // 로그인 화면은 메인 화면 위에 열리므로, 성공하면 원래 보던 화면으로 돌아갑니다.
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(true);
+      }
     } catch (_) {
       if (mounted) {
         _showErrorDialog('이메일 또는 비밀번호를 다시 확인해주세요.');
@@ -87,6 +91,12 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  void _browseAsGuest() {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -104,10 +114,23 @@ class _LoginScreenState extends State<LoginScreen> {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  const Color(0xFF071827).withOpacity(0.28),
-                  const Color(0xFF071827).withOpacity(0.52),
-                  const Color(0xFF030B14).withOpacity(0.76),
+                  const Color(0xFF071827).withValues(alpha: 0.28),
+                  const Color(0xFF071827).withValues(alpha: 0.52),
+                  const Color(0xFF030B14).withValues(alpha: 0.76),
                 ],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: IconButton(
+                  tooltip: '닫기',
+                  onPressed: _isSubmitting ? null : _browseAsGuest,
+                  icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                ),
               ),
             ),
           ),
@@ -120,9 +143,11 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Container(
                     padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
                     decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.90),
+                      color: Colors.white.withValues(alpha: 0.90),
                       borderRadius: BorderRadius.circular(28),
-                      border: Border.all(color: Colors.white.withOpacity(0.55)),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.55),
+                      ),
                       boxShadow: const [
                         BoxShadow(
                           color: Color(0x88000000),
@@ -263,6 +288,10 @@ class _LoginScreenState extends State<LoginScreen> {
                                   );
                                 },
                           child: const Text('회원가입 하러가기'),
+                        ),
+                        TextButton(
+                          onPressed: _isSubmitting ? null : _browseAsGuest,
+                          child: const Text('로그인 없이 둘러보기'),
                         ),
                       ],
                     ),
