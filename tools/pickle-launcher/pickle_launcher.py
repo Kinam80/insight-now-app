@@ -117,6 +117,19 @@
   닫히지 않은 문자열·괄호 짝) esprima/node 가 있으면 **실제 파서**로도 검사하는
   `tests/test_pickle_launcher_mobile_html.py` 를 넣었습니다 — 같은 실수는 pytest 가 머지 전에 막습니다.
 
+폰 리모콘 '앞선 요청' 잠금(먹통) 해결 (v1.6.15)
+- 증상: [📦 APK 파일 만들기] 가 실패한 뒤 다른 버튼을 누르면 `잠깐만요 — 앞선 요청을 보내는 중입니다.`
+  만 뜨고 [🔁 런처 다시 시작]·새로고침까지 먹통이 되었습니다.
+- 원인: `act()` 의 `busy` 잠금은 요청이 성공/실패로 **끝나야만** 풀리는데 `fetch` 에 시간 제한이 없었습니다.
+  PC 가 응답하지 않거나 폰 연결이 끊기면 promise 가 영원히 pending → 잠금이 영구히 남았고,
+  잠금이 모든 버튼에 걸려 복구 버튼까지 막혔습니다. 2.5초 주기 조회도 시간 제한이 없어
+  응답 없는 요청이 브라우저의 연결(호스트당 6개)을 모두 잡으면 새로고침조차 안 됩니다.
+- 고침: 모든 요청에 `AbortController` **12초** 제한(`REQUEST_TIMEOUT_MS`)과 `release()` 한 곳으로
+  모은 잠금 해제(성공·실패·시간 초과·예외 모두), 낡은 잠금(15초) 자동 해제,
+  긴급 버튼(`EMERGENCY_ACTIONS` — 런처 다시 시작·작업 모두 중지·서버 중지) 잠금 예외,
+  조회 1개 제한. 서버는 `MOBILE_ACTION_WAIT`(12초) 안에 반드시 답하고 화면이 닫히는 중이면 즉시 답합니다.
+  회귀 테스트: `tests/test_pickle_launcher_mobile_busy.py` (quickjs 로 script 를 실제 실행).
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -171,7 +184,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.14"
+APP_VERSION = "1.6.15"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -5751,6 +5764,10 @@ MOBILE_LOCK_SECONDS = 60
 MOBILE_COOKIE_NAME = "pickle_remote_session"
 MOBILE_CSRF_HEADER = "X-Pickle-Remote"
 MOBILE_MAX_BODY = 64 * 1024
+# 폰 요청 하나를 화면(Tk) 스레드가 처리해 줄 때까지 기다리는 최대 시간 (v1.6.15)
+#   화면이 응답하지 않아도 이 시간이 지나면 폰에 반드시 답을 준다 — 예전에는 20초를 기다린 뒤였고,
+#   그 사이 폰은 '앞선 요청 진행 중' 잠금에 갇혀 새로고침조차 되지 않았다.
+MOBILE_ACTION_WAIT = 12.0
 
 # 폰에서 실행할 수 있는 동작은 이 목록뿐이다 (화이트리스트 · 임의 명령 실행 불가).
 MOBILE_ACTIONS: tuple[str, ...] = (
@@ -7749,6 +7766,8 @@ class MobileHTTPServer(http.server.ThreadingHTTPServer):
 
     allow_reuse_address = not IS_WINDOWS
     daemon_threads = True
+    # 접속이 몰려도(폰이 요청을 여러 개 보내며 기다릴 때) 연결 줄이 넘치지 않게 늘린다 (v1.6.15)
+    request_queue_size = 64
 
 
 class MobileRemoteServer:
@@ -7847,6 +7866,9 @@ class MobileRemoteServer:
             server_version = f"PickleRemote/{remote.version}"
             sys_version = ""
             protocol_version = "HTTP/1.1"
+            # v1.6.15 — 폰이 사라진 연결(와이파이 끊김·화면 꺼짐)을 0으로 묶지 않도록
+            #   소켓 읽기/쓰기에도 시간 제한을 둔다. 기본값(None)이면 영원히 매달려 있다.
+            timeout = 30
 
             def log_message(self, fmt, *args):  # 콘솔을 조용하게 (요청마다 출력하지 않는다)
                 remote.last_request = (self.command, self.path, fmt % args)
@@ -7887,7 +7909,11 @@ class MobileRemoteServer:
                     body = self.rfile.read(length) if length else b""
                 headers = {str(key): str(value) for key, value in self.headers.items()}
                 client = self.client_address[0] if self.client_address else ""
-                response = remote.router.handle(method, parsed.path, query, headers, body, client)
+                try:
+                    response = remote.router.handle(method, parsed.path, query, headers, body, client)
+                except Exception as exc:  # pragma: no cover - 방어용
+                    # 어떤 경우라도 폰에는 답을 준다 — 침묵이 '앞선 요청 진행 중' 먹통을 만든다
+                    response = json_response({"ok": False, "error": f"서버 오류: {exc}"}, 500)
                 self._write(response)
 
             def do_GET(self):  # noqa: N802 - 표준 라이브러리 규칙
@@ -8119,8 +8145,16 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 <script>
 (function(){
   "use strict";
-  var state = null, logSeq = 0, busy = false;
+  var state = null, logSeq = 0, busy = false, busySince = 0;
   var $ = function(id){ return document.getElementById(id); };
+  // ── v1.6.15 — '앞선 요청' 하나가 끝나지 않아 폰 전체가 먹통이 되던 문제 ──
+  //   ① 모든 요청에 시간 제한을 둔다 — 제한을 넘으면 스스로 끊는다(AbortController).
+  //   ② 잠금(busy)은 성공·실패·시간초과·예외 어느 쪽으로 끝나도 반드시 풀린다.
+  //   ③ 제한 시간이 지나도 남아 있는 잠금은 '낡은 잠금'으로 보고 다음 버튼에서 스스로 푼다.
+  //   ④ [🔁 런처 다시 시작]·[작업 모두 중지] 같은 긴급 복구 버튼은 잠금과 상관없이 늘 눌린다.
+  var REQUEST_TIMEOUT_MS = 12000;   // 요청 하나의 최대 대기 (PC 응답이 없으면 12초 뒤 취소)
+  var BUSY_STALE_MS = 15000;        // 이보다 오래 잠겨 있으면 낡은 잠금으로 보고 푼다
+  var EMERGENCY_ACTIONS = {restart: 1, stop: 1, stop_server: 1};
   // 쿠키가 막힌 브라우저(사생활 보호·앱 내 브라우저)에서도 로그인이 유지되도록
   // 서버가 준 토큰을 sessionStorage 에도 둔다 (v1.6.4).
   var TOKEN_KEY = "pickleRemoteToken";
@@ -8135,8 +8169,27 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     options = options || {};
     var headers = Object.assign({"Content-Type":"application/json","X-Pickle-Remote":"1"}, options.headers || {});
     if(token) headers["Authorization"] = "Bearer " + token;
-    return fetch(path, {method: options.method || "GET", credentials: "same-origin",
-      headers: headers, body: options.body, cache: "no-store", mode: "same-origin"});
+    var init = {method: options.method || "GET", credentials: "same-origin",
+      headers: headers, body: options.body, cache: "no-store", mode: "same-origin"};
+    var limit = options.timeout || REQUEST_TIMEOUT_MS;
+    if(typeof AbortController === "undefined"){
+      // 아주 오래된 브라우저 — 끊을 수단이 없어도 act() 가 잠금 감시 시계로 풀어 준다
+      return fetch(path, init);
+    }
+    var ctrl = new AbortController(), timer = 0;
+    init.signal = ctrl.signal;
+    var request = fetch(path, init);
+    // 응답 머리가 오지 않으면 limit 뒤에 요청을 취소하고 '시간 초과' 오류로 끝낸다
+    return new Promise(function(resolve, reject){
+      timer = setTimeout(function(){
+        try { ctrl.abort(); } catch(e) {}
+        var err = new Error("PC 응답 시간 초과 (" + Math.round(limit / 1000) + "초)");
+        err.pickleTimeout = true;
+        reject(err);
+      }, limit);
+      request.then(function(res){ clearTimeout(timer); resolve(res); },
+                   function(err){ clearTimeout(timer); reject(err); });
+    });
   }
   function el(tag, cls, text){ var n=document.createElement(tag); if(cls) n.className=cls; if(text!==undefined) n.textContent=text; return n; }
   function toast(text, bad){
@@ -8175,17 +8228,48 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
   }
 
   function act(action, project, target, label){
-    if(busy) { toast("잠깐만요 — 앞선 요청을 보내는 중입니다.", true); return; }
-    busy = true;
-    api("/api/action", {method:"POST", body: JSON.stringify({action: action, project: project || "", target: target || ""})})
-      .then(function(res){ return res.json().catch(function(){return {};}).then(function(data){
-        busy = false;
-        if(res.status === 401){ saveToken(""); loggedOut(); toast("다시 로그인해 주세요.", true); return; }
-        toast((data.ok ? "▶ " : "✕ ") + (data.message || data.error || "요청을 보냈습니다."), !data.ok);
-        setDot(data.ok);
-        refresh();
-      });})
-      .catch(function(){ busy=false; toast("요청을 보내지 못했습니다.", true); });
+    var emergency = !!EMERGENCY_ACTIONS[action];
+    if(busy && !emergency){
+      var waited = Date.now() - busySince;
+      if(waited < BUSY_STALE_MS){
+        toast("잠깐만요 — 앞선 요청을 보내는 중입니다. (PC 응답이 없으면 잠금이 저절로 풀립니다)", true);
+        return;
+      }
+      // v1.6.15 — 응답이 영영 오지 않아 남아 있던 낡은 잠금은 스스로 푼다 (예전엔 영구 먹통)
+      busy = false;
+    }
+    busy = true; busySince = Date.now();
+    var released = false;
+    function release(){ if(!released){ released = true; busy = false; } }
+    function done(res, data){
+      release();
+      if(res.status === 401){ saveToken(""); loggedOut(); toast("다시 로그인해 주세요.", true); return; }
+      toast((data.ok ? "▶ " : "✕ ") + (data.message || data.error || "요청을 보냈습니다."), !data.ok);
+      setDot(data.ok);
+      refresh();
+    }
+    function failed(err){
+      release();
+      setDot(false);
+      var name = label || action;
+      if(err && err.pickleTimeout){
+        if(emergency){
+          toast(name + " — PC 가 응답하지 않습니다. 5~10초 뒤 이 화면을 새로고침해 주세요. (잠금은 풀었습니다)", true);
+        } else {
+          toast(name + " — PC 응답이 없어 " + Math.round(REQUEST_TIMEOUT_MS / 1000) + "초 뒤 취소했습니다. 잠금은 풀었습니다.", true);
+        }
+      } else {
+        toast(name + " — 요청을 보내지 못했습니다. 잠금은 풀었습니다.", true);
+      }
+      connProblem(true, location.origin);
+    }
+    // try/catch + then/catch 어느 쪽으로 끝나도 release() 를 반드시 지나간다
+    try {
+      api("/api/action", {method:"POST", body: JSON.stringify({action: action, project: project || "", target: target || ""})})
+        .then(function(res){
+          return res.json().catch(function(){ return {}; }).then(function(data){ done(res, data); }, function(){ failed(null); });
+        }, function(err){ failed(err); });
+    } catch(err) { failed(err); }
   }
 
   function setDot(ok){ var d=$("dot"); d.className = "dot " + (ok===false ? "off" : "on"); }
@@ -8402,33 +8486,44 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     servers.forEach(function(s){ sbox.appendChild(serverCard(s)); });
   }
 
+  // v1.6.15 — 2.5초 주기 조회가 응답 없는 요청으로 쌓이면 브라우저의 연결(6개)이 모두 묶여
+  //   화면이 통째로 멈추던 문제를 막는다. 같은 조회는 한 번에 하나만 보낸다.
+  var refreshing = false, polling = false;
   function refresh(){
+    if(refreshing) return Promise.resolve();
+    refreshing = true;
     return api("/api/state").then(function(res){
       if(res.status === 401){ saveToken(""); loggedOut(); return; }
       connProblem(false);
       return res.json().then(render);
-    }).catch(function(){ setDot(false); connProblem(true, location.origin); });
+    }, function(){ setDot(false); connProblem(true, location.origin); })
+      .then(function(){ refreshing = false; }, function(){ refreshing = false; });
+  }
+
+  function applyLogs(data){
+    var lines = data.lines || [];
+    if(lines.length){
+      var pre = $("log"), near = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
+      lines.forEach(function(line){
+        var span = el("span", line.tag || "", line.text || "");
+        pre.appendChild(span);
+        logSeq = Math.max(logSeq, line.seq || logSeq);
+      });
+      while(pre.childNodes.length > 600){ pre.removeChild(pre.firstChild); }
+      if(near) pre.scrollTop = pre.scrollHeight;
+    }
+    if(typeof data.next === "number") logSeq = Math.max(logSeq, data.next);
   }
 
   function pollLogs(){
-    if(!$("autoLog").checked) return;
+    var box = $("autoLog");
+    if(!box || !box.checked || polling) return;
+    polling = true;
     api("/api/logs?since=" + logSeq).then(function(res){
       if(res.status === 401){ saveToken(""); loggedOut(); return; }
-      return res.json().then(function(data){
-        var lines = data.lines || [];
-        if(lines.length){
-          var pre = $("log"), near = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
-          lines.forEach(function(line){
-            var span = el("span", line.tag || "", line.text || "");
-            pre.appendChild(span);
-            logSeq = Math.max(logSeq, line.seq || logSeq);
-          });
-          while(pre.childNodes.length > 600){ pre.removeChild(pre.firstChild); }
-          if(near) pre.scrollTop = pre.scrollHeight;
-        }
-        if(typeof data.next === "number") logSeq = Math.max(logSeq, data.next);
-      });
-    }).catch(function(){});
+      return res.json().then(applyLogs);
+    }, function(){})
+      .then(function(){ polling = false; }, function(){ polling = false; });
   }
 
   $("officeCheckBtn").onclick = function(){ act("office_check", "", "", "사무실 점검"); };
@@ -8453,7 +8548,11 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     else if(!token){ connProblem(false); }
   })
     .catch(function(){ setDot(false); connProblem(true, location.origin); });
-  setInterval(function(){ if(!$("main").classList.contains("hidden")){ refresh(); pollLogs(); } }, 2500);
+  // 폰 화면이 꺼져 있거나 다른 앱을 보고 있을 때는 조회하지 않는다 (연결이 쌓이지 않게, v1.6.15)
+  setInterval(function(){
+    if(document.hidden) return;
+    if(!$("main").classList.contains("hidden")){ refresh(); pollLogs(); }
+  }, 2500);
 })();
 </script>
 </body>
@@ -10060,8 +10159,9 @@ class LauncherRemoteBridge:
     화면 루프(_drain_queue)가 처리한 뒤 결과를 돌려받는다.
     """
 
-    def __init__(self, app: "LauncherApp"):
+    def __init__(self, app: "LauncherApp", wait_timeout: float = MOBILE_ACTION_WAIT):
         self.app = app
+        self.wait_timeout = float(wait_timeout)
 
     def snapshot(self, host: str = "") -> dict:
         return self.app.mobile_snapshot(host)
@@ -10082,18 +10182,32 @@ class LauncherRemoteBridge:
         return self.app.export_apks()
 
     def perform(self, action: str, project: str = "", target: str = "") -> tuple[bool, str]:
+        """폰이 누른 동작을 화면 스레드에 맡기고 결과를 기다린다 (v1.6.15).
+
+        기다리는 시간에는 반드리 한계가 있다 — 화면이 줄을 잡고 있어도
+        `wait_timeout` 초가 지나면 폰에 **답을 준다**. 폰이 영원히 기다리다
+        '앞선 요청 진행 중' 잠금에 갇혀 먹통이 되던 문제의 서버 쪽 원인이다.
+        """
         app = self.app
         if threading.get_ident() == getattr(app, "_ui_thread", 0):
             return app.handle_remote_action(action, project, target)
+        if bool(getattr(app, "_closing", False)):
+            return False, "실행기를 닫는 중입니다. 다시 열어 주세요."
+        limit = max(0.5, float(self.wait_timeout))
         slot: dict[str, object] = {
             "event": threading.Event(),
-            "result": (False, "시간 초과 — PC 실행기 화면이 응답하지 않습니다."),
+            "result": (False, f"시간 초과 — PC 실행기 화면이 {limit:g}초 안에 응답하지 않았습니다."),
         }
         app.queue.put(("remote_action", {"action": action, "project": project, "target": target, "slot": slot}))
         event = slot.get("event")
+        answered = True
         if isinstance(event, threading.Event):
-            event.wait(20.0)
+            answered = event.wait(limit)
         result = slot.get("result") or (False, "결과를 받지 못했습니다.")
+        if not answered:
+            # 화면이 아직 응답하지 않았다 — 나중에 (화면이 살아나면) 실행되더라도
+            # 폰에는 이미 '시간 초과'를 알려 주었다. 중복 실행을 막기 위해 표시를 남긴다.
+            slot["expired"] = True
         return tuple(result)  # type: ignore[return-value]
 
 
@@ -10115,6 +10229,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             # chat_id 가 없는(=아직 텔레그램을 안 쓴) 설정은 "토큰만 넣으면 보내기"로 한 번만 켍다.
             self.config["apk_export_telegram"] = True
         self.queue: "queue.Queue[Event]" = queue.Queue()
+        self._closing = False  # 창을 닫는 중인가 — 폰 요청을 기다리지 않고 바로 답한다 (v1.6.15)
         self.jobs = JobBoard()  # 프로젝트별로 동시에 도는 작업들
         # 외부 터널(Cloudflare) — 로컬 서버를 https 주소로도 연다 (v1.6.9)
         self.tunnels = TunnelManager(log=self._tunnel_log)
@@ -13354,6 +13469,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         """HTTP 스레드가 큐에 넣은 폰 요청을 화면 스레드에서 실행하고 결과를 돌려준다."""
         data = payload if isinstance(payload, dict) else {}
         slot = data.get("slot")
+        if isinstance(slot, dict) and slot.get("expired"):
+            # 폰에는 이미 '시간 초과'를 알려 주었지만, 누른 사람의 뜻은 살려서 그대로 실행한다.
+            self._append(
+                f"⌛ {data.get('action') or ''} — 폰은 기다리다 끊었지만 받은 요청이라 그대로 실행합니다.",
+                "info",
+            )
         try:
             ok, message = self.handle_remote_action(
                 str(data.get("action") or ""),
@@ -13430,6 +13551,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self._render_active_tab()
 
     def _on_close(self) -> None:
+        # v1.6.15 — 닫는 중에는 폰 요청을 12초씩 기다리지 않고 바로 "닫는 중"이라고 답한다
+        self._closing = True
         busy = self.jobs.count() > 0
         # 이미 돌고 있던(재사용) 서버는 이 실행기가 끌 수 없으니 닫기 확인에서 뺐다 (v1.6.7)
         running_servers = len([record for record in self.servers.snapshot() if not record.external])
