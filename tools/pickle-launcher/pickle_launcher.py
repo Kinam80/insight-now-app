@@ -23,7 +23,7 @@
 모바일 웹 리모콘 (v1.5.0)
 - 집 밖에서 폰 브라우저로 이 실행기를 조작합니다. PC 안에 작은 웹 서버(표준 라이브러리)를 띄우고,
   Tailscale 같은 VPN 주소(100.x)로 폰에서 접속합니다.
-- PIN 하나로 로그인하고(5번 틀리면 1분 잠금), [최신 받기]·[PC 웹 실행]·[폰 설치]·[자동 감시]·
+- PIN 하나로 로그인하고(5번 틀리면 1분 잠금), [최신 받기]·[PC 웹 실행]·[USB 폰 설치]·[자동 감시]·
   [작업 중지]·[런처 업데이트]·[서버 중지] 만 실행할 수 있습니다 (임의 명령 실행 불가).
 - 실행 중인 서버는 폰에서 바로 열 수 있는 주소로 보여 줍니다. 개발 서버는 0.0.0.0 에 바인딩해
   같은 네트워크의 폰에서도 열립니다.
@@ -53,7 +53,7 @@
 - v1.6.5 에서 이미 만든 `profile=private,domain` 규칙은 [🖥️ PC 서버 켜기] 때 **지우고 새로 추가**(UAC 1회)합니다.
 
 공유용 APK 는 폴더에 딱 1개, 소스는 제자리에서 (v1.6.8)
-- [📦 공유용 APK 만들기] 로 고른 폴더에는 **완성된 .apk 파일 1개만** 생깁니다.
+- [📦 APK 파일 만들기] 로 고른 폴더에는 **완성된 .apk 파일 1개만** 생깁니다.
   그 폴더에 저장소를 새로 받거나(clone) 빌드 폴더를 만들지 않습니다 — 소스 받기·`flutter build` 는
   이미 있는 프로젝트 폴더(또는 런처 내부 작업 폴더 `~/pickle-launcher-work`)에서만 합니다.
 - 작업 폴더로 이미 프로젝트가 들어 있는 폴더(예: `...\앱\인사이트`)를 골랐으면 **그 폴더를 그대로 씁니다.**
@@ -85,14 +85,14 @@
 - 서버마다 500줄 링버퍼를 따로 두어 탭을 바꾸면 그 서버 로그만 보입니다 (작업 로그와 섞이지 않음).
 
 공유용 APK · 텔레그램 (v1.6.4 · v1.6.10)
-- USB 폰 없이 [📦 공유용 APK 만들기] 로 빌드해 바꿍화면·지정 폴더에 프로젝트명_YYYYMMDD_HHMM.apk 로 복사합니다.
+- USB 폰 없이 [📦 APK 파일 만들기] 로 빌드해 바꿍화면·지정 폴더에 프로젝트명_YYYYMMDD_HHMM.apk 로 복사합니다.
 - v1.6.10 — **봇 토큰만** 넣어 두면 getUpdates 로 내 대화방(chat_id)을 찾아 저장하고 sendDocument 로 APK 를 보냅니다 (50MB 제한).
   설정은 `config.json` 과 `%USERPROFILE%\\.pickle-launcher\\telegram.json` 에 같은 키(telegram_bot_token·telegram_chat_id)로 둘 다 씁니다.
-- 폰 리모콘(v8765)에도 [✈️ 텔레그램]·[🌐 외부 터널] 카드와 프로젝트별 [📦 공유 APK]·[🔁 런처 다시 시작] 이 있어
+- 폰 리모콘(v8765)에도 [✈️ 텔레그램]·[🌐 외부 터널] 카드와 프로젝트별 [📦 APK 파일 만들기]·[🔁 런처 다시 시작] 이 있어
   회사·밖에서 폰만으로 업데이트 → 토큰 → APK 텔레그램 수신까지 끝낼 수 있습니다 (v1.6.10).
 
 공유 APK 를 폰에서 바로 다운로드 (v1.6.11)
-- [📦 공유용 APK 만들기] 가 성공하면 런처가 **직접 만든 .apk 의 경로·파일명·크기·시각·프로젝트명**을
+- [📦 APK 파일 만들기] 가 성공하면 런처가 **직접 만든 .apk 의 경로·파일명·크기·시각·프로젝트명**을
   상태(config.json 의 last_export_apk · export_apk_history)에 적어 둡니다.
 - PIN 로그인한 폰 리모콘에서 `GET /api/export-apk/download` 가 그 파일을
   `Content-Type: application/vnd.android.package-archive` · `Content-Disposition: attachment` 로 **스트리밍**합니다.
@@ -164,7 +164,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.12"
+APP_VERSION = "1.6.13"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -930,7 +930,7 @@ def backend_plan_for(spec: RepoSpec, work_dir: Path | str) -> Optional[tuple[Pat
 
 
 def can_try_android(spec: RepoSpec) -> bool:
-    """[안드로이드 폰에 최신 설치]를 눌러 볼 수 있는 종류인지.
+    """[🔌 USB 폰 설치]를 눌러 볼 수 있는 종류인지.
 
     직접 입력한 저장소(kind="custom")는 받은 뒤에 Flutter 앱인지 확인한다.
     웹앱(node)·파이썬 프리셋은 APK 를 만들 수 없으므로 바로 막는다.
@@ -1002,20 +1002,20 @@ def python_executable() -> str:
 # ──────────────────────────────────────────────────────────────
 
 ACTION_TITLES = {
-    "android": "안드로이드 폰에 최신 설치",
+    "android": "USB 폰 설치",
     "web": "PC 웹으로 바로 실행",
     "backend": "PC 서버 켜기",
-    "export": "공유용 APK 만들기",
+    "export": "APK 파일 만들기",
     "sync": "최신 코드만 받기",
     "check": "환경 점검",
 }
 
 ACTION_BUTTON_LABELS = (
-    "📱  안드로이드 폰에 최신 설치",
+    "🔌  USB 폰 설치",
     "🌐  PC 웹으로 바로 실행",
     "🔄  최신 코드만 받기",
     "🛠️  환경 점검",
-    "📦  공유용 APK 만들기 (USB 없이)",
+    "📦  APK 파일 만들기 (USB 없이)",
     "⚙  APK 내보내기 설정",
 )
 
@@ -1436,7 +1436,7 @@ def reveal_in_folder(path: Path | str) -> None:
 
 # ── 공유 APK 를 폰 리모콘에서 바로 받기 (v1.6.11) ────────────────
 #
-#   [📦 공유용 APK 만들기] 가 성공하면 **런처가 직접 만든 .apk 의 경로만** 상태(config.json)에 적어 두고,
+#   [📦 APK 파일 만들기] 가 성공하면 **런처가 직접 만든 .apk 의 경로만** 상태(config.json)에 적어 두고,
 #   PIN 로그인한 폰 리모콘이 `GET /api/export-apk/download` 로 그 파일 하나를 그대로 내려받는다.
 #   - 텔레그램(봇 토큰)·클라우드 없이 폰 브라우저에서 버튼 한 번으로 설치까지 간다.
 #   - 요청에서 온 문자열은 '몇 번째 항목(번호)' 또는 '파일명'일 뿐 **경로로 쓰지 않는다**
@@ -1634,7 +1634,7 @@ def telegram_configured(token: object = "", chat_id: object = "") -> bool:
 #
 #   BotFather 가 준 **봇 토큰만** 넣으면, 런처가 getUpdates 로 그 봇과
 #   대화한 방(내 텔레그램)의 chat_id 를 스스로 찾아 저장합니다.
-#   일반 사용자는 자기 chat_id 숫자를 모르므로 [📦 공유용 APK 만들기] 만
+#   일반 사용자는 자기 chat_id 숫자를 모르므로 [📦 APK 파일 만들기] 만
 #   누르면 텔레그램으로 APK 가 오게 하려는 것입니다.
 #
 #   설정은 **두 곳**에 같은 JSON 키로 둔다 (외부 .bat 이 바로 쓸 수 있게 고정 경로):
@@ -2231,7 +2231,7 @@ def build_sync_steps(slug: str, work_dir: Path | str) -> list[Step]:
 
 
 def build_android_steps(spec: RepoSpec, work_dir: Path | str, device: Optional[str] = None) -> list[Step]:
-    """[안드로이드 폰에 최신 설치] — 받기 → Flutter 폴더 찾기 → APK 빌드 → adb 설치.
+    """[🔌 USB 폰 설치] — 받기 → Flutter 폴더 찾기 → APK 빌드 → adb 설치.
 
     v1.6.3: `mobile_app/` 처럼 한 단계 아래에 Flutter 앱이 있는 저장소와
     '직접 입력 · 다른 GitHub 저장소'(저장소를 받은 뒤 폴더를 찾는다)를 지원한다.
@@ -2442,7 +2442,7 @@ def build_export_steps(
     export_name: str = "",
     telegram: bool = False,
 ) -> list[Step]:
-    """[📦 공유용 APK 만들기] — USB 폰 없이 APK 를 만들어 폴더로 내보낸다 (v1.6.4).
+    """[📦 APK 파일 만들기] — USB 폰 없이 APK 를 만들어 폴더로 내보낸다 (v1.6.4).
 
     insight-now-app · ai-novel-st(mobile_app) 처럼 Flutter 앱이 있는 프로젝트에서
     git → clean → pub get → build apk --release 위에,
@@ -2452,7 +2452,7 @@ def build_export_steps(
     if not can_try_android(spec):
         raise LauncherError(
             f"'{spec.label}' 은(는) 안드로이드 APK 를 만드는 프로젝트가 아닙니다.\n"
-            "Flutter 앱(insight-now-app · ai-novel-st)에서만 [📦 공유용 APK 만들기]를 쓸 수 있습니다."
+            "Flutter 앱(insight-now-app · ai-novel-st)에서만 [📦 APK 파일 만들기]를 쓸 수 있습니다."
         )
     folder = export_dir_from(export_dir)
     name = export_name or apk_export_name(spec.label, spec.slug)
@@ -2487,7 +2487,7 @@ def build_export_steps(
         [
             Step(
                 kind="note",
-                title="공유용 APK 만들기",
+                title="APK 파일 만들기",
                 note=(
                     "폰을 USB 로 연결하지 않아도 됩니다. 빌드가 끝나면 "
                     f"'{name}' 로 {folder} 에 저장하고 탐색기로 보여 줍니다. (첫 빌드는 5~10분)"
@@ -2556,7 +2556,7 @@ def build_web_steps(
         if backend_in_repo(work_dir, spec.slug) is not None:
             return build_backend_steps(spec, work_dir, expose=expose)
         raise LauncherError(
-            "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
+            "직접 입력한 저장소는 [🔌 USB 폰 설치]와 [최신 코드만 받기]를 지원합니다.\n"
             "(Flutter 앱이면 폰 설치까지, backend/main.py 같은 서버가 있으면 PC 서버 켜기까지 됩니다)"
         )
     if not spec.supports_web:
@@ -2564,7 +2564,7 @@ def build_web_steps(
             return build_backend_steps(spec, work_dir, expose=expose)
         raise LauncherError(
             f"'{spec.label}' 은(는) PC 웹(web/ 폴더)으로도, 로컬 백엔드 서버로도 실행할 수 없는 프로젝트입니다.\n"
-            "[안드로이드 폰에 최신 설치]를 사용해 주세요."
+            "[🔌 USB 폰 설치]를 사용해 주세요."
         )
 
     project = project_path(spec, work_dir)
@@ -3064,7 +3064,7 @@ class TaskRunner(threading.Thread):
         name = step.export_name or apk_export_name(step.title or Path(cwd).name)
         target = copy_apk_to(source, folder, name)
         size_mb = target.stat().st_size / (1024 * 1024)
-        self.emit(("log", (f"📦 공유용 APK를 저장했습니다: {target}  ({size_mb:.1f}MB)", "ok")))
+        self.emit(("log", (f"📦 APK 파일을 저장했습니다: {target}  ({size_mb:.1f}MB)", "ok")))
         self.emit(("log", ("   ↳ 이 파일을 카카오톡·메일·USB로 보내면 폰에서 바로 설치할 수 있습니다.", "info")))
         # 화면(실행기)이 이 경로를 상태에 적어 두면 폰 리모콘에서 바로 내려받을 수 있다 (v1.6.11).
         self.emit(("apk_exported", (str(target), str(folder), self.job_label or str(step.title or ""))))
@@ -5493,12 +5493,12 @@ def relaunch_args(target_dir: Optional[Path | str] = None) -> list[str]:
 # ──────────────────────────────────────────────────────────────
 
 PROJECT_MODE_LABELS: dict[str, str] = {
-    "android": "📱 폰에 설치",
+    "android": "🔌 USB 폰 설치",
     "web": "🌐 PC 웹",
     "backend": "🖥️ PC 서버",
     "sync": "🔄 코드 받기",
     "check": "🛠️ 점검",
-    "export": "📦 공유 APK",
+    "export": "📦 APK 파일 만들기",
 }
 PROJECT_FIELDS = ("name", "slug", "repo_url", "target_dir", "mode", "last_updated_at")
 MAX_SAVED_PROJECTS = 30
@@ -5603,7 +5603,7 @@ def project_steps(
 ) -> list[Step]:
     """목록 한 줄의 [🔄 업데이트]가 실행할 작업 (폴더·저장소를 다시 고를 필요 없음).
 
-    mode="export" 는 [📦 공유용 APK 만들기] — 폰 리모콘에서도 같은 일을 한다 (v1.6.10).
+    mode="export" 는 [📦 APK 파일 만들기] — 폰 리모콘에서도 같은 일을 한다 (v1.6.10).
     """
     slug = str(entry.get("slug") or "")
     raw_dir = str(entry.get("target_dir") or "")
@@ -5678,8 +5678,8 @@ MOBILE_ACTIONS: tuple[str, ...] = (
 MOBILE_ACTION_LABELS: dict[str, str] = {
     "sync": "최신 받기",
     "web": "PC 웹 실행",
-    "android": "폰에 설치",
-    "export": "공유용 APK 만들기",
+    "android": "USB 폰 설치",
+    "export": "APK 파일 만들기",
     "watch_on": "자동 감시 켜기",
     "watch_off": "자동 감시 끄기",
     "stop": "작업 중지",
@@ -7490,13 +7490,13 @@ class RemoteRouter:
         selector = (query.get("index") or query.get("name") or [""])[0]
         if not records:
             return json_response(
-                {"ok": False, "error": "아직 만든 공유 APK 가 없습니다. PC 실행기에서 [📦 공유용 APK 만들기] 를 먼저 눌러 주세요."},
+                {"ok": False, "error": "아직 만든 APK 파일이 없습니다. PC 실행기에서 [📦 APK 파일 만들기] 를 먼저 눌러 주세요."},
                 404,
             )
         target = pick_exported_apk(records, selector)
         if target is None:
             return json_response(
-                {"ok": False, "error": "그 공유 APK 파일을 찾을 수 없습니다. 지워졌거나 옮겨졌으면 [📦 공유용 APK] 를 다시 눌러 주세요."},
+                {"ok": False, "error": "그 APK 파일을 찾을 수 없습니다. 지워졌거나 옮겨졌으면 [📦 APK 파일 만들기] 를 다시 눌러 주세요."},
                 404,
             )
         return file_response(target)
@@ -7978,8 +7978,8 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
              spellcheck="false" placeholder="123456789:AA...">
       <button class="primary" id="tgSaveBtn" type="button">저장하고 내 대화방 찾기</button>
       <p class="hint" id="tgHint">텔레그램에서 봇에게 /start 를 한 번 보낸 뒤 저장하면 대화방(chat_id)을 자동으로 찾습니다.</p>
-      <p class="hint">프로젝트 카드의 [📦 공유 APK] 를 누르면 PC 에서 빌드해 이 대화방으로 바로 보냅니다.</p>
-      <p class="hint">텔레그램을 쓰지 않아도 됩니다 — 빌드가 끝나면 아래 <b>📦 공유 APK</b> 카드에 <b>[⬇️ 내 폰으로 바로 다운받기]</b> 버튼이 생깁니다.</p>
+      <p class="hint">프로젝트 카드의 [📦 APK 파일 만들기] 를 누르면 PC 에서 빌드해 이 대화방으로 바로 보냅니다.</p>
+      <p class="hint">텔레그램을 쓰지 않아도 됩니다 — 빌드가 끝나면 아래 <b>📦 APK 파일 만들기</b> 카드에 <b>[⬇️ 내 폰으로 바로 다운받기]</b> 버튼이 생깁니다.</p>
     </div>
   </section>
 
@@ -8000,9 +8000,9 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
   </section>
 
   <section class="card">
-    <h2>📦 공유 APK — 내 폰으로 바로 받기 <span class="badge" id="apkBadge">-</span></h2>
+    <h2>📦 APK 파일 만들기 — 내 폰으로 바로 받기 <span class="badge" id="apkBadge">-</span></h2>
     <div id="apkBox"><p class="empty">불러오는 중…</p></div>
-    <p class="hint" id="apkHint">PC 에서 [📦 공유 APK] 를 누르면 빌드가 끝난 뒤 여기에 버튼이 생깁니다. 텔레그램 봇 토큰이 없어도 됩니다.</p>
+    <p class="hint" id="apkHint">PC 에서 [📦 APK 파일 만들기] 를 누르면 빌드가 끝난 뒤 여기에 버튼이 생깁니다. 텔레그램 봇 토큰이 없어도 됩니다.</p>
   </section>
 
   <section class="card">
@@ -8109,8 +8109,8 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     btn("🔄 최신 받기","sync");
     if(p.supports_web) btn("🌐 PC 웹","web");
     else if(p.supports_backend) btn("🖥️ PC 서버","web");
-    if(p.supports_android) btn("📱 폰 설치","android");
-    if(p.supports_android) btn("📦 공유 APK","export");
+    if(p.supports_android) btn("🔌 USB 폰 설치","android");
+    if(p.supports_android) btn("📦 APK 파일 만들기","export");
     if(p.busy){ var stop = el("button","danger","■ 중지"); stop.onclick=function(){ act("stop", p.key, "", "작업 중지"); }; row.appendChild(stop); }
     box.appendChild(row);
     return box;
@@ -8208,8 +8208,8 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     badge.textContent = ready.length ? (ready.length + "개") : (items.length ? "파일 없음" : "없음");
     if(!ready.length){
       box.appendChild(el("p","empty", items.length
-        ? "기록은 있지만 파일이 지워졌습니다 — PC 에서 [📦 공유 APK] 를 다시 눌러 주세요."
-        : "아직 만든 공유 APK 가 없습니다. PC 에서 [📦 공유 APK] 를 누르면 여기에 버튼이 생깁니다."));
+        ? "기록은 있지만 파일이 지워졌습니다 — PC 에서 [📦 APK 파일 만들기] 를 다시 눌러 주세요."
+        : "아직 만든 APK 파일이 없습니다. PC 에서 [📦 APK 파일 만들기] 를 누르면 여기에 버튼이 생깁니다."));
       return;
     }
     ready.slice(0, 3).forEach(function(it, index){
@@ -10260,7 +10260,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.export_hint_var = tk.StringVar(value="")
         ttk.Label(share_row, textvariable=self.export_hint_var, style="Sub.TLabel").grid(row=0, column=0, sticky="w")
         self.export_button = ttk.Button(
-            share_row, text="📦 공유용 APK 만들기", style="Small.TButton", command=lambda: self._start("export")
+            share_row, text="📦 APK 파일 만들기", style="Small.TButton", command=lambda: self._start("export")
         )
         self.export_button.grid(row=0, column=1, padx=(6, 0))
         self.export_settings_button = ttk.Button(
@@ -11667,7 +11667,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             pass
 
     def export_telegram_enabled(self) -> bool:
-        """[📦 공유용 APK 만들기] 가 끝나면 텔레그램으로도 보낼지 (v1.6.10 — 봇 토큰만 있으면 된다)."""
+        """[📦 APK 파일 만들기] 가 끝나면 텔레그램으로도 보낼지 (v1.6.10 — 봇 토큰만 있으면 된다)."""
         token, _chat = effective_telegram_settings(self.config, config_path=self.config_path)
         return bool(self.config.get("apk_export_telegram")) and bool(token)
 
@@ -11760,7 +11760,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.queue.put(("telegram_saved", {"token": token, "chat_id": found.chat_id}))
         return {
             "ok": True,
-            "message": "✅ " + found.message() + " — 이제 [📦 공유용 APK 만들기] 를 누르면 텔레그램으로 보냅니다.",
+            "message": "✅ " + found.message() + " — 이제 [📦 APK 파일 만들기] 를 누르면 텔레그램으로 보냅니다.",
             "has_token": True,
             "chat_id": found.chat_id,
             "chat_name": found.label,
@@ -11915,7 +11915,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 ok, message = self._run_saved_project(entry, mode="export", quiet=True)
                 if ok:
                     telegram = "텔레그램으로도 보냅니다" if self.export_telegram_enabled() else "텔레그램은 꺼져 있습니다"
-                    message = f"📦 공유용 APK 만들기를 시작했습니다 — {telegram}. 진행 상황은 아래 로그에 보입니다."
+                    message = f"📦 APK 파일 만들기를 시작했습니다 — {telegram}. 진행 상황은 아래 로그에 보입니다."
                 return ok, message
             return self._run_saved_project(entry, mode=action, quiet=True)
         if action == "stop":
@@ -12315,7 +12315,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.custom_hint.configure(foreground="#5b6472" if is_custom else "#b9bfc8")
         spec = repo_by_label(self.repo_var.get())
         if is_custom:
-            self.repo_note.configure(text="다른 저장소도 안에 Flutter 앱(mobile_app 등)이 있으면 [안드로이드 폰에 최신 설치]까지 됩니다.")
+            self.repo_note.configure(text="다른 저장소도 안에 Flutter 앱(mobile_app 등)이 있으면 [🔌 USB 폰 설치]까지 됩니다.")
         elif spec is not None:
             self.repo_note.configure(text=spec.note)
         self._refresh_action_buttons()
@@ -12477,7 +12477,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             if spec.kind == "custom":
                 messagebox.showinfo(
                     APP_NAME,
-                    "직접 입력한 저장소는 [안드로이드 폰에 최신 설치]와 [최신 코드만 받기]를 지원합니다.\n"
+                    "직접 입력한 저장소는 [🔌 USB 폰 설치]와 [최신 코드만 받기]를 지원합니다.\n"
                     "(안에 Flutter 앱이 있으면 폰 설치까지, backend/main.py 같은 서버가 있으면 PC 서버 켜기까지 됩니다)",
                     parent=self.root,
                 )
@@ -12485,7 +12485,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 messagebox.showinfo(
                     APP_NAME,
                     f"'{spec.label}' 은(는) web/ 폴더도, 로컬 백엔드 서버도 없어 PC 에서 실행할 수 없습니다.\n"
-                    "[안드로이드 폰에 최신 설치]를 사용해 주세요.",
+                    "[🔌 USB 폰 설치]를 사용해 주세요.",
                     parent=self.root,
                 )
             return
@@ -13225,7 +13225,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     else:
                         self._save_state()
                         self._append(
-                            "📱 폰 리모콘의 [📦 공유 APK] 카드에서 바로 받을 수 있습니다 — "
+                            "📱 폰 리모콘의 [📦 APK 파일 만들기] 카드에서 바로 받을 수 있습니다 — "
                             f"{record['name']} · {apk_size_text(record['size'])}",
                             "info",
                         )

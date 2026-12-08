@@ -1,4 +1,4 @@
-"""pickle-launcher v1.6.12 — 폰 리모콘 HTML 의 <script> 가 실제로 문법에 맞는지 검사한다.
+"""pickle-launcher v1.6.13 — 폰 리모콘 HTML 의 <script> 가 실제로 문법에 맞는지 검사한다.
 
 왜 필요한가 (v1.6.11 사고)
 - `MOBILE_HTML_TEMPLATE` 은 raw 문자열(`r\"\"\"`)이 아닌 일반 `\"\"\"` 문자열이다.
