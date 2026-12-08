@@ -130,6 +130,20 @@
   조회 1개 제한. 서버는 `MOBILE_ACTION_WAIT`(12초) 안에 반드시 답하고 화면이 닫히는 중이면 즉시 답합니다.
   회귀 테스트: `tests/test_pickle_launcher_mobile_busy.py` (quickjs 로 script 를 실제 실행).
 
+원격 실행이 PC 모달 창으로 런처를 먹통으로 만들던 문제 (v1.6.16)
+- 증상: 밖에서 폰으로 [📦 APK 파일 만들기] 를 눌렀다 실패하자 집 PC 에 빨간 X 경고 창이
+  떴고, 그 뒤로는 폰의 어떤 요청([🔁 런처 다시 시작] 포함)도 전부 `시간 초과`가 되었습니다.
+- 원인: `messagebox` 는 **모달**이라 PC 앞에 사람이 없으면 [확인]을 누를 때까지 Tk 메인
+  스레드가 그 자리에 붙잡히고, 다음 조회 예약(`root.after`)이 `_drain_queue` 의 **맨 끝**에
+  있어서 예약 자체가 되지 않았습니다 → 폰 요청을 나르는 큐가 **영구히** 멈췄습니다.
+- 고침: ⑴ 작업 출처를 `Job.remote`·`_remote_jobs[key]` 로 기억하고, 폰·자동 감시에서
+  시작한 작업의 성공·실패는 **어떤 경우에도 팝업 없이** 로그·상태·폰 화면에만 남깁니다
+  (`_finish`, `_launch_steps`, `_run_saved_project`, `_install_update`, `_restart_launcher`).
+  ⑵ `_drain_queue` 가 처리 **전에** 다음 조회를 예약하고, 중첩 진입은 `_draining` 으로 걸러
+  어떤 창이 떠 있어도 큐가 살아 있습니다. ⑶ 화면이 멈췄으면(`ui_unresponsive`)
+  폰의 [🔁 런처 다시 시작] 은 HTTP 스레드에서 `emergency_restart()` 로 강제 재시작합니다.
+  회귀 테스트: `tests/test_pickle_launcher_remote_popup.py`.
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -184,7 +198,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.15"
+APP_VERSION = "1.6.16"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -3769,6 +3783,11 @@ class Job:
     runner: "TaskRunner"
     started: float = field(default_factory=time.time)
     mode: str = ""
+    # v1.6.16 — 폰(모바일 리모콘)·자동 감시에서 시작한 작업인가.
+    #   True 이면 결과·오류를 PC 화면의 모달 확인 창(messagebox)으로 띄우지 않는다.
+    #   모달 창은 Tk 메인 스레드를 붙잡아 두어(사용자가 PC 에서 [확인]을 누를 때까지)
+    #   폰 요청을 나르는 큐가 멈추고, 이후 모든 원격 조작이 '시간 초과'로 죽었다.
+    remote: bool = False
 
     @property
     def alive(self) -> bool:
@@ -3841,7 +3860,15 @@ class JobBoard:
         return True, ""
 
     # ── 변경 ──
-    def start(self, key: str, label: str, title: str, runner: "TaskRunner", mode: str = "") -> Job:
+    def start(
+        self,
+        key: str,
+        label: str,
+        title: str,
+        runner: "TaskRunner",
+        mode: str = "",
+        remote: bool = False,
+    ) -> Job:
         job = Job(
             key=str(key),
             label=str(label),
@@ -3849,6 +3876,7 @@ class JobBoard:
             runner=runner,
             started=float(self._clock()),
             mode=str(mode),
+            remote=bool(remote),
         )
         with self._lock:
             self._jobs[job.key] = job
@@ -10208,6 +10236,14 @@ class LauncherRemoteBridge:
             # 화면이 아직 응답하지 않았다 — 나중에 (화면이 살아나면) 실행되더라도
             # 폰에는 이미 '시간 초과'를 알려 주었다. 중복 실행을 막기 위해 표시를 남긴다.
             slot["expired"] = True
+            # v1.6.16 — 긴급 복구: 화면이 정말 멈춰 있으면(모달 창·멈춘 Tk 스레드)
+            #   [🔁 런처 다시 시작]만은 화면을 거치지 않고 HTTP 스레드에서 처리한다.
+            #   폰에 답이 닿을 시간을 두고 새 실행기를 띄운 뒤 이 프로세스를 끝낸다.
+            if action == "restart":
+                stuck = getattr(app, "ui_unresponsive", None)
+                emergency = getattr(app, "schedule_emergency_restart", None)
+                if callable(stuck) and callable(emergency) and bool(stuck(limit)):
+                    return tuple(emergency(limit))  # type: ignore[return-value]
         return tuple(result)  # type: ignore[return-value]
 
 
@@ -10267,6 +10303,12 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.mobile_port = normalize_mobile_port(self.config.get("mobile_port"))
         self.pin_store = MobilePinStore(self.config, self.config_path)
         self._remote_update = False
+        # v1.6.16 — 작업별 출처(폰·자동 감시)와 화면 큐 감시용 상태
+        self._remote_jobs: dict[str, bool] = {}
+        self._draining = False
+        self._poll_after_id: Optional[str] = None
+        self._ui_beat = time.monotonic()  # 화면(_drain_queue)이 살아 있다는 표시
+        self._emergency_restart_scheduled = False
         self._watch_last_text = "아직 없음"
         self._watch_result_text = "아직 없음"
 
@@ -10283,7 +10325,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._refresh_servers()
         self._refresh_mobile_panel()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.after(self.POLL_MS, self._drain_queue)
+        self._schedule_poll()
         self.root.after(500, self.refresh_devices)
         self.root.after(400, self._detect_mobile_addresses)
         self.root.after(1200, self._auto_start_mobile)
@@ -12156,7 +12198,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             # v1.6.10 — 폰에서 업데이트를 끝냈을 때 PC 앞에 가지 않고 새 버전으로 다시 뜨게 한다.
             # 응답이 폰에 닿은 뒤(0.8초) 다시 시작해야 브라우저가 '연결 끊김'을 잡지 않는다.
             self._append("🔁 폰에서 요청한 런처 다시 시작 — 새 버전으로 뜨면 폰 화면을 새로고칠해 주세요.", "ok")
-            self.root.after(800, lambda: self._restart_launcher(Path(__file__).resolve().parent))
+            self.root.after(800, lambda: self._restart_launcher(Path(__file__).resolve().parent, quiet=True))
             return True, "런처를 다시 시작합니다. 5~10초 뒤 폰 화면을 새로고침하고 같은 PIN 으로 다시 연결해 주세요."
         if action == "stop_server":
             record = self.servers.get(str(target or project or ""))
@@ -12780,17 +12822,23 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         mode: str = "",
         record: bool = False,
         key: str = "",
+        quiet: bool = False,
     ) -> None:
         """작업 목록을 실행기에 넘긴다 (직접 고른 작업·목록의 1클릭 업데이트 공통).
 
         record=True 이면 이 프로젝트를 [내 프로젝트] 목록에 남긴다.
         작업은 프로젝트별로 따로 돈다 — 다른 프로젝트의 작업을 막지 않는다.
+        quiet=True 는 폰(모바일 리모콘)·자동 감시에서 온 실행 — PC 화면에 모달 창을
+        띄우지 않는다 (v1.6.16). 이 작업의 결과도 `_finish` 에서 팝업 없이 기록만 된다.
         """
         label = spec.label if spec is not None else (title or "작업")
         key = key or project_key(spec, work_dir)
         allowed, why = self.jobs.can_start(key)
         if not allowed:
-            messagebox.showinfo(APP_NAME, why, parent=self.root)
+            if quiet:
+                self._append(f"⚠ {why}", "warn")
+            else:
+                messagebox.showinfo(APP_NAME, why, parent=self.root)
             return
         self._active_key = spec.key if spec is not None else ""
         if record and spec is not None:
@@ -12823,7 +12871,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             firewall=self._firewall_for_server,
             tunnel_settings=self._tunnel_settings,
         )
-        self.jobs.start(key, label, title, runner, mode=mode)
+        self.jobs.start(key, label, title, runner, mode=mode, remote=quiet)
+        # 결과 콜백(_finish)이 작업 객체를 이미 잃어버려도 출처를 알 수 있게 따로 적어 둔다
+        self._remote_jobs[key] = bool(quiet)
         self._last_runner = runner
         self._refresh_busy_state()
         self.status_var.set(f"⏳ [{label}] {title} 시작…")
@@ -13142,6 +13192,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             mode=str(chosen.get("mode") or "sync"),
             record=True,
             key=key,
+            quiet=quiet,
         )
         return True, f"{title} — 시작했습니다."
 
@@ -13237,7 +13288,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         if remote:
             # 폰에서 누른 업데이트 — 물어보지 않고 그대로 설치한다 (다시 시작은 PC에서).
             self._append("• 폰에서 요청한 업데이트라 확인 창 없이 설치하고, 설치가 끝나면 2초 뒤 새 버전으로 다시 시작합니다.", "info")
-            self._install_update(result, ask_restart=False, remote_restart=True)
+            self._install_update(result, ask_restart=False, remote_restart=True, remote=True)
             return
         if not messagebox.askyesno(
             APP_NAME,
@@ -13253,7 +13304,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._install_update(result)
 
     def _install_update(
-        self, result: "LauncherUpdate", ask_restart: bool = True, remote_restart: bool = False
+        self,
+        result: "LauncherUpdate",
+        ask_restart: bool = True,
+        remote_restart: bool = False,
+        remote: bool = False,
     ) -> None:
         base = Path(__file__).resolve().parent
         try:
@@ -13262,6 +13317,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             self._updating = False
             self.update_button.configure(state="normal")
             self._append("✖ " + str(exc), "err")
+            if remote:
+                # v1.6.16 — 폰에서 누른 업데이트의 실패도 모달 창을 띄우지 않는다
+                self._append("📱 폰에서 요청한 업데이트라 PC 확인 창 없이 기록만 남깁니다.", "info")
+                return
             messagebox.showerror(APP_NAME, str(exc), parent=self.root)
             return
 
@@ -13283,7 +13342,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     "  · 폰에서 요청한 업데이트라 2초 뒤 새 버전으로 다시 시작합니다 — 잠시 뒤 폰 화면을 새로고침하고 같은 PIN 으로 다시 연결해 주세요.",
                     "info",
                 )
-                self.root.after(2000, lambda: self._restart_launcher(base))
+                self.root.after(2000, lambda: self._restart_launcher(base, quiet=True))
                 return
             self._append("  · 폰에서 요청한 업데이트 — PC 화면의 [🔄 런처 업데이트]나 실행하기.bat 로 다시 시작하면 새 버전으로 뜨던 리모콘도 새로 열립니다.", "info")
             return
@@ -13294,7 +13353,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         ):
             self._restart_launcher(base)
 
-    def _restart_launcher(self, base: Path) -> None:
+    def _restart_launcher(self, base: Path, quiet: bool = False) -> None:
         try:
             subprocess.Popen(
                 relaunch_args(base),
@@ -13307,6 +13366,10 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             )
         except OSError as exc:
             self._append("⚠ 다시 시작하지 못했습니다: " + str(exc), "err")
+            if quiet:
+                # v1.6.16 — 폰에서 요청한 다시 시작의 실패도 모달 창을 띄우지 않는다
+                self._append("📱 폰에서 요청한 다시 시작이라 PC 확인 창 없이 기록만 남깁니다.", "info")
+                return
             messagebox.showwarning(
                 APP_NAME,
                 "다시 시작하지 못했습니다. 실행하기.bat 을 다시 더블클릭해 주세요.\n\n" + str(exc),
@@ -13315,6 +13378,81 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         self._append("🔁 새 버전으로 다시 시작합니다.", "ok")
         self._shutdown()
+
+    # ── 긴급 복구 (v1.6.16) — 화면(Tk) 스레드 없이 다시 시작 ──
+    def ui_unresponsive(self, limit: float = MOBILE_ACTION_WAIT) -> bool:
+        """화면(Tk) 스레드가 `limit` 초 넘게 큐를 돌지 못했는가 (v1.6.16).
+
+        `_drain_queue` 는 정상일 때 80ms 마다 `_ui_beat` 를 새로 잡는다.
+        모달 확인 창(중첩 이벤트 루프)이 떠 있거나 화면 스레드가 막혀 있으면
+        큐가 중첩으로만 들어와 `_ui_beat` 가 멈추므로, 이 값이 그 상태를 알려 준다.
+        """
+        try:
+            waited = time.monotonic() - float(self._ui_beat)
+        except Exception:  # pragma: no cover - 방어용
+            return True
+        return waited > max(1.0, float(limit))
+
+    def schedule_emergency_restart(self, limit: float = MOBILE_ACTION_WAIT) -> tuple[bool, str]:
+        """폰의 [🔁 런처 다시 시작] 이 화면 스레드에 닿지 못했을 때 (v1.6.16).
+
+        HTTP 스레드에서 부른다 — Tk 를 만지지 않고, 폰에 답이 닿을 시간(1.2초)을
+        기다렸다가 새 실행기를 띄우고 이 프로세스를 끝낸다.
+        """
+        if self._emergency_restart_scheduled:
+            return True, "이미 강제 다시 시작을 준비하고 있습니다. 5~10초 뒤 폰 화면을 새로고침해 주세요."
+        self._emergency_restart_scheduled = True
+        timer = threading.Timer(1.2, self.emergency_restart)
+        timer.daemon = True
+        timer.start()
+        return True, (
+            "PC 화면이 응답하지 않아 강제로 다시 시작합니다 — 5~10초 뒤 폰 화면을 새로고침하고 "
+            "같은 PIN 으로 다시 연결해 주세요."
+        )
+
+    def emergency_restart(self, base: Optional[Path | str] = None) -> bool:
+        """Tk 화면 스레드 없이 새 실행기를 띄우고 지금 프로세스를 끝낸다 (v1.6.16).
+
+        정상 흐름(폰 요청이 화면에 닿는 경우)에서는 쓰이지 않는다 — 모달 창이나
+        멈춘 화면 때문에 폰의 [🔁 런처 다시 시작] 이 실행되지 못한 **긴급** 경우에만
+        타이머 스레드에서 부른다. Tk 위젯은 절대 만지지 않는다.
+        """
+        target = Path(base) if base is not None else Path(__file__).resolve().parent
+        args = relaunch_args(target)
+        try:
+            subprocess.Popen(
+                args,
+                cwd=str(target),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0,
+                close_fds=True,
+            )
+        except OSError as exc:
+            self._emergency_restart_scheduled = False
+            self._rescue_log(f"강제 다시 시작 실패: {exc}")
+            return False
+        self._rescue_log("화면이 응답하지 않아 강제로 다시 시작했습니다 — " + " ".join(args))
+        self._rescue_log("서버·터널은 그대로 두었습니다 — 새 실행기가 그대로 다시 찾아 씁니다.")
+        # 서버·빌드 프로세스는 이 창과 따로 떠 있으므로 이 프로세스만 끝낸다.
+        # (새 실행기는 1~3초 뒤에 시작해 모바일 리모콘 포트를 그대로 다시 잡는다)
+        self._exit_process(0)
+        return True
+
+    def _exit_process(self, code: int = 0) -> None:  # pragma: no cover - 테스트가 바꿔 끼운다
+        """긴급 다시 시작으로 이 프로세스를 끝낸다 (화면 객체는 건드리지 않는다)."""
+        os._exit(code)
+
+    def _rescue_log(self, text: str) -> None:
+        """화면 없이 일어난 일을 파일에 남긴다 (긴급 다시 시작 기록 · v1.6.16)."""
+        try:
+            path = Path(self.config_path).parent / "launcher-rescue.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{format_timestamp()} {text}\n")
+        except OSError:
+            pass
 
     def _shutdown(self) -> None:
         if self.watcher is not None:
@@ -13327,7 +13465,29 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root.destroy()
 
     # ── 큐 처리 ──
+    def _schedule_poll(self) -> None:
+        """다음 큐 조회를 예약한다 (v1.6.16).
+
+        v1.6.15 까지는 재예약이 `_drain_queue` 의 **맨 끝**에 있어서, 처리 중에
+        모달 확인 창(messagebox)이 뜨면 그 줄에 닿지 못해 조회가 영원히 멈췄다.
+        이제는 처리 **전에** 먼저 예약해 둔다.
+        """
+        try:
+            self._poll_after_id = self.root.after(self.POLL_MS, self._drain_queue)
+        except Exception:  # pragma: no cover - 창을 닫는 중 등
+            self._poll_after_id = None
+
     def _drain_queue(self) -> None:
+        self._poll_after_id = None
+        # 처리보다 먼저 다음 조회를 걸어 둔다 — 어떤 핸들러가 모달 창에 막혀도
+        # 타이머는 계속 돌아 창을 닫는 순간 큐가 바로 다시 흐른다.
+        self._schedule_poll()
+        if self._draining:
+            # 모달 창의 중첩 이벤트 루프에서 다시 들어온 경우 — 지금 처리 중인
+            # 핸들러를 방해하지 않고 다음 주기로 미룬다 (화면 생존 표시도 멈춘다).
+            return
+        self._draining = True
+        self._ui_beat = time.monotonic()
         try:
             while True:
                 item = self.queue.get_nowait()
@@ -13448,8 +13608,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     self._finish(bool(ok), str(message), key=key)
         except queue.Empty:
             pass
+        finally:
+            self._draining = False
         self._sync_log_tabs()
-        self.root.after(self.POLL_MS, self._drain_queue)
 
     def _log_server_line(self, server_key: str, payload: object) -> None:
         """서버 한 줄을 그 서버의 로그 탭에만 넣는다 (작업 로그는 깨끗하게 남긴다)."""
@@ -13504,6 +13665,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
     def _finish(self, ok: bool, message: str, key: str = "") -> None:
         job = self.jobs.finish(key) if key else None
+        remote = bool(getattr(job, "remote", False)) or bool(self._remote_jobs.pop(key, False))
         label = job.label if job is not None else ""
         prefix = f"[{label}] " if label else ""
         if ok and key and key in self._pending_runs:
@@ -13536,6 +13698,18 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             if not remaining:
                 self.status_var.set("⚠ 중단/실패 — 로그를 확인해 주세요")
             self._append(f"\n⚠ {prefix}{message}", "err")
+            if remote:
+                # v1.6.16 — 폰(모바일 리모콘)·자동 감시가 시작한 작업의 실패는
+                #   PC 화면에 모달 확인 창을 띄우지 않는다. 모달 창 하나가 Tk 메인
+                #   스레드를 붙잡으면(사용자가 PC 앞에 없으면 영원히) 폰 요청을
+                #   나르는 큐가 멈춰 이후 모든 원격 조작이 '시간 초과'로 죽었다.
+                #   실패는 실행 로그·상태 줄·폰 화면으로만 알린다.
+                self._append(
+                    "📱 폰에서 요청한 작업이라 PC 확인 창을 띄우지 않습니다 — 결과는 이 로그와 "
+                    "폰 리모콘 화면에 남았습니다. (v1.6.16)",
+                    "info",
+                )
+                return
             messagebox.showerror(
                 APP_NAME,
                 prefix + message + "\n\n자세한 내용은 실행 로그를 확인해 주세요.",
