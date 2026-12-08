@@ -628,3 +628,57 @@ def test_gui_keeps_explicit_off_when_chat_id_set(tmp_path, monkeypatch):
     app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
     assert app.config["apk_export_telegram"] is False
     assert app.export_telegram_enabled() is False
+
+
+def test_mobile_server_round_trip_saves_telegram(tmp_path, monkeypatch):
+    """실제 8765 서버(HTTP)로 PIN 로그인 → /api/telegram 저장 → 설정 파일 확인."""
+    import socket
+    import urllib.request
+
+    fake_tk.install(monkeypatch, pl)
+    config = make_config(work_dir=str(tmp_path), mobile_pin="123456")
+    app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
+    monkeypatch.setattr(
+        pl,
+        "telegram_detect_chat_id",
+        lambda token, **kw: pl.TelegramChatLookup(chat_id="4242", title="권기남", kind="private"),
+    )
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server = pl.MobileRemoteServer(pl.LauncherRemoteBridge(app), app.pin_store, host="127.0.0.1", port=port)
+    server.start()
+    try:
+        base = f"http://127.0.0.1:{server.port}"
+        login = urllib.request.Request(
+            base + "/api/login",
+            data=json.dumps({"pin": "123456"}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(login, timeout=5) as response:  # noqa: S310 - 테스트용 로컬 주소
+            token = json.loads(response.read().decode("utf-8"))["token"]
+
+        request = urllib.request.Request(
+            base + "/api/telegram",
+            data=json.dumps({"bot_token": TOKEN}).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+                pl.MOBILE_CSRF_HEADER: "1",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
+            body = json.loads(response.read().decode("utf-8"))
+
+        assert body["ok"] is True
+        assert body["chat_id"] == "4242"
+        saved = json.loads(pl.telegram_settings_path().read_text(encoding="utf-8"))
+        assert saved["telegram_chat_id"] == "4242"
+        assert saved["telegram_bot_token"] == TOKEN
+    finally:
+        server.stop()
