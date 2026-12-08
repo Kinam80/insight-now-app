@@ -1459,6 +1459,7 @@ class TelegramChatLookup:
     title: str = ""  # 사람 이름·그룹 이름 (있을 때만)
     kind: str = ""  # private · group · supergroup · channel
     error: str = ""  # 사람에게 그대로 보여 줄 안내문
+    token_ok: bool = True  # False = 텔레그램이 토큰을 거부했다(저장하지 않음)
 
     @property
     def ok(self) -> bool:
@@ -1713,7 +1714,8 @@ def telegram_detect_chat_id(
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
             return TelegramChatLookup(
-                error="봇 토큰이 올바르지 않습니다 (HTTP 401). @BotFather 에서 받은 토큰을 다시 확인해 주세요."
+                error="봇 토큰이 올바르지 않습니다 (HTTP 401). @BotFather 에서 받은 토큰을 다시 확인해 주세요.",
+                token_ok=False,
             )
         if exc.code == 409:
             return TelegramChatLookup(
@@ -11101,6 +11103,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                     finish(found.chat_id, "✔ " + found.message())
                     return
                 status_var.set("⚠ " + found.error)
+                if not found.token_ok:
+                    # 텔레그램이 토큰을 거부했다 — 저장하지 않고 창을 열어 둔다 (지금 토큰도 지키기)
+                    return
                 finish("", "⚠ " + found.error + " (봇 토큰은 저장했습니다 — APK 를 보낼 때 다시 찾습니다.)", bad=True)
 
             self._telegram_lookup_async(token_value, done, widget=win)
@@ -11347,6 +11352,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         found = TelegramChatLookup(chat_id=chat)
         if not chat:
             found = telegram_detect_chat_id(token)
+        if not found.ok and not found.token_ok:
+            # 텔레그램이 토큰을 거부했다 — 지금 쓰던 토큰을 덮어쓰지 않는다
+            return {"ok": False, "error": found.error, "has_token": False, "chat_id": ""}
         try:
             save_telegram_settings(
                 self.config, config_path=self.config_path, token=token, chat_id=found.chat_id

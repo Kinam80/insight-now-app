@@ -682,3 +682,20 @@ def test_mobile_server_round_trip_saves_telegram(tmp_path, monkeypatch):
         assert saved["telegram_bot_token"] == TOKEN
     finally:
         server.stop()
+
+
+def test_remote_save_does_not_store_rejected_token(tmp_path, monkeypatch):
+    fake_tk.install(monkeypatch, pl)
+    app = pl.LauncherApp(fake_tk.FakeRoot(), make_config(work_dir=str(tmp_path)), tmp_path / "config.json")
+    monkeypatch.setattr(
+        pl,
+        "telegram_detect_chat_id",
+        lambda token, **kw: pl.TelegramChatLookup(error="봇 토큰이 올바르지 않습니다 (HTTP 401).", token_ok=False),
+    )
+
+    result = app.save_telegram_remote("123456789:wrong", "")
+
+    assert result["ok"] is False
+    assert "401" in result["error"]
+    assert not pl.telegram_settings_path().exists()
+    assert app.config["telegram_bot_token"] == ""
