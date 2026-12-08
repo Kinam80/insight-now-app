@@ -16,11 +16,13 @@ v1.6.5 부터는 **[🖥️ PC 서버 켜기] 가 윈도우 방화벽 인바운�
 v1.6.6 부터는 그 방화벽 규칙이 **네트워크 프로필을 가리지 않습니다**(`profile=any remoteip=LocalSubnet`) — 집 와이파이가 윈도우에서 **공용**으로 분류돼 있어도 폰이 접속되고, v1.6.5에서 이미 만든 예전 규칙은 **지우고 새로 추가**(UAC 1회)합니다.
 v1.6.8 부터는 **[📦 공유용 APK 만들기]** 로 고른 폴더에 **완성된 `.apk` 파일 딱 1개만** 생깁니다 — 소스 받기(`git clone`)·`flutter build` 는 이미 있는 프로젝트 폴더(또는 런처 내부 작업 폴더 `~/pickle-launcher-work`)에서만 하고, 그 폴더에 `insight-now-app` 하위 폴더를 **또 만들지 않습니다**.
 v1.6.9 부터는 **[🖥️ PC 서버 켜기] 로 백엔드(:8000)를 켤 때 Cloudflare 이름 있는 터널(`cloudflared`)도 함께 켜고 끕니다** — `%USERPROFILE%\.pickle-launcher\tunnel_tokens.json` 에 토큰만 넣어 두면 `🌐 외부 터널 시작 중: https://novel.hancum.com` → `✔ 외부 터널 연결 성공` 이 로그에 찍히고, 폰이 **LTE·5G 로도** 접속됩니다 → [9-1. 외부 터널](#9-1-외부-터널--폰이-lte-로도-접속-v169)
+v1.6.10 부터는 **텔레그램 봇 토큰만 넣으면 chat_id 를 스스로 찾아** APK 를 보내고, **폰 리모콘에서 텔레그램·터널 토큰을 넣고 [📦 공유용 APK]·[🔁 런처 다시 시작]까지** 할 수 있습니다 → [11. 공유용 APK · 텔레그램](#11-공유용-apk-만들기--텔레그램-v164)
 v1.6.7 부터는 **[🖥️ PC 서버 켜기]를 두 번 눌러도 `WinError 10048` 로 죽지 않습니다** — ① 그 포트에 이미 서버가 떠 있으면(`/health` 200) **새로 켜지 않고 그 서버를 그대로 쓰고**, 다른 프로그램이 잡고 있으면 **분명히 알려 주고 멈춥니다**. ② USB 로 폰이 붙어 있으면 **`adb reverse tcp:8000 tcp:8000` 을 자동으로** 걸어 폰 앱에서 `http://127.0.0.1:8000` 으로도 붙습니다. ③ `--self-test`·`--check`·`--mobile-info` 가 **한글 윈도우 콘솔(cp949)** 에서 기호 때문에 죽지 않습니다.
 
 - 설치할 프로그램: **파이썬 3.10 이상** 하나 (pip install 필요 없음, 표준 라이브러리만 사용)
 - 파일: `pickle_launcher.py` · `실행하기.bat` · `README.md` (`run.bat` 은 실행하기.bat 의 영문 이름 버전)
-- 현재 버전: **v1.6.9**
+- 현재 버전: **v1.6.10**
+  - v1.6.10: **텔레그램은 봇 토큰만 · 폰 리모콘에서도 설정·APK** — ① 봇 토큰만 넣어 두면 `getUpdates` 로 **가장 최근 대화(개인 대화 우선)** 의 `message.chat.id`/`my_chat_member.chat.id` 를 찾아 `telegram_chat_id` 를 스스로 채우고 설정 파일에 저장합니다. 대화 기록이 없으면 로그에 **"텔레그램에서 봇에게 /start 를 한 번 보낸 뒤 다시 시도해 주세요"** 라고 남깁니다. ② 설정 창은 **봇 토큰 + [🔎 자동으로 내 대화방 찾기]** 만 있으면 되고, 저장할 때 chat_id 가 비어 있으면 저장과 동시에 찾습니다. ③ `[📦 공유용 APK 만들기]` 는 **봇 토큰만 있으면 자동으로 텔레그램까지** 보냅니다(성공 로그 `✔ 텔레그램으로 APK 전송 완료!`, 50MB 초과면 파일만 남기고 안내). ④ 설정은 `config.json` 과 **`%USERPROFILE%\.pickle-launcher\telegram.json`** 에 **같은 키**(`telegram_bot_token`·`telegram_chat_id`)로 저장해 외부 `.bat` 이 바로 써넣을 수 있고, `python pickle_launcher.py --telegram-info`·`--telegram-find-chat` 로 콘솔에서도 확인·저장합니다. ⑤ **폰 리모콘(v8765)** 에 [✈️ 텔레그램]·[🌐 외부 터널] 카드(토큰 붙여넣기 → 저장 + chat_id 자동), 프로젝트 카드의 **[📦 공유 APK]**, **[🔁 런처 다시 시작]** 이 생겨 **회사·밖에서 폰만으로** 업데이트 → 토큰 → APK 텔레그램 수신까지 끝낼 수 있습니다.
   - v1.6.9: **외부 터널(Cloudflare Named Tunnel)을 서버와 함께** — ① 토큰 설정이 있는 프로젝트에서 [🖥️ PC 서버 켜기] 를 누르면 `cloudflared.exe` 가 없을 때 공식 릴리스에서 `%USERPROFILE%\.pickle-launcher\bin` 으로 자동으로 받고, `cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 --loglevel info run` 을 **TUNNEL_TOKEN 환경변수**와 함께 백그라운드로 띄웁니다 (`--metrics`·`--loglevel` 은 `run` **앞** — 뒤에 붙이면 도움말만 찍고 종료). ② 로그에 **`🌐 외부 터널 시작 중: https://novel.hancum.com`** 과 **`✔ 외부 터널 연결 성공`** 이 찍히고, cloudflared 출력은 그 서버의 로그 탭에 쌓입니다. ③ **[■ 중지]·[■ 전체 중지]·창 닫기** 로 서버를 멈추면 `cloudflared` 도 함께 정리합니다. ④ 설정 파일 경로는 **`%USERPROFILE%\.pickle-launcher\tunnel_tokens.json`**(환경변수 `PICKLE_LAUNCHER_TUNNEL_TOKENS` 로 변경 가능)로 고정해, 외부 `.bat` 이 그 파일에 바로 쓸 수 있고(토큰은 깃허브·커밋·로그에 남기지 않음), 런처 위 **[🌐 외부 터널]** 버튼으로 붙여넣어 저장할 수도 있습니다. ⑤ 터널이 안 되더라도 로컬 서버(:8000)는 그대로 뜹니다.
   - v1.6.8: **공유용 APK 는 폴더에 딱 1개 · 작업 폴더를 두 번 만들지 않음** — ① [📦 공유용 APK 만들기] 로 고른 폴더에는 **`앱이름_날짜_시간.apk` 한 개만** 생깁니다. 예전에는 그 폴더를 작업 폴더로 같이 쓰면 폴더 안에 `insight-now-app` 을 새로 만들어 **프로젝트 전체를 통째로 받고** 빌드 폴더까지 쌓였습니다. 이제는 ⑴ 내보낼 폴더가 이미 프로젝트 폴더(또는 그 위)이고 안에 프로젝트가 있으면 **그 자리에서** `git` 을 맞추고 빌드해 APK 만 복사하며, ⑵ 내보낼 폴더 안에 저장소를 **새로 받게 되는 경우**에는 런처 내부 작업 폴더(`%USERPROFILE%\pickle-launcher-work`)에서 받아 빌드하고 **APK 만** 내보냅니다(폴더는 비어 있는 채로 남음). ② 작업 폴더로 이미 프로젝트가 들어 있는 폴더(`예: …\한컴\앱\인사이트`)를 골랐으면 **그 폴더를 그대로** 씁니다 — `.git` 이 없어도 `runtime.txt`+`app/`, `insight_now_app/pubspec.yaml`, `tools/pickle-launcher` 같은 파일이 있으면 이 저장소 사본으로 알아보고, 작업 폴더 **안에 이미 받아 둔 이 저장소 폴더**(이름이 `인사이트` 처럼 달라도, `.git` origin 이 같거나 고유 파일이 있으면)가 있으면 그것을 씁니다. 그래서 `insight-now-app` 하위 폴더가 **또 생기지 않습니다** (관계없는 폴더는 건드리지 않고 예전처럼 새로 받습니다).
   - v1.6.7: **포트 중복 방지 · USB 포트 전달 · cp949 콘솔** — ① [🖥️ PC 서버 켜기] 전에 `127.0.0.1:{port}` 에 **실제로 TCP 연결해 보고**(윈도우는 `SO_REUSEADDR` 때문에 포트 검사만으로는 쓰는 중인 포트를 '비었다'고 잘못 볼 수 있습니다), 이미 서버가 있으면 `/health` 가 200 인지 확인합니다. 200 이면 **`이미 포트 {port}에서 서버가 정상 실행 중입니다 — 새로 켜지 않고 기존 서버를 그대로 사용합니다`** 를 남기고 새 uvicorn 을 띄우지 않으며(폰 접속용 **방화벽 규칙은 그때도 확인**합니다), 그 서버를 **[실행 중인 서버] 카드**(열기·폰 주소·QR, `(재사용)` 표시)에 붙입니다 — 두 서버가 겹쳐 `WinError 10048`(종료 코드 3)로 죽던 문제가 사라집니다. `/health` 가 응답하지 않으면 **`포트 {port}를 다른 프로그램이 사용 중입니다`** 로 분명히 알려 주고 멈춥니다(엉뚱한 포트로 슬쩍 옮기지 않음). ② 서버가 뜨거나 재사용될 때, `adb devices` 에 **`device` 상태인 USB 기기**가 있으면 기기마다 **`adb reverse tcp:{port} tcp:{port}`** 를 걸고 `🔌 USB 포트 전달 완료: 폰 앱에서 http://127.0.0.1:{port} 로도 바로 연결됩니다` 를 남깁니다 — 폰 앱 서버 주소에 `http://127.0.0.1:{port}` 를 그대로 넣어도 PC 의 서버로 붙습니다. adb 가 없거나 기기가 없으면 **조용히 건너뛰고** 서버는 그대로 뜨며, 로그에는 `📱 폰에서 접속: http://192.168.x.x:{port} · USB 케이블 연결 시: http://127.0.0.1:{port}` 처럼 두 길을 함께 안내합니다. ③ `--self-test`·`--check`·`--mobile-info`·`--version` 이 `⚪`·`✔`·`❌` 같은 기호를 **cp949 콘솔**에 찍다 `UnicodeEncodeError` 로 죽지 않도록 `sys.stdout/stderr` 를 `errors="replace"` 로 바꾸고, 안 되는 스트림은 대체 출력으로 넘깁니다. ④ 목록에 **[🖥️ PC 서버]** 모드(`backend`)가 추가돼, 백엔드 저장소를 켠 프로젝트는 카드에도 'PC 서버'로 남습니다.
@@ -372,7 +374,7 @@ v1.3.0 부터는 `cmd.exe /d /s /c ""C:\Program Files\nodejs\npm.cmd" install"` 
   - 세션은 **HttpOnly · SameSite=Lax 쿠키** 12시간 (또는 `Authorization: Bearer` 토큰).
   - **[🎲 새 PIN]** 을 누르면 PIN 이 바뀌고 **이미 로그인한 폰은 모두 로그아웃**됩니다.
 - **브루트포스 방어** — 같은 주소에서 5번 틀리면 60초 동안 잠깁니다(HTTP 429 + `Retry-After`).
-- **허용된 동작만** — 폰이 보낼 수 있는 명령은 `최신 받기 · PC 웹 · 폰 설치 · 자동 감시 on/off · 작업 중지 · 런처 업데이트 · 서버 중지 · 사무실 점검 · 사무실 업데이트 지시` 뿐입니다.
+- **허용된 동작만** — 폰이 보낼 수 있는 명령은 `최신 받기 · PC 웹 · 폰 설치 · 공유용 APK · 자동 감시 on/off · 작업 중지 · 런처 업데이트 · 런처 다시 시작 · 서버 중지 · 사무실 점검 · 사무실 업데이트 지시` 뿐이고, 텔레그램·터널 토큰 저장은 `/api/telegram`·`/api/tunnel` 두 주소로만 받습니다.
   임의의 셸 명령은 **목록에 없으면 400 으로 거절**하고 실행기에 전달조차 하지 않습니다.
 - **CSRF 방지** — 쿠키가 있어도 `X-Pickle-Remote: 1` 헤더가 없으면 거절합니다(403).
 - PIN 은 `config.json` 에 저장됩니다(윈도우 외 환경에서는 파일 권한 `600`). **이 파일을 남에게 보내지 마세요.**
@@ -660,18 +662,67 @@ Cloudflare 의 **이름 있는 터널(Named Tunnel)** 을 서버와 함께 켭�
 3. 탐색기에서 **그 파일을 선택한 채로** 폴더를 열어 줍니다
 4. **[⚙ 내보내기 설정]** — 저장 폴더를 바꾸고, 텔레그램 전송을 켜고 끕니다
 
-### 텔레그램으로 자동 전송 (선택)
+### 텔레그램으로 자동 전송 (v1.6.10 — **봇 토큰만 필요**)
 
 | 항목 | 어디서 |
 |---|---|
 | **봇 토큰** | 텔레그램에서 `@BotFather` → `/newbot` → 받은 토큰 (`123456789:AA…`) |
-| **채팅 ID** | `@userinfobot` 에게 말을 걸면 알려 주는 숫자 (`777…`) — 단체방이면 `-100…` |
+| **채팅 ID** | **넣지 않아도 됩니다** — 런처가 `getUpdates` 로 내 대화방을 찾아 자동으로 저장합니다 |
 
-- 설정에서 **[만든 APK 를 텔레그램으로도 보내기]** 를 켜 두면, 복사가 끝난 뒤 `sendDocument` 로 APK 를 보냅니다.
-- 봇에게 **먼저 `/start`** 를 보내야 합니다(안 하면 `400 chat not found`).
-- **50MB 제한** — 봇 API 한도를 넘으면 보내지 않고, 파일은 폴더에 그대로 두고 로그에 이유를 남깁니다.
-- 토큰·채팅 ID 는 `config.json` 에 저장됩니다. **이 파일을 남에게 보내지 마세요.**
-- 전송이 실패해도 **APK 는 이미 폴더에 저장돼 있습니다** (로그에 ⚠ 로 이유가 나옵니다).
+1. 봇을 만든 뒤 **텔레그램에서 그 봇에게 `/start` 를 한 번 보냅니다** (이 기록이 있어야 대화방을 찾습니다).
+2. **[⚙ 내보내기 설정]** → **봇 토큰**만 붙여 넣고 **[🔎 자동으로 내 대화방 찾기]** (또는 바로 **저장** — 저장할 때 자동으로 찾습니다).
+3. **[📦 공유용 APK 만들기]** → 복사가 끝나면 **자동으로 텔레그램 전송** → 로그에 `✔ 텔레그램으로 APK 전송 완료! (12.3MB) · 권기남`
+
+- 대화 기록이 없으면 로그·설정 창에 **`텔레그램에서 봇에게 /start 를 한 번 보낸 뒤 다시 시도해 주세요`** 가 나옵니다.
+- 50MB 를 넘으면 전송하지 않고 **파일은 폴더에 그대로** 두고 이유를 남깁니다.
+- 전송이 실패해도 **APK 는 이미 폴더에 저장돼 있습니다**.
+- **개인 대화를 우선**합니다 — 봇을 그룹에 넣어 둔 경우에도 내 1:1 대화방으로 보냅니다(없을 때만 그룹).
+- 채팅 ID 를 직접 넣고 싶으면 칸에 숫자를 넣어도 됩니다(단톡방은 `-100…`).
+
+### 폰 리모콘에서도 (v1.6.10) — 회사·밖에서 폰만으로
+
+`http://100.x.x.x:8765`(Tailscale) 로 접속해 PIN 을 넣으면 맨 위에 두 카드가 있습니다.
+
+| 카드 | 하는 일 |
+|---|---|
+| **✈️ 텔레그램으로 APK 받기** | 봇 토큰을 붙여넣고 **[저장하고 내 대화방 찾기]** → PC 설정 파일에 저장 + `getUpdates` 로 chat_id 자동 |
+| **🌐 외부 터널** | 프로젝트 이름 + 터널 토큰(+고정 주소) → `tunnel_tokens.json` 에 저장 |
+| **내 프로젝트 → [📦 공유 APK]** | PC 에서 빌드 → 폴더 저장 → **텔레그램 전송**, 진행 로그는 폰 화면 아래에 그대로 |
+| **[📦 런처 업데이트] → [🔁 런처 다시 시작]** | 새 버전 설치 뒤 2초 뒤 저절로 다시 시작합니다(직접 다시 띄우고 싶으면 [🔁 런처 다시 시작]) |
+
+> **순서(집 밖에서 끝내기)** — ① [📦 런처 업데이트] (새 버전 설치 뒤 **2초 뒤 저절로** 다시 시작) → ② 5~10초 뒤 폰 화면을 새로고침하고 같은 PIN → ③ 텔레그램 카드에 봇 토큰 저장 → ④ 프로젝트의 [📦 공유 APK] → 폰 텔레그램으로 APK 도착. **[🔁 런처 다시 시작]** 은 언제든 직접 다시 띄우고 싶을 때 씁니다.
+
+### 외부 `.bat` 으로 토큰을 넣을 때 — **정확한 경로와 키**
+
+**윈도우 경로 (고정):** `%USERPROFILE%\.pickle-launcher\telegram.json`
+예) `C:\Users\kwon\AppData\Roaming\..` 이 아니라 **`C:\Users\kwon\.pickle-launcher\telegram.json`**
+(다른 OS: `~/.pickle-launcher/telegram.json` · 환경변수 `PICKLE_LAUNCHER_TELEGRAM` 로 경로 변경 가능)
+
+```json
+{
+  "telegram_bot_token": "123456789:AAH...",
+  "telegram_chat_id": "",
+  "_comment": "chat_id 를 비워 두면 런처가 getUpdates 로 직접 채웁니다."
+}
+```
+
+- 키 이름은 **`telegram_bot_token` · `telegram_chat_id`** — `config.json`(`%APPDATA%\PickleLauncher\config.json`)과 **같은 이름**입니다.
+- `bot_token`·`token`, `chat_id` 로 써도 읽습니다. **값이 있는 파일이 이깁니다**(telegram.json 우선).
+- `.bat` 예시 (토큰 자체는 파일에 적지 않습니다 — 실행할 때 입력받습니다):
+
+```bat
+@echo off
+set /p TG=텔레그램 봇 토큰을 붙여넣고 Enter: 
+if not exist "%USERPROFILE%\.pickle-launcher" mkdir "%USERPROFILE%\.pickle-launcher"
+> "%USERPROFILE%\.pickle-launcher\telegram.json" echo {"telegram_bot_token":"%TG%","telegram_chat_id":""}
+python "%~dp0pickle_launcher.py" --telegram-find-chat
+echo 끝났습니다. 런처에서 [공유용 APK 만들기]를 누르면 텔레그램으로 갑니다.
+pause
+```
+
+- 콘솔 확인: `python pickle_launcher.py --telegram-info` (토큰은 `1234…abcd` 로 가려서 보여 줍니다)
+- 콘솔로 chat_id 찾기: `python pickle_launcher.py --telegram-find-chat` (찾으면 `config.json` 과 `telegram.json` 에 함께 씁니다)
+- **토큰은 공개 저장소·커밋·로그에 절대 남기지 않습니다.** 이 파일은 이 PC 에만 두세요.
 
 ---
 
@@ -684,6 +735,7 @@ Cloudflare 의 **이름 있는 터널(Named Tunnel)** 을 서버와 함께 켭�
 | 직접 지정 | 환경변수 `PICKLE_LAUNCHER_CONFIG` 에 파일 경로 |
 
 > **외부 터널 토큰**은 `config.json` 이 아니라 `%USERPROFILE%\.pickle-launcher\tunnel_tokens.json` 에 따로 저장합니다 (경로를 고정해 `.bat` 한 번으로 넣을 수 있게 하기 위해서입니다 — v1.6.9).
+> **텔레그램 봇 토큰·chat_id** 도 같은 폴더의 `%USERPROFILE%\.pickle-launcher\telegram.json` 에 **같은 키**(`telegram_bot_token`·`telegram_chat_id`)로 함께 저장합니다 (v1.6.10 — `.bat`·폰 리모콘에서 넣기 쉽게). 파일이 있으면 그 값이 `config.json` 보다 우선합니다.
 
 저장 항목: 마지막 프로젝트 · 작업 폴더 · 기기 · 창 크기 · **자동 감시 켜짐 여부(`watch_enabled`) · 확인 주기(`watch_interval_min`: 3 또는 5) · 감시 범위(`watch_scope`: `current` 또는 `all`)** · **내 프로젝트 목록(`projects`: 이름 · 저장소 · 폴더 · 모드 · 마지막 실행 시각)** · **모바일 리모콘(`mobile_enabled` · `mobile_port` · `mobile_pin`)** · **사무실 서버(`office_server_url` · `office_api_key` · `office_render_url` · `office_poll_interval_sec`)** · **APK 내보내기(`apk_export_dir` · `apk_export_telegram` · `telegram_bot_token` · `telegram_chat_id`)**.
 
