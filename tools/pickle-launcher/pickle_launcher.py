@@ -91,6 +91,15 @@
 - 폰 리모콘(v8765)에도 [✈️ 텔레그램]·[🌐 외부 터널] 카드와 프로젝트별 [📦 공유 APK]·[🔁 런처 다시 시작] 이 있어
   회사·밖에서 폰만으로 업데이트 → 토큰 → APK 텔레그램 수신까지 끝낼 수 있습니다 (v1.6.10).
 
+공유 APK 를 폰에서 바로 다운로드 (v1.6.11)
+- [📦 공유용 APK 만들기] 가 성공하면 런처가 **직접 만든 .apk 의 경로·파일명·크기·시각·프로젝트명**을
+  상태(config.json 의 last_export_apk · export_apk_history)에 적어 둡니다.
+- PIN 로그인한 폰 리모콘에서 `GET /api/export-apk/download` 가 그 파일을
+  `Content-Type: application/vnd.android.package-archive` · `Content-Disposition: attachment` 로 **스트리밍**합니다.
+  텔레그램(봇 토큰)이 없어도 되고, 폰 브라우저에서 버튼 한 번이면 설치까지 갑니다.
+- 요청에서 온 값은 '몇 번째 항목(번호)·파일명'일 뿐 **경로로 쓰지 않습니다** — 상태에 적힌
+  허용된 `.apk` 만 내보내므로 경로 조작(../)이 불가능하고, 파일이 지워졌으면 404 로 알립니다.
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -142,10 +151,10 @@ from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.10"
+APP_VERSION = "1.6.11"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -384,6 +393,9 @@ DEFAULT_CONFIG: dict[str, object] = {
     "apk_export_telegram": True,  # 만든 APK 를 텔레그램으로도 보내기 (토큰이 있으면 자동)
     "telegram_bot_token": "",  # BotFather 가 준 봇 토큰 (telegram.json 과 같은 키)
     "telegram_chat_id": "",  # 받을 사람·방의 chat id (비우면 자동으로 찾는다)
+    # v1.6.11 — 폰 리모콘에서 바로 내려받을 공유 APK 기록 (런처가 직접 적는다 · 허용 목록)
+    "last_export_apk": {},  # {path, name, size, created_at, created_text, project}
+    "export_apk_history": [],  # 최근 것부터 최대 10개
     # 백엔드 방화벽 자동 허용 (v1.6.5) — [🖥️ PC 서버 켜기] 때 TCP 포트 인바운드 규칙을 확인·추가
     "auto_firewall": True,
 }
@@ -1410,6 +1422,197 @@ def reveal_in_folder(path: Path | str) -> None:
         except OSError:  # pragma: no cover - 탐색기 없음
             pass
     open_target(str(target if target.is_dir() else target.parent))
+
+
+# ── 공유 APK 를 폰 리모콘에서 바로 받기 (v1.6.11) ────────────────
+#
+#   [📦 공유용 APK 만들기] 가 성공하면 **런처가 직접 만든 .apk 의 경로만** 상태(config.json)에 적어 두고,
+#   PIN 로그인한 폰 리모콘이 `GET /api/export-apk/download` 로 그 파일 하나를 그대로 내려받는다.
+#   - 텔레그램(봇 토큰)·클라우드 없이 폰 브라우저에서 버튼 한 번으로 설치까지 간다.
+#   - 요청에서 온 문자열은 '몇 번째 항목(번호)' 또는 '파일명'일 뿐 **경로로 쓰지 않는다**
+#     → ../../ 같은 경로 조작(path traversal)이 성립하지 않는다.
+#   - 상태에 적힌 경로라도 지금 파일이 없으면 내보내지 않고 404 로 알린다 (지운 파일·엉뚱한 파일 금지).
+# ──────────────────────────────────────────────────────────────
+
+APK_MIME_TYPE = "application/vnd.android.package-archive"
+EXPORT_APK_ROUTE = "/api/export-apk"  # 목록(JSON)
+EXPORT_APK_DOWNLOAD_ROUTE = "/api/export-apk/download"  # 실제 파일 스트리밍
+EXPORT_APK_LAST_KEY = "last_export_apk"
+EXPORT_APK_HISTORY_KEY = "export_apk_history"
+EXPORT_APK_HISTORY_LIMIT = 10
+EXPORT_APK_CHUNK = 256 * 1024  # 스트리밍 조각 크기 (메모리에 통째로 올리지 않는다)
+
+
+def apk_size_text(size: object) -> str:
+    """파일 크기를 폰 화면용 짧은 글로 (`12.3MB` · `840KB`)."""
+    try:
+        value = max(0.0, float(size))
+    except (TypeError, ValueError):
+        return "?"
+    if value >= 1024 * 1024:
+        return f"{value / (1024 * 1024):.1f}MB"
+    return f"{value / 1024:.0f}KB"
+
+
+def export_apk_record(path: object, project: object = "", when: Optional[float] = None) -> dict[str, object]:
+    """`.apk` 하나를 상태에 남길 모양(경로·파일명·크기·시각·프로젝트명)으로 만든다."""
+    target = Path(str(path or "")).expanduser()
+    try:
+        size = int(target.stat().st_size)
+    except OSError:
+        size = 0
+    moment = float(time.time() if when is None else when)
+    return {
+        "path": str(target),
+        "name": target.name,
+        "size": size,
+        "created_at": round(moment, 3),
+        "created_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(moment)),
+        "project": str(project or "").strip(),
+    }
+
+
+def _apk_path_key(path: object) -> str:
+    """같은 파일인지 비교할 열쇠 (윈도우 대소문자·상대경로 차이를 없엔다)."""
+    return os.path.normcase(os.path.abspath(str(path or "")))
+
+
+def record_exported_apk(
+    config: dict[str, object],
+    path: object,
+    project: object = "",
+    when: Optional[float] = None,
+    limit: int = EXPORT_APK_HISTORY_LIMIT,
+) -> dict[str, object]:
+    """방금 만든 공유 APK 를 런처 상태에 적는다 (가장 최근 + 최근 목록).
+
+    이 함수가 적은 경로만 폰으로 내려받을 수 있다 — 상태가 허용 목록의 역할을 한다.
+    """
+    record = export_apk_record(path, project, when)
+    if not str(record["name"]).lower().endswith(".apk"):
+        raise LauncherError(f"공유 APK 가 아닙니다(.apk 아님): {record['name'] or path}")
+    config[EXPORT_APK_LAST_KEY] = dict(record)
+    existing = config.get(EXPORT_APK_HISTORY_KEY)
+    items = [dict(item) for item in existing if isinstance(item, dict)] if isinstance(existing, list) else []
+    key = _apk_path_key(record["path"])
+    items = [item for item in items if _apk_path_key(item.get("path")) != key]
+    items.insert(0, dict(record))
+    config[EXPORT_APK_HISTORY_KEY] = items[: max(1, int(limit))]
+    return dict(record)
+
+
+def exported_apk_records(config: Mapping[str, object]) -> list[dict[str, object]]:
+    """상태에 적힌 공유 APK 목록 (최근 것이 먼저) — 지금 파일이 있는지도 함께 표시."""
+    candidates: list[object] = []
+    last = config.get(EXPORT_APK_LAST_KEY)
+    if isinstance(last, Mapping):
+        candidates.append(last)
+    history = config.get(EXPORT_APK_HISTORY_KEY)
+    if isinstance(history, list):
+        candidates.extend(history)
+    records: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if not isinstance(item, Mapping):
+            continue
+        raw_path = str(item.get("path") or "").strip()
+        name = str(item.get("name") or "").strip() or Path(raw_path).name
+        if not raw_path or not name.lower().endswith(".apk"):
+            continue
+        key = _apk_path_key(raw_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        target = Path(raw_path).expanduser()
+        try:
+            exists = target.is_file()
+        except OSError:  # pragma: no cover - 방어용
+            exists = False
+        try:
+            size = int(target.stat().st_size) if exists else int(item.get("size") or 0)
+        except (OSError, TypeError, ValueError):
+            size = 0
+        try:
+            moment = float(item.get("created_at") or 0.0)
+        except (TypeError, ValueError):
+            moment = 0.0
+        created_text = str(item.get("created_text") or "")
+        if not created_text and moment > 0:
+            created_text = time.strftime("%Y-%m-%d %H:%M", time.localtime(moment))
+        records.append(
+            {
+                "path": str(target),
+                "name": name,
+                "size": size,
+                "size_text": apk_size_text(size),
+                "created_at": moment,
+                "created_text": created_text,
+                "project": str(item.get("project") or "").strip(),
+                "exists": exists,
+            }
+        )
+    return records
+
+
+def pick_exported_apk(records: Sequence[Mapping[str, object]], selector: object = "") -> Optional[Path]:
+    """고른 항목의 `.apk` 경로 — **기록에 있는 파일만** 돌려준다 (없으면 None).
+
+    selector 는 번호(index, 0=가장 최근) 또는 파일명이다. 경로 문자열은 받지 않는다.
+    """
+    text = str(selector or "").strip()
+    chosen: Optional[Mapping[str, object]] = None
+    if text.isdigit():
+        index = int(text)
+        if 0 <= index < len(records):
+            chosen = records[index]
+    elif text:
+        lowered = text.lower()
+        for item in records:
+            name = str(item.get("name") or "")
+            if name.lower() == lowered or Path(str(item.get("path") or "")).name.lower() == lowered:
+                chosen = item
+                break
+    else:
+        for item in records:
+            if item.get("exists"):
+                chosen = item
+                break
+    if chosen is None or not chosen.get("exists"):
+        return None
+    target = Path(str(chosen.get("path") or ""))
+    if not target.name.lower().endswith(".apk"):
+        return None
+    try:
+        if not target.is_file():  # is_file 은 심볼릭 링크를 따라가 실제 파일일 때만 True
+            return None
+    except OSError:  # pragma: no cover - 방어용
+        return None
+    return target
+
+
+def public_apk_record(record: Mapping[str, object], index: int = 0) -> dict[str, object]:
+    """폰 화면으로 보낼 모양 — PC 의 전체 경로는 빼고 내려받기 주소만 준다."""
+    return {
+        "index": int(index),
+        "name": str(record.get("name") or ""),
+        "size": int(record.get("size") or 0),
+        "size_text": str(record.get("size_text") or apk_size_text(record.get("size"))),
+        "created_text": str(record.get("created_text") or ""),
+        "project": str(record.get("project") or ""),
+        "exists": bool(record.get("exists")),
+        "download": f"/api/export-apk/download?index={int(index)}",
+    }
+
+
+def content_disposition(filename: object, fallback: str = "app.apk") -> str:
+    """`attachment; filename="…"; filename*=UTF-8''%ED…` — 한글 파일명도 폰에서 그대로 보이게."""
+    name = str(filename or "").replace("\\", "_").replace("/", "_").replace('"', "_").strip()
+    if not name:
+        name = fallback
+    ascii_name = re.sub(r"[^0-9A-Za-z._-]+", "_", name).strip("_") or fallback
+    if not ascii_name.lower().endswith(".apk"):
+        ascii_name += ".apk"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 def telegram_configured(token: object = "", chat_id: object = "") -> bool:
@@ -2853,7 +3056,8 @@ class TaskRunner(threading.Thread):
         size_mb = target.stat().st_size / (1024 * 1024)
         self.emit(("log", (f"📦 공유용 APK를 저장했습니다: {target}  ({size_mb:.1f}MB)", "ok")))
         self.emit(("log", ("   ↳ 이 파일을 카카오톡·메일·USB로 보내면 폰에서 바로 설치할 수 있습니다.", "info")))
-        self.emit(("apk_exported", (str(target), str(folder))))
+        # 화면(실행기)이 이 경로를 상태에 적어 두면 폰 리모콘에서 바로 내려받을 수 있다 (v1.6.11).
+        self.emit(("apk_exported", (str(target), str(folder), self.job_label or str(step.title or ""))))
 
         if step.telegram:
             if self.telegram is None:
@@ -7080,11 +7284,54 @@ class RemoteResponse:
     body: bytes = b""
     content_type: str = "application/json; charset=utf-8"
     headers: dict[str, str] = field(default_factory=dict)
+    # v1.6.11 — APK 같은 큰 파일은 메모리에 올리지 않고 파일에서 조각내어 보낸다.
+    file_path: Optional[Path] = None
+    file_size: int = 0
+
+    @property
+    def body_length(self) -> int:
+        """Content-Length 로 알릴 길이 (파일이면 파일 크기)."""
+        return int(self.file_size) if self.file_path is not None else len(self.body)
 
 
 def json_response(payload: object, status: int = 200, headers: Optional[Mapping[str, str]] = None) -> RemoteResponse:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     return RemoteResponse(status=status, body=body, headers=dict(headers or {}))
+
+
+def file_response(path: Path | str, download_name: object = "") -> RemoteResponse:
+    """파일 하나를 `attachment` 로 내려보내는 응답 (실제 전송은 핸들러가 조각내어 스트리밍)."""
+    target = Path(path)
+    try:
+        size = int(target.stat().st_size)
+    except OSError:
+        size = 0
+    name = str(download_name or "").strip() or target.name or "app.apk"
+    return RemoteResponse(
+        status=200,
+        body=b"",
+        content_type=APK_MIME_TYPE,
+        headers={
+            "Content-Disposition": content_disposition(name),
+            "Accept-Ranges": "none",
+        },
+        file_path=target,
+        file_size=size,
+    )
+
+
+def iter_response_chunks(response: RemoteResponse, chunk_size: int = EXPORT_APK_CHUNK) -> Iterable[bytes]:
+    """응답 본문을 조각내어 돌려준다 (파일이면 읽는 만큼만 메모리에 둔다)."""
+    if response.file_path is None:
+        if response.body:
+            yield response.body
+        return
+    with open(response.file_path, "rb") as handle:
+        while True:
+            chunk = handle.read(max(1024, int(chunk_size)))
+            if not chunk:
+                break
+            yield chunk
 
 
 def _header(headers: Mapping[str, str], name: str) -> str:
@@ -7182,11 +7429,18 @@ class RemoteRouter:
             return RemoteResponse(status=200, body=MOBILE_ICON_SVG.encode("utf-8"), content_type="image/svg+xml")
 
         token = token_from_headers(headers)
-        if route in ("/api/state", "/api/logs", "/api/session"):
+        protected = route in ("/api/state", "/api/logs", "/api/session") or route.startswith(EXPORT_APK_ROUTE)
+        if protected:
             if not self.sessions.valid(token):
                 return json_response({"ok": False, "error": "로그인이 필요합니다.", "need_login": True}, 401)
         if route == "/api/session":
             return json_response({"ok": True, "version": self.version})
+        # ── 공유 APK 바로 다운로드 (v1.6.11) ──
+        if route == EXPORT_APK_ROUTE:
+            items = [public_apk_record(record, index) for index, record in enumerate(self._export_apks())]
+            return json_response({"ok": True, "count": len(items), "items": items, "latest": items[0] if items else None})
+        if route == EXPORT_APK_DOWNLOAD_ROUTE:
+            return self._download_export_apk(query)
         if route == "/api/state":
             payload = dict(self.controller.snapshot(host_from_header(_header(headers, "Host"))))
             payload.setdefault("ok", True)
@@ -7201,6 +7455,41 @@ class RemoteRouter:
                 count = 300
             return json_response(self.controller.logs(since, count))
         return json_response({"ok": False, "error": "없는 주소입니다."}, 404)
+
+    # ── 공유 APK (v1.6.11) ──
+    def _export_apks(self) -> list[dict[str, object]]:
+        """런처(화면)가 상태에 적어 둔 공유 APK 목록 — 런처가 직접 기록한 것만 온다."""
+        getter = getattr(self.controller, "export_apks", None)
+        if getter is None:
+            return []
+        try:
+            items = getter()
+        except Exception:  # pragma: no cover - 화면이 닫힌 뒤 등
+            return []
+        if not isinstance(items, (list, tuple)):
+            return []
+        return [dict(item) for item in items if isinstance(item, Mapping)]
+
+    def _download_export_apk(self, query: Mapping[str, list[str]]) -> RemoteResponse:
+        """최근에 만든 `.apk` 하나를 실제 파일로 내려보낸다.
+
+        `?index=0`(0=가장 최근) 또는 `?name=파일명` 으로 고를 수 있으나, 둘 다 **경로가 아니라**
+        상태 목록에서 항목을 고르는 데만 쓰인다 (path traversal 불가).
+        """
+        records = self._export_apks()
+        selector = (query.get("index") or query.get("name") or [""])[0]
+        if not records:
+            return json_response(
+                {"ok": False, "error": "아직 만든 공유 APK 가 없습니다. PC 실행기에서 [📦 공유용 APK 만들기] 를 먼저 눌러 주세요."},
+                404,
+            )
+        target = pick_exported_apk(records, selector)
+        if target is None:
+            return json_response(
+                {"ok": False, "error": "그 공유 APK 파일을 찾을 수 없습니다. 지워졌거나 옮겨졌으면 [📦 공유용 APK] 를 다시 눌러 주세요."},
+                404,
+            )
+        return file_response(target)
 
     # ── POST ──
     def _post(self, route: str, headers: Mapping[str, str], body: bytes, client: str) -> RemoteResponse:
@@ -7463,16 +7752,21 @@ class MobileRemoteServer:
                 try:
                     self.send_response(int(response.status))
                     self.send_header("Content-Type", response.content_type)
-                    self.send_header("Content-Length", str(len(response.body)))
+                    self.send_header("Content-Length", str(response.body_length))
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("X-Content-Type-Options", "nosniff")
                     self.send_header("Referrer-Policy", "no-referrer")
                     for key, value in response.headers.items():
                         self.send_header(str(key), str(value))
                     self.end_headers()
-                    if self.command != "HEAD" and response.body:
-                        self.wfile.write(response.body)
+                    if self.command == "HEAD" or not response.body_length:
+                        return
+                    # 파일(APK)은 조각내어 보낸다 — 50MB 를 통째로 메모리에 올리지 않는다 (v1.6.11)
+                    for chunk in iter_response_chunks(response):
+                        self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError):  # pragma: no cover - 폰이 먼저 닫음
+                    pass
+                except OSError:  # pragma: no cover - 전송 중 파일이 지워짐 등
                     pass
 
             def _respond(self, method: str) -> None:
@@ -7587,6 +7881,10 @@ button:disabled{opacity:.5}
 .link{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;
   background:var(--accent);color:#fff;border-radius:12px;padding:11px 14px;min-height:44px;font-weight:700;font-size:15px;flex:1 1 60%}
 .link.secondary{background:var(--card2);color:var(--text);border:1px solid var(--line);flex:0 0 auto}
+.link.dl{flex:1 1 100%;flex-direction:column;gap:2px;background:#1f7a4d;border:1px solid #2b9a63;color:#fff;
+  margin-top:8px;line-height:1.3;text-align:center}
+.link.dl:active{transform:translateY(1px)}
+.dlname{font-size:12px;font-weight:500;opacity:.92;word-break:break-all}
 pre#log{margin:0;padding:10px;background:#0b0e14;border:1px solid var(--line);border-radius:12px;
   font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.5;
   max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all;color:#c8d2e3}
@@ -7666,6 +7964,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
       <button class="primary" id="tgSaveBtn" type="button">저장하고 내 대화방 찾기</button>
       <p class="hint" id="tgHint">텔레그램에서 봇에게 /start 를 한 번 보낸 뒤 저장하면 대화방(chat_id)을 자동으로 찾습니다.</p>
       <p class="hint">프로젝트 카드의 [📦 공유 APK] 를 누르면 PC 에서 빌드해 이 대화방으로 바로 보냅니다.</p>
+      <p class="hint">텔레그램을 쓰지 않아도 됩니다 — 빌드가 끝나면 아래 <b>📦 공유 APK</b> 카드에 <b>[⬇️ 내 폰으로 바로 다운받기]</b> 버튼이 생깁니다.</p>
     </div>
   </section>
 
@@ -7683,6 +7982,12 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
       <button class="primary" id="tnSaveBtn" type="button">터널 토큰 저장</button>
       <p class="hint">저장해 두면 다음에 [🖥️ PC 서버] 를 켜를 때 cloudflared 가 함께 떠 LTE 로도 접속됩니다.</p>
     </div>
+  </section>
+
+  <section class="card">
+    <h2>📦 공유 APK — 내 폰으로 바로 받기 <span class="badge" id="apkBadge">-</span></h2>
+    <div id="apkBox"><p class="empty">불러오는 중…</p></div>
+    <p class="hint" id="apkHint">PC 에서 [📦 공유 APK] 를 누르면 빌드가 끝난 뒤 여기에 버튼이 생깁니다. 텔레그램 봇 토큰이 없어도 됩니다.</p>
   </section>
 
   <section class="card">
@@ -7750,7 +8055,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
         $("loginBtn").disabled = false;
         if(res.ok){
           saveToken(data.token || "");
-          $("pin").value=""; loggedIn(); refresh(); pollLogs();
+          $("pin").value=""; loggedIn(); probeDownloadAuth(); refresh(); pollLogs();
         }
         else { $("loginErr").textContent = data.error || ("로그인하지 못했습니다 (" + res.status + ")"); }
       });
@@ -7847,6 +8152,73 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     info.textContent = lines.join(" · ");
   }
 
+  // ── 공유 APK 바로 다운로드 (v1.6.11) ──
+  // 링크를 누르면 쿠키 세션으로 바로 스트리밍다운로드된다.
+  // 쿠키가 막힌 브라우저(사생활 보호·앱 내 브라우저)에서는 링크 이동에 세션이 실리지 않으므로,
+  // 시작할 때 한 번 확인(probe)해 두고 안 되면 fetch+Bearer 로 받아 저장한다.
+  var blobMode = false;
+  function probeDownloadAuth(){
+    fetch("/api/export-apk", {credentials:"same-origin", cache:"no-store"})
+      .then(function(res){ blobMode = (res.status === 401); })
+      .catch(function(){});
+  }
+  function fetchApkDownload(url, name){
+    toast("APK 를 받는 중… 잠시만요.");
+    var headers = {};
+    if(token) headers["Authorization"] = "Bearer " + token;
+    fetch(url, {credentials:"same-origin", headers:headers, cache:"no-store"})
+      .then(function(res){
+        if(res.status === 401){ saveToken(""); loggedOut(); toast("다시 로그인해 주세요.", true); return null; }
+        if(!res.ok){ toast("다운로드하지 못했습니다 (" + res.status + ")", true); return null; }
+        return res.blob();
+      })
+      .then(function(blob){
+        if(!blob) return;
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = name || "app.apk";
+        document.body.appendChild(a); a.click();
+        setTimeout(function(){ URL.revokeObjectURL(a.href); if(a.parentNode) a.parentNode.removeChild(a); }, 5000);
+        toast("⬇️ 다운로드를 시작했습니다 — 알림을 열어 설치하세요.");
+      })
+      .catch(function(){ toast("다운로드하지 못했습니다.", true); });
+  }
+
+  function renderExport(ex){
+    ex = ex || {};
+    var items = ex.items || [], box = $("apkBox"), badge = $("apkBadge");
+    if(!box) return;
+    box.innerHTML = "";
+    var ready = items.filter(function(it){ return it.exists; });
+    badge.textContent = ready.length ? (ready.length + "개") : (items.length ? "파일 없음" : "없음");
+    if(!ready.length){
+      box.appendChild(el("p","empty", items.length
+        ? "기록은 있지만 파일이 지워졌습니다 — PC 에서 [📦 공유 APK] 를 다시 눌러 주세요."
+        : "아직 만든 공유 APK 가 없습니다. PC 에서 [📦 공유 APK] 를 누르면 여기에 버튼이 생깁니다."));
+      return;
+    }
+    ready.slice(0, 3).forEach(function(it, index){
+      var row = el("div", index ? "item" : "");
+      var head = el("div","name");
+      head.appendChild(el("span", "", it.name || "app.apk"));
+      head.appendChild(el("span","chip", "APK " + (it.size_text || "?")));
+      row.appendChild(head);
+      var meta = [];
+      if(it.project) meta.push(it.project);
+      if(it.created_text) meta.push(it.created_text + " 생성");
+      if(meta.length) row.appendChild(el("div","meta", meta.join(" · ")));
+      var a = el("a","link dl");
+      a.href = it.download || "/api/export-apk/download";
+      a.setAttribute("download", it.name || "app.apk");
+      a.appendChild(el("span", "", "⬇️ 내 폰으로 바로 다운받기"));
+      a.appendChild(el("span", "dlname", "(" + (it.name || "app.apk") + " · " + (it.size_text || "?") + ")"));
+      a.addEventListener("click", function(ev){ if(blobMode){ ev.preventDefault(); fetchApkDownload(a.href, it.name); } });
+      row.appendChild(a);
+      box.appendChild(row);
+    });
+    if(ready.length > 3){ $("apkHint").textContent = "최근 3개만 보입니다 (전체 " + ready.length + "개)."; }
+  }
+
   function renderTunnel(tn){
     tn = tn || {};
     var entries = tn.entries || [], badge = $("tnBadge"), info = $("tnInfo");
@@ -7904,6 +8276,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
       act("restart","","","런처 다시 시작");
     };
     renderTelegram(data.telegram, data.export);
+    renderExport(data.export);
     renderTunnel(data.tunnel);
 
     var projects = data.projects || [], box = $("projects"); box.innerHTML = "";
@@ -7962,7 +8335,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 
   // 처음 열면 세션이 살아 있는지 확인한다 (있으면 바로 앱 화면).
   api("/api/session").then(function(res){
-    if(res.ok){ loggedIn(); refresh(); pollLogs(); }
+    if(res.ok){ loggedIn(); probeDownloadAuth(); refresh(); pollLogs(); }
     else if(!token){ connProblem(false); }
   })
     .catch(function(){ setDot(false); connProblem(true, location.origin); });
@@ -9589,6 +9962,10 @@ class LauncherRemoteBridge:
 
     def save_tunnel(self, name: object = "", token: object = "", url: object = "") -> dict:
         return self.app.save_tunnel_remote(name, token, url)
+
+    # ── 공유 APK 내려받기 (v1.6.11) ──
+    def export_apks(self) -> list[dict[str, object]]:
+        return self.app.export_apks()
 
     def perform(self, action: str, project: str = "", target: str = "") -> tuple[bool, str]:
         app = self.app
@@ -11397,6 +11774,13 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             "url": saved_url,
         }
 
+    def export_apks(self) -> list[dict[str, object]]:
+        """폰 리모콘이 내려받을 수 있는 공유 APK 목록 (런처가 직접 기록한 파일만, v1.6.11).
+
+        HTTP 스레드에서 부를 수 있게 Tk 위젯은 만지지 않는다 (설정 dict 만 읽는다).
+        """
+        return exported_apk_records(self.config)
+
     def mobile_snapshot(self, host: str = "") -> dict:
         """폰 화면에 보여 줄 현재 상태 (HTTP 스레드에서 읽는다 — Tk 위젯은 만지지 않는다)."""
         port = self.mobile_server.port if (self.mobile_server is not None and self.mobile_server.running) else self.mobile_port
@@ -11447,6 +11831,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             {"key": job.key, "label": job.label, "title": job.title, "elapsed": job.elapsed_text}
             for job in self.jobs.jobs()
         ]
+        # 공유 APK 바로 다운로드 (v1.6.11) — 런처가 기록한 파일만, PC 전체 경로는 빼고 보낸다
+        export_items = [public_apk_record(record, index) for index, record in enumerate(exported_apk_records(self.config))]
         # 폰 리모콘의 설정 카드 (v1.6.10) — 토큰 원문은 절대 보내지 않는다
         telegram_token, telegram_chat = effective_telegram_settings(
             self.config, config_path=self.config_path
@@ -11469,7 +11855,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 "auto_send": bool(self.config.get("apk_export_telegram", True)),
             },
             "tunnel": {"entries": tunnel_entries},
-            "export": {"dir": str(export_dir_from(self.config.get("apk_export_dir")))},
+            "export": {
+                "dir": str(export_dir_from(self.config.get("apk_export_dir"))),
+                "items": export_items,
+                "latest": export_items[0] if export_items else None,
+            },
             "mobile": {
                 "on": bool(self.mobile_server is not None and self.mobile_server.running),
                 "port": port,
@@ -12808,6 +13198,22 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                         + (f" → {info.get('url')}" if info.get("url") else ""),
                         "ok",
                     )
+                elif kind == "apk_exported":
+                    # 만든 공유 APK 를 상태에 적어 둔다 — 폰 리모콘의 [⬇️ 내 폰으로 바로 다운받기] 가 이 기록을 쓴다 (v1.6.11)
+                    info = payload if isinstance(payload, tuple) else ()
+                    path = str(info[0]) if len(info) >= 1 else ""
+                    label = str(info[2]) if len(info) >= 3 and info[2] else self._job_label(key)
+                    try:
+                        record = record_exported_apk(self.config, path, label)
+                    except LauncherError as exc:
+                        self._append(f"⚠ 공유 APK 기록을 남기지 못했습니다: {exc}", "warn")
+                    else:
+                        self._save_state()
+                        self._append(
+                            "📱 폰 리모콘의 [📦 공유 APK] 카드에서 바로 받을 수 있습니다 — "
+                            f"{record['name']} · {apk_size_text(record['size'])}",
+                            "info",
+                        )
                 elif kind == "done":
                     ok, message = payload  # type: ignore[misc]
                     self._finish(bool(ok), str(message), key=key)
