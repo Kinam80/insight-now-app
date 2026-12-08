@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
+import '../services/game_audio.dart';
 import '../services/session.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
@@ -20,10 +21,14 @@ class OddEvenScreen extends StatefulWidget {
     super.key,
     required this.initialChips,
     this.onBalanceChanged,
+    this.audio,
   });
 
   final int initialChips;
   final ValueChanged<int>? onBalanceChanged;
+
+  /// 테스트에서 소리를 끄거나 가짜로 바꿀 때만 넘깁니다(앱에서는 null → 공용 인스턴스).
+  final GameAudio? audio;
 
   @override
   State<OddEvenScreen> createState() => _OddEvenScreenState();
@@ -38,8 +43,14 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
   static const _mint = Color(0xFF4FD1C5);
   static const _rose = Color(0xFFFB7185);
 
+  // 라이트 바탕(카드·버튼·칩) 위에서는 진한 톤을 씁니다.
+  static const _goldInk = AppColors.amber;
+  static const _mintInk = AppColors.teal;
+
   static const _bets = <int>[1, 5, 10, 20];
   static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
+
+  late final GameAudio _audio = widget.audio ?? GameAudio.instance;
 
   late int _chips;
   int _wager = 5;
@@ -64,6 +75,8 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
     super.initState();
     _chips = widget.initialChips;
     _wager = _chips >= 10 ? 10 : (_chips >= 5 ? 5 : 1);
+    unawaited(_audio.init());
+    unawaited(_audio.playBgm(GameBgm.arcade));
   }
 
   @override
@@ -103,6 +116,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
       _notice = null;
       _game = null;
     });
+    unawaited(_audio.playSfx(GameSfx.diceRoll));
     _rollTimer?.cancel();
     if (!_skipAnimation) {
       _rollTimer = Timer.periodic(const Duration(milliseconds: 75), (_) {
@@ -145,6 +159,9 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
       } else {
         HapticFeedback.heavyImpact();
       }
+      // 주사위가 멈추는 소리 + 정산음(이기면 코인, 지면 짧은 실패음).
+      unawaited(_audio.playSfx(GameSfx.diceThrow));
+      await _audio.playSettle(game.net);
       widget.onBalanceChanged?.call(_chips);
       return true;
     } catch (error) {
@@ -393,11 +410,11 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
           color: selected
-              ? _mint.withValues(alpha: 0.16)
-              : Colors.white.withValues(alpha: 0.04),
+              ? _mint.withValues(alpha: 0.14)
+              : AppColors.surfaceAlt,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: selected ? _mint.withValues(alpha: 0.55) : Colors.white12,
+            color: selected ? _mint.withValues(alpha: 0.55) : AppColors.border,
           ),
         ),
         child: Column(
@@ -405,7 +422,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             Text(
               label,
               style: TextStyle(
-                color: selected ? _mint : Colors.white70,
+                color: selected ? _mint : AppColors.ink2,
                 fontSize: 12,
                 fontWeight: FontWeight.w800,
               ),
@@ -413,7 +430,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             const SizedBox(height: 2),
             Text(
               range,
-              style: const TextStyle(color: Colors.white38, fontSize: 10),
+              style: const TextStyle(color: AppColors.ink3, fontSize: 10),
             ),
           ],
         ),
@@ -581,14 +598,14 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
+        color: AppColors.surfaceAlt,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
         _notice ?? '',
         textAlign: TextAlign.center,
         style: const TextStyle(
-          color: Colors.white70,
+          color: AppColors.ink2,
           fontSize: 12,
           height: 1.4,
         ),
@@ -603,7 +620,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
           child: _pickButton(
             label: '홀',
             hint: 'ODD',
-            color: _gold,
+            color: _goldInk,
             onTap: _busy || _autoPlaying ? null : () => _handlePick('odd'),
           ),
         ),
@@ -612,7 +629,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
           child: _pickButton(
             label: '짝',
             hint: 'EVEN',
-            color: _mint,
+            color: _mintInk,
             onTap: _busy || _autoPlaying ? null : () => _handlePick('even'),
           ),
         ),
@@ -628,7 +645,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
           auto: _autoMode,
           rounds: _repeatCount,
           enabled: !_busy && !_autoPlaying,
-          accent: _gold,
+          accent: _goldInk,
           roundsFieldKey: const ValueKey('oddeven-repeat-field'),
           onAutoChanged: (value) => setState(() => _autoMode = value),
           onRoundsChanged: (value) => setState(() => _repeatCount = value),
@@ -668,7 +685,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
         style: ElevatedButton.styleFrom(
           backgroundColor: color.withValues(alpha: 0.18),
           foregroundColor: color,
-          disabledBackgroundColor: Colors.white10,
+          disabledBackgroundColor: AppColors.surfaceSunken,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
             side: BorderSide(color: color.withValues(alpha: 0.45)),
@@ -704,7 +721,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
           children: [
             const Text(
               '베팅 설정',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
+              style: TextStyle(color: AppColors.ink3, fontSize: 11),
             ),
             const Spacer(),
             TextButton.icon(
@@ -712,12 +729,12 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
               icon: const Icon(
                 Icons.card_giftcard_rounded,
                 size: 15,
-                color: _mint,
+                color: _mintInk,
               ),
               label: const Text(
                 '무료 칩 200',
                 style: TextStyle(
-                  color: _mint,
+                  color: _mintInk,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                 ),
@@ -731,7 +748,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
           balance: _chips,
           wager: _wager,
           presets: _bets,
-          accent: _gold,
+          accent: _goldInk,
           enabled: !_busy && !_autoPlaying,
           onChanged: (value) => setState(() => _wager = value),
         ),

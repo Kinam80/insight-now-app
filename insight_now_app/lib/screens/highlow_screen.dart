@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
+import '../services/game_audio.dart';
 import '../services/session.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
@@ -20,10 +22,14 @@ class HighLowScreen extends StatefulWidget {
     super.key,
     required this.initialChips,
     this.onBalanceChanged,
+    this.audio,
   });
 
   final int initialChips;
   final ValueChanged<int>? onBalanceChanged;
+
+  /// 테스트에서 소리를 끄거나 가짜로 바꿀 때만 넘깁니다(앱에서는 null → 공용 인스턴스).
+  final GameAudio? audio;
 
   @override
   State<HighLowScreen> createState() => _HighLowScreenState();
@@ -40,6 +46,11 @@ class _HighLowScreenState extends State<HighLowScreen>
   static const _rose = Color(0xFFFB7185);
   static const _violet = Color(0xFFC084FC);
 
+  // 라이트 바탕(카드·버튼) 위의 글자·아이콘은 진한 톤을 씁니다.
+  static const _mintInk = AppColors.teal;
+  static const _roseInk = AppColors.rose;
+  static const _violetInk = AppColors.violet;
+
   static const _bets = <int>[1, 5, 10, 20];
   // 서버 상한(app/services/arcade_engine.py HIGHLOW_MAX_WAGER=20)
   static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
@@ -52,6 +63,7 @@ class _HighLowScreenState extends State<HighLowScreen>
   bool _skipAnimation = false;
 
   late final AnimationController _resultController;
+  late final GameAudio _audio = widget.audio ?? GameAudio.instance;
 
   @override
   void initState() {
@@ -62,6 +74,8 @@ class _HighLowScreenState extends State<HighLowScreen>
       vsync: this,
       duration: const Duration(milliseconds: 620),
     );
+    unawaited(_audio.init());
+    unawaited(_audio.playBgm(GameBgm.arcade));
     _syncChips();
   }
 
@@ -123,8 +137,11 @@ class _HighLowScreenState extends State<HighLowScreen>
           : const Duration(milliseconds: 620);
       _resultController.forward(from: 0);
       _playResultHaptic(game.result);
+      unawaited(_audio.playSfx(GameSfx.cardFlip));
+      unawaited(_audio.playSettle(game.net));
     } else {
       HapticFeedback.selectionClick();
+      unawaited(_audio.playSfx(GameSfx.cardDeal));
     }
   }
 
@@ -165,8 +182,10 @@ class _HighLowScreenState extends State<HighLowScreen>
   Future<void> _startRound() {
     if (_wager > _chips) {
       setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
+      unawaited(_audio.playSfx(GameSfx.error));
       return Future<void>.value();
     }
+    unawaited(_audio.playSfx(GameSfx.chipBet));
     return _run(() => _post('start', {'wager': _wager}));
   }
 
@@ -232,14 +251,14 @@ class _HighLowScreenState extends State<HighLowScreen>
       final leave = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          backgroundColor: const Color(0xFF10233B),
+          backgroundColor: AppColors.surface,
           title: const Text(
             '라운드를 나갈까요?',
-            style: TextStyle(color: Colors.white),
+            style: TextStyle(color: AppColors.ink),
           ),
           content: Text(
             '베팅한 ${game.wager}칩은 돌려받을 수 없습니다.',
-            style: const TextStyle(color: Colors.white70),
+            style: const TextStyle(color: AppColors.ink2),
           ),
           actions: [
             TextButton(
@@ -250,7 +269,7 @@ class _HighLowScreenState extends State<HighLowScreen>
               onPressed: () => Navigator.pop(dialogContext, true),
               child: const Text(
                 '나가기',
-                style: TextStyle(color: Color(0xFFFB7185)),
+                style: TextStyle(color: AppColors.rose),
               ),
             ),
           ],
@@ -407,7 +426,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: Text(
                   game == null || game.canGuess ? '다음 카드는?' : '결과',
-                  style: const TextStyle(color: Colors.white38, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
               ),
               const Expanded(child: Divider(color: Colors.white12, height: 1)),
@@ -695,14 +714,14 @@ class _HighLowScreenState extends State<HighLowScreen>
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.22),
+        color: AppColors.surfaceAlt,
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: Colors.white12),
+        border: Border.all(color: AppColors.border),
       ),
       child: Text(
         _notice ?? '',
         style: const TextStyle(
-          color: Colors.white70,
+          color: AppColors.ink2,
           fontSize: 12,
           height: 1.4,
         ),
@@ -756,7 +775,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                 sublabel: high == null
                     ? '이 기준 카드에서는 불가'
                     : '${high.toStringAsFixed(2)}x',
-                color: _mint,
+                color: _mintInk,
                 icon: Icons.arrow_upward_rounded,
                 enabled: high != null && !_busy,
                 onTap: () => _pick('high'),
@@ -769,7 +788,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                 sublabel: low == null
                     ? '이 기준 카드에서는 불가'
                     : '${low.toStringAsFixed(2)}x',
-                color: _rose,
+                color: _roseInk,
                 icon: Icons.arrow_downward_rounded,
                 enabled: low != null && !_busy,
                 onTap: () => _pick('low'),
@@ -783,7 +802,7 @@ class _HighLowScreenState extends State<HighLowScreen>
           child: _guessButton(
             label: '럭키 7',
             sublabel: '다음 카드가 7이면 10배',
-            color: _violet,
+            color: _violetInk,
             icon: Icons.auto_awesome_rounded,
             enabled: !_busy,
             onTap: () => _pick('seven'),
@@ -794,7 +813,7 @@ class _HighLowScreenState extends State<HighLowScreen>
           '베팅 ${game.wager}칩 · 결과는 서버가 52장 덱으로 정산합니다.'
           ' 정산된 판은 다시 돌릴 수 없습니다.',
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white38, fontSize: 10),
+          style: const TextStyle(color: AppColors.ink3, fontSize: 10),
         ),
       ],
     );
@@ -823,7 +842,11 @@ class _HighLowScreenState extends State<HighLowScreen>
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: enabled ? color : Colors.white24, size: 20),
+            Icon(
+              icon,
+              color: enabled ? color : AppColors.inkDisabled,
+              size: 20,
+            ),
             const SizedBox(width: 8),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -831,7 +854,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                 Text(
                   label,
                   style: TextStyle(
-                    color: enabled ? Colors.white : Colors.white38,
+                    color: enabled ? AppColors.ink : AppColors.ink3,
                     fontSize: 15,
                     fontWeight: FontWeight.w900,
                   ),
@@ -839,7 +862,7 @@ class _HighLowScreenState extends State<HighLowScreen>
                 Text(
                   sublabel,
                   style: TextStyle(
-                    color: enabled ? color : Colors.white24,
+                    color: enabled ? color : AppColors.inkDisabled,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                   ),

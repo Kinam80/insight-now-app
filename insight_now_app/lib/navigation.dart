@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'screens/my_page_screen.dart';
+import 'services/game_audio.dart';
 import 'tabs/community_tab.dart';
 import 'tabs/etf_tab.dart';
 import 'tabs/games_tab.dart';
@@ -36,7 +39,20 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     const MyPageScreen(),
   ];
 
-  void _select(int index) => setState(() => _selectedIndex = index);
+  void _select(int index) {
+    setState(() => _selectedIndex = index);
+    // 게임 소리는 '게임' 탭에 들어왔을 때만 흐릅니다(앱을 켜자마자 자동 재생 금지).
+    // 다른 탭으로 나가면 깔끔하게 멈추고, 앱 공통 배경음은 다시 켜집니다.
+    final audio = GameAudio.instance;
+    unawaited(
+      index == _gameTabIndex
+          ? audio.playBgm(GameBgm.arcade)
+          : audio.stopBgm(),
+    );
+    if (index == _gameTabIndex) {
+      unawaited(audio.playSfx(GameSfx.uiClick));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

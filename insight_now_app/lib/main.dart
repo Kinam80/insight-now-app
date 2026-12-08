@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'; // 1. 필수 추가
 import 'auth_provider.dart';
 import 'services/background_music_controller.dart';
+import 'services/game_audio.dart';
 import 'services/server_failover.dart';
 import 'theme/app_theme.dart';
 
@@ -26,11 +27,17 @@ void main() async {
   await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseKey);
   await MobileAds.instance.initialize();
 
+  // 게임 소리(허브·아레나·미니게임)와 앱 공통 배경음이 겹치지 않도록 연결합니다.
+  // 게임 오디오는 화면에 들어가기 전에는 아무것도 재생하지 않습니다.
+  final music = BackgroundMusicController();
+  GameAudio.instance.attachAmbient(music);
+  await GameAudio.instance.init();
+
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => AuthProvider()),
-        ChangeNotifierProvider(create: (_) => BackgroundMusicController()),
+        ChangeNotifierProvider(create: (_) => music),
       ],
       child: const MyApp(),
     ),

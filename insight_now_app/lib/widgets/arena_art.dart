@@ -83,12 +83,32 @@ Color arenaRarityColor(String? rarity) {
   }
 }
 
+/// 라이트 카드 위에 쓰는 등급 색 — 파스텔 대신 진한 톤으로 대비를 살립니다.
+Color arenaRarityInkColor(String? rarity) {
+  switch (rarity) {
+    case 'mythic':
+      return const Color(0xFFB45309);
+    case 'heroic':
+      return const Color(0xFF6D28D9);
+    case 'rare':
+      return const Color(0xFF1D4ED8);
+    default:
+      return const Color(0xFF0F766E);
+  }
+}
+
+/// 라이트 카드 위에 쓰는 티어 색.
+Color arenaTierInkColor(int tier) {
+  if (tier >= 3) return const Color(0xFF6D28D9);
+  if (tier == 2) return const Color(0xFF1D4ED8);
+  return const Color(0xFF0F766E);
+}
+
 Color arenaTierColor(int tier) {
   if (tier >= 3) return _violet;
   if (tier == 2) return _blue;
   return _mint;
 }
-
 /// 한 검객의 외형 — 장착한 무기·방어구·장신구와 강화 레벨.
 class ArenaLook {
   const ArenaLook({

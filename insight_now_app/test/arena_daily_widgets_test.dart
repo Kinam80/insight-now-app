@@ -8,7 +8,8 @@ import 'package:insight_now_app/widgets/arena_daily.dart';
 Widget _wrap(Widget child) {
   return MaterialApp(
     home: Scaffold(
-      backgroundColor: const Color(0xFF05101C),
+      // 라이트 테마 화면(오프화이트 바탕)과 같은 조건에서 확인합니다.
+      backgroundColor: const Color(0xFFF4F6FB),
       body: SingleChildScrollView(child: child),
     ),
   );
@@ -130,7 +131,7 @@ void main() {
       expect(find.text('⚡ 오늘 남은 도전 0 / 10회'), findsOneWidget);
       expect(find.textContaining('오늘 도전권을 모두 사용했어요'), findsOneWidget);
       final badge = tester.widget<Text>(find.text('⚡ 오늘 남은 도전 0 / 10회'));
-      expect(badge.style?.color, ArenaPalette.rose);
+      expect(badge.style?.color, ArenaInk.rose);
     });
 
     testWidgets('광고 충전을 모두 쓰면 버튼이 잠긴다', (tester) async {

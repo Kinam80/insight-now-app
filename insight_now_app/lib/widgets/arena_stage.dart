@@ -241,7 +241,7 @@ class ArenaStageCard extends StatelessWidget {
                     ),
                     Text(
                       '${info.zoneEmoji} ${info.zoneName}',
-                      style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                      style: const TextStyle(color: Colors.white70, fontSize: 10.5),
                     ),
                   ],
                 ),
@@ -249,7 +249,7 @@ class ArenaStageCard extends StatelessWidget {
               Text(
                 '최고 $highestCleared층',
                 style: const TextStyle(
-                  color: Colors.white38,
+                  color: Colors.white60,
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
                 ),
@@ -268,7 +268,7 @@ class ArenaStageCard extends StatelessWidget {
           const SizedBox(height: 3),
           Text(
             info.statsLine,
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+            style: const TextStyle(color: Colors.white70, fontSize: 10.5),
           ),
           const SizedBox(height: 10),
           Row(
@@ -331,7 +331,7 @@ class ArenaStageCard extends StatelessWidget {
           Text(
             '승리는 게임 칩으로 정산되고, 광고를 보면 승리 보상을 한 번 더(2배) 받을 수 있습니다. '
             '도전 1회마다 하루 도전권 1장을 사용합니다(남은 횟수는 대전 탭의 배지와 같습니다).',
-            style: const TextStyle(color: Colors.white38, fontSize: 9.5, height: 1.5),
+            style: const TextStyle(color: Colors.white54, fontSize: 9.5, height: 1.5),
           ),
         ],
       ),
@@ -366,7 +366,7 @@ class ArenaStageCard extends StatelessWidget {
             style: TextStyle(color: color, fontSize: 12.5, fontWeight: FontWeight.w900),
           ),
           const SizedBox(height: 1),
-          Text(label, style: const TextStyle(color: Colors.white38, fontSize: 9)),
+          Text(label, style: const TextStyle(color: Colors.white54, fontSize: 9)),
         ],
       ),
     );
@@ -398,17 +398,17 @@ class ArenaZoneLadder extends StatelessWidget {
         final active = zone.contains(currentStage);
         final done = cleared >= (zone.toStage - zone.fromStage + 1);
         final accent = done
-            ? ArenaPalette.mint
+            ? ArenaInk.mint
             : active
-            ? ArenaPalette.gold
-            : Colors.white24;
+            ? ArenaInk.gold
+            : ArenaInk.ink3;
         return Container(
           margin: const EdgeInsets.only(bottom: 8),
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
             color: active
-                ? ArenaPalette.gold.withValues(alpha: 0.08)
-                : Colors.white.withValues(alpha: 0.03),
+                ? ArenaInk.gold.withValues(alpha: 0.07)
+                : ArenaInk.fill,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: accent.withValues(alpha: active ? 0.45 : 0.2)),
           ),
@@ -425,7 +425,7 @@ class ArenaZoneLadder extends StatelessWidget {
                         Text(
                           '${zone.index}구역 · ${zone.name}',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: ArenaInk.ink,
                             fontSize: 12,
                             fontWeight: active ? FontWeight.w900 : FontWeight.w700,
                           ),
@@ -433,7 +433,7 @@ class ArenaZoneLadder extends StatelessWidget {
                         Text(
                           '${zone.fromStage}~${zone.toStage}층 · '
                           '${zone.bossEmoji} ${zone.bossName}',
-                          style: const TextStyle(color: Colors.white38, fontSize: 9.5),
+                          style: const TextStyle(color: ArenaInk.ink2, fontSize: 9.5),
                         ),
                       ],
                     ),
@@ -467,14 +467,14 @@ class ArenaZoneLadder extends StatelessWidget {
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: isCleared
-                                ? ArenaPalette.mint.withValues(alpha: 0.22)
+                                ? ArenaInk.mint.withValues(alpha: 0.16)
                                 : isCurrent
-                                ? ArenaPalette.gold.withValues(alpha: 0.28)
-                                : Colors.white.withValues(alpha: 0.05),
+                                ? ArenaInk.gold.withValues(alpha: 0.2)
+                                : ArenaInk.sunk,
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(
                               color: isCurrent
-                                  ? ArenaPalette.gold.withValues(alpha: 0.8)
+                                  ? ArenaInk.gold.withValues(alpha: 0.75)
                                   : Colors.transparent,
                             ),
                           ),
@@ -495,10 +495,10 @@ class ArenaZoneLadder extends StatelessWidget {
                                   '$stage',
                                   style: TextStyle(
                                     color: isCleared
-                                        ? ArenaPalette.mint
+                                        ? ArenaInk.mint
                                         : playable
-                                        ? Colors.white70
-                                        : Colors.white24,
+                                        ? ArenaInk.ink
+                                        : ArenaInk.ink2,
                                     fontSize: 8.5,
                                     fontWeight: FontWeight.w800,
                                   ),

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
+import '../services/game_audio.dart';
 import '../services/session.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
@@ -22,10 +23,14 @@ class DiceDuelScreen extends StatefulWidget {
     super.key,
     required this.initialChips,
     this.onBalanceChanged,
+    this.audio,
   });
 
   final int initialChips;
   final ValueChanged<int>? onBalanceChanged;
+
+  /// 테스트에서 소리를 끄거나 가짜로 바꿀 때만 넘깁니다(앱에서는 null → 공용 인스턴스).
+  final GameAudio? audio;
 
   @override
   State<DiceDuelScreen> createState() => _DiceDuelScreenState();
@@ -41,6 +46,11 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
   static const _rose = Color(0xFFFB7185);
   static const _violet = Color(0xFFC084FC);
 
+  // 라이트 바탕 위의 글자·버튼은 진한 톤을 씁니다.
+  static const _mintInk = AppColors.teal;
+  static const _violetInk = AppColors.violet;
+  static const _roseInk = AppColors.rose;
+
   static const _bets = <int>[1, 5, 10, 20];
   static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
 
@@ -53,6 +63,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
   _DiceDuelGame? _game;
   String? _notice;
   Timer? _rollTimer;
+  late final GameAudio _audio = widget.audio ?? GameAudio.instance;
   final math.Random _random = math.Random();
 
   // 자유 베팅 · 연출 스킵 · 연속 자동
@@ -67,6 +78,8 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
     super.initState();
     _chips = widget.initialChips;
     _wager = _chips >= 10 ? 10 : (_chips >= 5 ? 5 : 1);
+    unawaited(_audio.init());
+    unawaited(_audio.playBgm(GameBgm.arcade));
   }
 
   @override
@@ -88,6 +101,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       _notice = null;
       _game = null;
     });
+    unawaited(_audio.playSfx(GameSfx.diceRoll));
     _rollTimer?.cancel();
     if (!_skipAnimation) {
       _rollTimer = Timer.periodic(const Duration(milliseconds: 80), (_) {
@@ -144,6 +158,8 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       } else {
         HapticFeedback.selectionClick();
       }
+      unawaited(_audio.playSfx(GameSfx.diceThrow));
+      await _audio.playSettle(game.net);
       widget.onBalanceChanged?.call(_chips);
       return true;
     } catch (error) {
@@ -551,14 +567,14 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
+        color: AppColors.surfaceAlt,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
         _notice ?? '',
         textAlign: TextAlign.center,
         style: const TextStyle(
-          color: Colors.white70,
+          color: AppColors.ink2,
           fontSize: 12,
           height: 1.4,
         ),
@@ -574,7 +590,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
           auto: _autoMode,
           rounds: _repeatCount,
           enabled: !_busy && !_autoPlaying,
-          accent: _violet,
+          accent: _violetInk,
           roundsFieldKey: const ValueKey('diceduel-repeat-field'),
           onAutoChanged: (value) => setState(() => _autoMode = value),
           onRoundsChanged: (value) => setState(() => _repeatCount = value),
@@ -583,7 +599,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
         SkipToggle(
           value: _skipAnimation,
           enabled: !_busy,
-          accent: _violet,
+          accent: _violetInk,
           onChanged: (value) => setState(() => _skipAnimation = value),
           label: '연출 스킵 · 주사위 굴림 없이 결과 바로 보기',
         ),
@@ -601,18 +617,12 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
             ? _stopAuto
             : (_busy ? null : (auto ? _startAuto : _roll)),
         style: ElevatedButton.styleFrom(
-          backgroundColor: _autoPlaying
-              ? _rose.withValues(alpha: 0.2)
-              : _violet.withValues(alpha: 0.2),
+          backgroundColor: _autoPlaying ? _roseInk : _violetInk,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: Colors.white10,
+          disabledBackgroundColor: AppColors.surfaceSunken,
+          disabledForegroundColor: AppColors.ink3,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
-            side: BorderSide(
-              color: _autoPlaying
-                  ? _rose.withValues(alpha: 0.6)
-                  : _violet.withValues(alpha: 0.5),
-            ),
           ),
           elevation: 0,
         ),
@@ -627,7 +637,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
                   : auto
                   ? Icons.autorenew_rounded
                   : Icons.play_arrow_rounded,
-              color: _autoPlaying ? _rose : _violet,
+              color: Colors.white,
               size: 22,
             ),
             const SizedBox(width: 8),
@@ -655,7 +665,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
           children: [
             const Text(
               '베팅 설정',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
+              style: TextStyle(color: AppColors.ink3, fontSize: 11),
             ),
             const Spacer(),
             TextButton.icon(
@@ -663,12 +673,12 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
               icon: const Icon(
                 Icons.card_giftcard_rounded,
                 size: 15,
-                color: _mint,
+                color: _mintInk,
               ),
               label: const Text(
                 '무료 칩 200',
                 style: TextStyle(
-                  color: _mint,
+                  color: _mintInk,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                 ),
@@ -682,7 +692,7 @@ class _DiceDuelScreenState extends State<DiceDuelScreen> {
           balance: _chips,
           wager: _wager,
           presets: _bets,
-          accent: _violet,
+          accent: _violetInk,
           enabled: !_busy && !_autoPlaying,
           onChanged: (value) => setState(() => _wager = value),
         ),

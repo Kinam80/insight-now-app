@@ -10,13 +10,14 @@ import '../constants/api_constants.dart';
 import '../constants/ad_config.dart';
 import '../models/ad_reward.dart';
 import '../services/ad_service.dart';
-import '../services/arena_audio.dart';
+import '../services/game_audio.dart';
 import '../services/session.dart';
 import '../widgets/arena_art.dart';
 import '../widgets/arena_daily.dart';
 import '../widgets/arena_sprites.dart';
 import '../widgets/arena_stage.dart';
 import '../widgets/bet_controls.dart';
+import '../widgets/game_sound_button.dart';
 import '../theme/app_theme.dart';
 
 /// 아레나 API 오류(HTTP 상태 + 서버가 준 한국어 안내).
@@ -54,7 +55,7 @@ class ArenaScreen extends StatefulWidget {
   final http.Client? httpClient;
 
   /// 테스트에서 오디오를 주입하거나 끌 때 씁니다(앱에서는 null → 기본 컨트롤러).
-  final ArenaAudio? audio;
+  final GameAudio? audio;
 
   /// 테스트에서 보상형 광고 시청을 흉내 낼 때 씁니다(앱에서는 null → AdMob).
   /// `true`를 돌려주면 "광고를 끝까지 봤다"로 보고 서버에 보상 2배를 요청합니다.
@@ -102,7 +103,7 @@ class _ArenaScreenState extends State<ArenaScreen>
   late final TabController _tabController;
   final math.Random _random = math.Random();
   final AdService _adService = AdService();
-  late final ArenaAudio _audio = widget.audio ?? ArenaAudio();
+  late final GameAudio _audio = widget.audio ?? GameAudio.instance;
   late final bool _ownsAudio = widget.audio == null;
   late final http.Client _client = widget.httpClient ?? http.Client();
   bool get _ownsClient => widget.httpClient == null;
@@ -142,24 +143,21 @@ class _ArenaScreenState extends State<ArenaScreen>
     await _audio.init();
     if (!mounted) return;
     setState(() {});
-  }
-
-  Future<void> _toggleMute() async {
-    await _audio.toggleMuted();
-    if (!mounted) return;
-    setState(() {});
-    _toast(
-      _audio.muted
-          ? '전투 음악과 효과음을 껐습니다. 헤더의 🔊를 누르면 다시 켜집니다.'
-          : '전투 음악과 효과음을 켰습니다.',
-    );
+    // 아레나에 들어오면 스테이지 음악부터 흐릅니다(보스·PvP는 전투 때 교체).
+    // 음소거 상태면 GameAudio가 알아서 재생하지 않습니다.
+    await _audio.playBgm(GameBgm.arenaStage);
   }
 
   @override
   void dispose() {
     _tabController.dispose();
     _adService.dispose();
-    if (_ownsAudio) _audio.dispose();
+    // 아레나를 나가면 허브 음악으로 돌아갑니다(공용 인스턴스는 여기서 끄지 않습니다).
+    if (_ownsAudio) {
+      unawaited(_audio.playBgm(GameBgm.arcade));
+    } else {
+      unawaited(_audio.stopBgm());
+    }
     if (_ownsClient) _client.close();
     super.dispose();
   }
@@ -791,7 +789,7 @@ class _ArenaScreenState extends State<ArenaScreen>
           'request_id': _requestId(),
         },
       );
-      await _afterBattle(body, bgm: ArenaBgm.pvp);
+      await _afterBattle(body, bgm: GameBgm.arenaPvp);
     });
   }
 
@@ -856,7 +854,7 @@ class _ArenaScreenState extends State<ArenaScreen>
       );
       await _afterBattle(
         body,
-        bgm: info.isBoss ? ArenaBgm.boss : ArenaBgm.normal,
+        bgm: info.isBoss ? GameBgm.arenaBoss : GameBgm.arenaStage,
         stageMode: true,
       );
     });
@@ -897,7 +895,7 @@ class _ArenaScreenState extends State<ArenaScreen>
               child: Text(
                 '📺 광고 보고 +${_daily.refillAmount}회',
                 style: const TextStyle(
-                  color: ArenaPalette.gold,
+                  color: AppColors.amber,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -911,7 +909,7 @@ class _ArenaScreenState extends State<ArenaScreen>
 
   Future<void> _afterBattle(
     Map<String, dynamic> body, {
-    ArenaBgm bgm = ArenaBgm.normal,
+    GameBgm bgm = GameBgm.arenaStage,
     bool stageMode = false,
   }) async {
     _chips = _int(body['chips'], _chips);
@@ -924,8 +922,8 @@ class _ArenaScreenState extends State<ArenaScreen>
     if (!mounted) return;
     final isBoss = body['is_boss'] == true;
     // 전투 종류별 BGM: 보스전 > PvP > 일반·연습.
-    await _audio.playBgm(isBoss ? ArenaBgm.boss : bgm);
-    if (isBoss) await _audio.playSfx(ArenaSfx.bossIntro);
+    await _audio.playBgm(isBoss ? GameBgm.arenaBoss : bgm);
+    if (isBoss) await _audio.playSfx(GameSfx.bossIntro);
     final playerLook = _playerLook;
     final rewardToken = _str(body['reward_token']);
     if (!mounted) return;
@@ -946,6 +944,8 @@ class _ArenaScreenState extends State<ArenaScreen>
       ),
     );
     await _audio.stopBgm();
+    // 전투가 끝났으니 다시 스테이지 음악으로 돌아갑니다(아레나에 머무는 동안).
+    if (mounted) await _audio.playBgm(GameBgm.arenaStage);
     // 전투는 이미 끝났으니, 새로고침 실패가 "대전 실패" 안내로 보이지 않게 조용히 갱신합니다.
     await _quietRefresh();
   }
@@ -1273,17 +1273,8 @@ class _ArenaScreenState extends State<ArenaScreen>
               ),
             ),
           ),
-          // 전투 음악·효과음 음소거 토글(설정은 기기에 저장됩니다).
-          IconButton(
-            onPressed: _toggleMute,
-            tooltip: _audio.muted ? '소리 켜기' : '소리 끄기',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(
-              _audio.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-              color: _audio.muted ? AppColors.ink3 : _gold,
-              size: 20,
-            ),
-          ),
+          // 전투 음악·효과음 음소거 토글(설정은 기기에 저장되고 허브와 공유됩니다).
+          GameSoundButton(audio: _audio, activeColor: _gold),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
@@ -2743,7 +2734,7 @@ class BattleSheet extends StatefulWidget {
   final ArenaLook playerLook;
 
   /// 전투 효과음(타격·승패)을 내는 컨트롤러. null이면 무음으로 연출합니다.
-  final ArenaAudio? audio;
+  final GameAudio? audio;
 
   /// 스테이지 전투면 층·진행도·보상 2배 버튼을 함께 보여 줍니다.
   final bool stageMode;

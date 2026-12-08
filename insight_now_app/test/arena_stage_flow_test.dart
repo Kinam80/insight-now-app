@@ -13,7 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:insight_now_app/screens/arena_screen.dart';
-import 'package:insight_now_app/services/arena_audio.dart';
+import 'package:insight_now_app/services/game_audio.dart';
 import 'package:insight_now_app/services/session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -322,12 +322,12 @@ Future<void> _settle(WidgetTester tester, {int frames = 10}) async {
   }
 }
 
-Future<ArenaAudio> _pumpArena(
+Future<GameAudio> _pumpArena(
   WidgetTester tester,
   _FakeStageServer server, {
-  ArenaAudio? audio,
+  GameAudio? audio,
 }) async {
-  final tracker = audio ?? ArenaAudio(enabled: false);
+  final tracker = audio ?? GameAudio(enabled: false);
   await tester.pumpWidget(
     MaterialApp(
       home: ArenaScreen(
@@ -441,7 +441,7 @@ void main() {
 
   testWidgets('보스전은 보스 BGM을 요청한다', (tester) async {
     final server = _FakeStageServer(chips: 900, highest: 9, boss: true);
-    final audio = ArenaAudio(enabled: false);
+    final audio = GameAudio(enabled: false);
     await _pumpArena(tester, server, audio: audio);
 
     await tester.tap(find.text('스테이지'));
@@ -453,7 +453,7 @@ void main() {
     await _tapVisible(tester, find.text('10칩으로 10층 도전'));
     await _tapVisible(tester, find.widgetWithText(TextButton, '도전'));
 
-    expect(audio.currentBgm, ArenaBgm.boss);
+    expect(audio.currentBgm, GameBgm.arenaBoss);
     expect(audio.lastSfx, isNotNull);
     expect(find.text('승리!'), findsOneWidget);
   });
