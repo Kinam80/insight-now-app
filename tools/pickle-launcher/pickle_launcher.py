@@ -100,6 +100,16 @@
 - 요청에서 온 값은 '몇 번째 항목(번호)·파일명'일 뿐 **경로로 쓰지 않습니다** — 상태에 적힌
   허용된 `.apk` 만 내보내므로 경로 조작(../)이 불가능하고, 파일이 지워졌으면 404 로 알립니다.
 
+폰 리모콘 [연결] 먹통 핫픽스 (v1.6.12)
+- `MOBILE_HTML_TEMPLATE` 은 raw 문자열이 아닌 **일반 삼중따옴표 문자열**입니다. 그래서 소스에 `\\n` 을
+  백슬래시 **하나**로 적으면 렌더링된 HTML 에서는 **진짜 줄바꿈**이 되고, 그 줄바꿈이 JavaScript
+  문자열 리터럴 안에 들어가면 `SyntaxError: Unterminated string literal` 로 **<script> 전체가 죽습니다.**
+- v1.6.11 에서 [🔁 런처 다시 시작] 확인 문구의 `\\n\\n` 이 그렇게 되어 `$("loginBtn").onclick = login;`
+  같은 등록이 전부 실행되지 않았고, PIN 을 넣고 **[연결]** 을 눌러도 아무 반응이 없었습니다(폰 먹통).
+- 그 줄을 `\\n\\n` 으로 고쳤고, 렌더링한 `<script>` 를 JavaScript 로 **어휘 분석**하고(문자열 안 날 줄바꿈·
+  닫히지 않은 문자열·괄호 짝) esprima/node 가 있으면 **실제 파서**로도 검사하는
+  `tests/test_pickle_launcher_mobile_html.py` 를 넣었습니다 — 같은 실수는 pytest 가 머지 전에 막습니다.
+
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
   A 프로젝트를 빌드하는 동안 B 프로젝트를 받거나 실행할 수 있습니다.
@@ -154,7 +164,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.11"
+APP_VERSION = "1.6.12"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -7817,6 +7827,11 @@ MOBILE_ICON_SVG = (
     '<text x="96" y="128" font-size="96" text-anchor="middle">🥒</text></svg>'
 )
 
+# ⚠ raw 문자열(r""" )이 아니라 일반 문자열입니다 —
+#   이 안의 JavaScript 문자열 리터럴에서 줄바꿈은 반드시 \\n (백슬래시 두 개)로 적으세요.
+#   백슬래시 하나면 렌더된 HTML 에 진짜 줄바꿈이 들어가 <script> 전체가
+#   SyntaxError: Unterminated string literal 로 죽습니다 (v1.6.11 [연결] 먹통 사고).
+#   tests/test_pickle_launcher_mobile_html.py 가 이 실수를 잡습니다.
 MOBILE_HTML_TEMPLATE = """<!doctype html>
 <html lang="ko">
 <head>
@@ -8272,7 +8287,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     $("stopAllBtn").onclick = function(){ act("stop","","","작업 중지"); };
     $("updateBtn").onclick = function(){ act("update","","","런처 업데이트"); };
     $("restartBtn").onclick = function(){
-      if(!window.confirm("런처를 다시 시작할까요?\n\n돌고 있는 서버·빌드는 멈추고, 5~10초 뒤 같은 주소로 새 버전이 뜹니다.")) return;
+      if(!window.confirm("런처를 다시 시작할까요?\\n\\n돌고 있는 서버·빌드는 멈추고, 5~10초 뒤 같은 주소로 새 버전이 뜹니다.")) return;
       act("restart","","","런처 다시 시작");
     };
     renderTelegram(data.telegram, data.export);
