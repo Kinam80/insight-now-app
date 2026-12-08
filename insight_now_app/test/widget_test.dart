@@ -27,7 +27,7 @@ void main() {
     expect(find.text('이메일, 닉네임, 비밀번호를 모두 입력해주세요.'), findsOneWidget);
   });
 
-  test('커뮤니티 탭(포인트 아케이드 포함)이 컴파일된다', () {
+  test('커뮤니티(머니톡) 탭이 컴파일된다', () {
     expect(CommunityTab, isNotNull);
   });
 }
