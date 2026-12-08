@@ -752,8 +752,6 @@ class _CommunityTabState extends State<CommunityTab>
                   const SizedBox(height: 14),
                   _buildGiftCardWalletCard(loggedIn),
                   const SizedBox(height: 14),
-                  _buildArcadeCard(loggedIn),
-                  const SizedBox(height: 10),
                   _buildLegalEntryCard(),
                   const SizedBox(height: 16),
                   _buildQuickActions(),
@@ -1155,18 +1153,6 @@ class _CommunityTabState extends State<CommunityTab>
     );
   }
 
-  Future<void> _openArcade() async {
-    if (!await _ensureLoggedIn() || !mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) =>
-          ArcadeGameHub(initialNickname: _nickname, initialChips: _chipBalance),
-    );
-    await Future.wait([_loadProfile(), _loadIdentity()]);
-  }
-
   Future<void> _openGiftCardWallet() async {
     if (!await _ensureLoggedIn() || !mounted) return;
     await showModalBottomSheet<void>(
@@ -1362,82 +1348,6 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Widget _buildWeeklyLeaderboardCard() => const _WeeklyLeaderboardCard();
-
-  Widget _buildArcadeCard(bool loggedIn) {
-    return InkWell(
-      onTap: _openArcade,
-      borderRadius: BorderRadius.circular(22),
-      child: Ink(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [AppColors.violetSoft, AppColors.surface],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: AppColors.violet.withValues(alpha: 0.35)),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: AppColors.violet.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(15),
-              ),
-              child: const Icon(
-                Icons.casino_rounded,
-                color: AppColors.violet,
-                size: 27,
-              ),
-            ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '머니 칩 · 아케이드 & 블랙잭',
-                    style: TextStyle(
-                      color: AppColors.ink,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 15,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '슬롯 · 드랍볼 · 러닝 · 블랙잭 · 하이로우 · 홀짝 · 주사위 7종 + 아레나',
-                    style: TextStyle(color: AppColors.ink2, fontSize: 11),
-                  ),
-                  SizedBox(height: 3),
-                  Text(
-                    '게임 칩 전용 · 매일 무료 칩 200개',
-                    style: TextStyle(color: AppColors.ink3, fontSize: 10),
-                  ),
-                ],
-              ),
-            ),
-            Column(
-              children: [
-                Text(
-                  loggedIn ? '$_chipBalance 칩' : '로그인 필요',
-                  style: TextStyle(
-                    color: AppColors.amber,
-                    fontWeight: FontWeight.w900,
-                    fontSize: loggedIn ? 14 : 11,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                const Icon(Icons.chevron_right_rounded, color: AppColors.ink2),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 
   /// 스토어 심사 필수 고지(약관·개인정보·면책·재화 정책·확률 공시)로 가는 입구입니다.
   Widget _buildLegalEntryCard() {
@@ -2334,14 +2244,10 @@ class ArcadeGameHub extends StatefulWidget {
     super.key,
     required this.initialNickname,
     required this.initialChips,
-    this.embedded = false,
   });
 
   final String initialNickname;
   final int initialChips;
-
-  /// true면 바텀시트가 아니라 하단 '게임' 탭의 화면 본문으로 그립니다.
-  final bool embedded;
 
   @override
   State<ArcadeGameHub> createState() => _ArcadeGameHubState();
@@ -2349,7 +2255,6 @@ class ArcadeGameHub extends StatefulWidget {
 
 class _ArcadeGameHubState extends State<ArcadeGameHub>
     with SingleTickerProviderStateMixin {
-  static const _surface = AppColors.surface;
   static const _mint = AppColors.teal;
   static const _gold = AppColors.amber;
   static const _purple = AppColors.violet;
@@ -2888,26 +2793,11 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
     final body = _game == 'hub' ? _buildHub() : _buildGame();
-    if (widget.embedded) {
-      // 하단 탭 화면: 카드 하나로 감싸 둥근 모서리·닫기 버튼 없이 꽉 채웁니다.
-      return Padding(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, bottom + 16),
-        child: body,
-      );
-    }
+    // 하단 '게임' 탭의 화면 본문 — 머니톡에서는 게임으로 들어오지 않으므로
+    // 바텀시트용 껍데기(둥근 모서리·닫기 버튼) 없이 꽉 채웁니다.
     return Padding(
-      padding: EdgeInsets.fromLTRB(12, 22, 12, bottom + 12),
-      child: Material(
-        color: _surface,
-        borderRadius: BorderRadius.circular(26),
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
-            child: body,
-          ),
-        ),
-      ),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, bottom + 16),
+      child: body,
     );
   }
 
@@ -2931,12 +2821,6 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
             ),
           ),
         ),
-        if (!widget.embedded)
-          IconButton(
-            tooltip: '닫기',
-            onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.close_rounded, color: AppColors.ink3),
-          ),
       ],
     );
   }

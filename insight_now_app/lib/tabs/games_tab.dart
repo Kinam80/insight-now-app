@@ -246,11 +246,7 @@ class _GamesTabState extends State<GamesTab> {
         ),
       );
     }
-    return ArcadeGameHub(
-      initialNickname: _nickname,
-      initialChips: _chips,
-      embedded: true,
-    );
+    return ArcadeGameHub(initialNickname: _nickname, initialChips: _chips);
   }
 
   /// 로그인 전에도 무엇이 있는지 보이도록 게임 목록을 먼저 보여 줍니다.

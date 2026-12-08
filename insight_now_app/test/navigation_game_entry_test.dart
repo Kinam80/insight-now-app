@@ -91,6 +91,21 @@ void main() {
     expect(find.textContaining('로그인하면 게임 칩'), findsOneWidget);
     expect(find.textContaining('캐릭터 아레나'), findsWidgets);
   });
+
+  testWidgets('머니톡 탭에는 게임으로 들어가는 카드가 남아 있지 않다', (tester) async {
+    await pumpApp(tester, const MainNavigationScreen());
+
+    await tester.tap(find.byKey(const Key('nav-3')));
+    await _settle(tester);
+
+    final stack = tester.widget<IndexedStack>(find.byType(IndexedStack));
+    expect(stack.index, 3);
+    // 게임 진입은 하단 가운데 버튼과 홈 바로가기 두 곳뿐입니다.
+    expect(find.text('머니 칩 · 아케이드 & 블랙잭'), findsNothing);
+    expect(find.textContaining('캐릭터 아레나'), findsNothing);
+    expect(find.textContaining('아케이드'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 Future<void> _settle(WidgetTester tester) async {
