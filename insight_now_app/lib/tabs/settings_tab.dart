@@ -8,6 +8,7 @@ import '../auth_provider.dart';
 import '../constants/api_constants.dart';
 import '../models/legal_notice.dart';
 import '../screens/legal_info_screen.dart';
+import '../screens/login_screen.dart';
 import '../services/api_http.dart';
 import '../services/background_music_controller.dart';
 import '../services/legal_service.dart';
@@ -110,6 +111,19 @@ class _SettingsTabState extends State<SettingsTab> {
     if (!confirmed || !mounted) return;
 
     await context.read<AuthProvider>().logout();
+    if (!mounted) return;
+    // 로그아웃 후에는 게스트로 메인 화면을 계속 볼 수 있습니다.
+    if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+  }
+
+  Future<void> _login() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+    if (!mounted) return;
+    if (context.read<AuthProvider>().isAuthenticated) {
+      await _loadEntitlements();
+    }
   }
 
   Future<bool> _confirm({
@@ -150,6 +164,10 @@ class _SettingsTabState extends State<SettingsTab> {
 
   @override
   Widget build(BuildContext context) {
+    final loggedIn = context.watch<AuthProvider>().isAuthenticated;
+    final music = context.watch<BackgroundMusicController?>();
+    final musicOn = music?.enabled ?? false;
+    final musicReady = music?.ready ?? false;
     return Scaffold(
       backgroundColor: const Color(0xFF081426),
       body: SafeArea(
@@ -196,26 +214,43 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 22),
               _sectionTitle('소리 설정'),
               const SizedBox(height: 8),
-              Consumer<BackgroundMusicController>(
-                builder: (context, music, _) => _buildActionTile(
-                  icon: music.enabled
-                      ? Icons.volume_up_rounded
-                      : Icons.volume_off_rounded,
-                  iconColor: music.enabled
-                      ? const Color(0xFFFFD166)
-                      : const Color(0xFF8CA8C1),
-                  title: '클래식 배경음',
-                  subtitle: music.enabled
-                      ? '잔잔한 클래식 앰비언트가 재생 중입니다.'
-                      : '배경음이 꺼져 있습니다.',
-                  onTap: music.ready ? music.toggle : null,
-                  trailing: Switch.adaptive(
-                    value: music.enabled,
-                    activeTrackColor: const Color(0xFFFFD166),
-                    onChanged: music.ready ? music.setEnabled : null,
-                  ),
+              _buildActionTile(
+                icon: musicOn
+                    ? Icons.volume_up_rounded
+                    : Icons.volume_off_rounded,
+                iconColor: musicOn
+                    ? const Color(0xFFFFD166)
+                    : const Color(0xFF8CA8C1),
+                title: '클래식 배경음',
+                subtitle: musicOn
+                    ? '잔잔한 클래식 앰비언트가 재생 중입니다.'
+                    : '배경음이 꺼져 있습니다.',
+                onTap: musicReady ? music!.toggle : null,
+                trailing: Switch.adaptive(
+                  value: musicOn,
+                  activeTrackColor: const Color(0xFFFFD166),
+                  onChanged: musicReady ? music!.setEnabled : null,
                 ),
               ),
+              const SizedBox(height: 22),
+              _sectionTitle('계정'),
+              const SizedBox(height: 8),
+              if (loggedIn)
+                _buildActionTile(
+                  icon: Icons.logout_rounded,
+                  iconColor: const Color(0xFFE76F51),
+                  title: '로그아웃',
+                  subtitle: '이 기기의 로그인 세션을 안전하게 종료합니다.',
+                  onTap: _logout,
+                )
+              else
+                _buildActionTile(
+                  icon: Icons.key_rounded,
+                  iconColor: const Color(0xFFFFD166),
+                  title: '🔑 로그인 / 회원가입',
+                  subtitle: '포인트 적립·게임 칩을 쓰려면 로그인해 주세요.',
+                  onTap: _login,
+                ),
               const SizedBox(height: 22),
               _sectionTitle('앱 관리'),
               const SizedBox(height: 8),
@@ -225,14 +260,6 @@ class _SettingsTabState extends State<SettingsTab> {
                 title: '화면 설정 초기화',
                 subtitle: '저장된 학습·화면 설정을 기본값으로 되돌립니다.',
                 onTap: _clearLocalSettings,
-              ),
-              const SizedBox(height: 10),
-              _buildActionTile(
-                icon: Icons.logout_rounded,
-                iconColor: const Color(0xFFE76F51),
-                title: '로그아웃',
-                subtitle: '이 기기의 로그인 세션을 안전하게 종료합니다.',
-                onTap: _logout,
               ),
               const SizedBox(height: 22),
               _sectionTitle('약관 · 고지'),

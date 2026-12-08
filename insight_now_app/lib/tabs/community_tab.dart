@@ -5,9 +5,11 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../auth_provider.dart';
 import '../constants/ad_config.dart';
 import '../constants/api_constants.dart';
 import '../models/ad_reward.dart';
@@ -16,6 +18,7 @@ import '../screens/blackjack_screen.dart';
 import '../screens/diceduel_screen.dart';
 import '../screens/highlow_screen.dart';
 import '../screens/legal_info_screen.dart';
+import '../screens/login_screen.dart';
 import '../screens/oddeven_screen.dart';
 import '../services/ad_service.dart';
 import '../services/api_http.dart';
@@ -58,6 +61,10 @@ class _CommunityTabState extends State<CommunityTab>
   bool _adBusy = false;
   final ValueNotifier<int> _adCooldown = ValueNotifier<int>(0);
   Timer? _adCooldownTimer;
+  AuthProvider? _auth;
+
+  /// 지금 로그인한 계정이 있는지. 게스트면 포인트·칩 대신 로그인 안내를 보입니다.
+  bool get _isLoggedIn => _auth?.isAuthenticated ?? false;
 
   @override
   void initState() {
@@ -73,6 +80,20 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final auth = context.read<AuthProvider>();
+    if (!identical(_auth, auth)) {
+      _auth?.removeListener(_onAuthChanged);
+      _auth = auth..addListener(_onAuthChanged);
+    }
+  }
+
+  void _onAuthChanged() {
+    if (mounted) _loadIdentity();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _loadIdentity();
@@ -81,6 +102,7 @@ class _CommunityTabState extends State<CommunityTab>
 
   @override
   void dispose() {
+    _auth?.removeListener(_onAuthChanged);
     WidgetsBinding.instance.removeObserver(this);
     _refreshTimer?.cancel();
     _heartbeatTimer?.cancel();
@@ -122,7 +144,18 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   /// 로그인 토큰 기준의 내 프로필(닉네임·포인트)을 읽습니다.
+  /// 로그인하지 않은 게스트는 서버에 묻지 않고 비로그인 상태로 표시합니다.
   Future<void> _loadIdentity() async {
+    if (!mounted) return;
+    if (!_isLoggedIn) {
+      setState(() {
+        _profile = const _CommunityProfile.empty();
+        _chipBalance = 0;
+        _honorTitle = null;
+        _honorFrame = null;
+      });
+      return;
+    }
     try {
       final response = await ApiHttp
           .get(
@@ -130,6 +163,11 @@ class _CommunityTabState extends State<CommunityTab>
             headers: Session.headers(),
           )
           .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 401) {
+        // 저장된 세션이 이미 끝났으면 게스트로 돌아갑니다(가짜 로그인 상태 방지).
+        await _auth?.handleUnauthorized();
+        return;
+      }
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode == 200 && body is Map && body['profile'] is Map) {
         final serverNickname = (body['nickname'] ?? '').toString().trim();
@@ -297,7 +335,7 @@ class _CommunityTabState extends State<CommunityTab>
   Future<void> _watchRewardAd() async {
     if (_adBusy) return;
     if (!Session.hasToken) {
-      _showMessage('로그인하면 광고를 보고 머니 포인트를 받을 수 있습니다.');
+      await _openLogin();
       return;
     }
     final cooldown = _adCooldownRemaining;
@@ -516,6 +554,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _sendLiveMessage() async {
+    if (!await _ensureLoggedIn() || !mounted) return;
     final body = _liveInput.text.trim();
     if (body.isEmpty) return;
     _liveInput.clear();
@@ -567,6 +606,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _react(_CommunityPost post, String reaction) async {
+    if (!await _ensureLoggedIn() || !mounted) return;
     final nickname = await _askNickname();
     if (nickname == null) return;
     try {
@@ -589,6 +629,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _openDiscussion(_CommunityPost post) async {
+    if (!await _ensureLoggedIn() || !mounted) return;
     final updated = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
@@ -603,6 +644,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _openComposer({String initialKind = 'proof'}) async {
+    if (!await _ensureLoggedIn() || !mounted) return;
     final posted = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
@@ -672,8 +714,24 @@ class _CommunityTabState extends State<CommunityTab>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  /// 로그인 화면을 열고, 돌아오면 내 프로필을 다시 읽습니다.
+  Future<void> _openLogin() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+    if (mounted) await _loadIdentity();
+  }
+
+  /// 로그인이 필요한 동작 앞에 둘니다. 게스트면 로그인 화면을 열고 false를 돌려줍니다.
+  Future<bool> _ensureLoggedIn() async {
+    if (_isLoggedIn) return true;
+    await _openLogin();
+    return _isLoggedIn;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final loggedIn = context.watch<AuthProvider>().isAuthenticated;
     return Scaffold(
       backgroundColor: _background,
       resizeToAvoidBottomInset: true,
@@ -694,13 +752,13 @@ class _CommunityTabState extends State<CommunityTab>
                   const SizedBox(height: 16),
                   _buildWeeklyLeaderboardCard(),
                   const SizedBox(height: 14),
-                  _buildLiveLounge(),
+                  _buildLiveLounge(loggedIn),
                   const SizedBox(height: 14),
-                  _buildRewardAdCard(),
+                  _buildRewardAdCard(loggedIn),
                   const SizedBox(height: 14),
-                  _buildGiftCardWalletCard(),
+                  _buildGiftCardWalletCard(loggedIn),
                   const SizedBox(height: 14),
-                  _buildArcadeCard(),
+                  _buildArcadeCard(loggedIn),
                   const SizedBox(height: 10),
                   _buildLegalEntryCard(),
                   const SizedBox(height: 16),
@@ -797,7 +855,57 @@ class _CommunityTabState extends State<CommunityTab>
     );
   }
 
-  Widget _buildLiveLounge() {
+  /// 로그인하지 않은 게스트용 안내줄. 가짜 닉네임·0P 대신 로그인 버튼을 보입니다.
+  Widget _buildGuestIdentityRow() {
+    return InkWell(
+      onTap: _openLogin,
+      borderRadius: BorderRadius.circular(13),
+      child: Ink(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+        decoration: BoxDecoration(
+          color: _gold.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: _gold.withValues(alpha: 0.28)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.key_rounded, color: _gold, size: 18),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '게스트로 둘러보는 중',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    '로그인하면 리워드 포인트·게임 칩이 쌓입니다',
+                    style: TextStyle(color: Colors.white38, fontSize: 10),
+                  ),
+                ],
+              ),
+            ),
+            const Text(
+              '🔑 로그인',
+              style: TextStyle(
+                color: _gold,
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveLounge(bool loggedIn) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -841,54 +949,57 @@ class _CommunityTabState extends State<CommunityTab>
             ],
           ),
           const SizedBox(height: 12),
-          InkWell(
-            onTap: () async {
-              await _askNickname();
-              await _loadProfile();
-            },
-            borderRadius: BorderRadius.circular(13),
-            child: Ink(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.05),
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: Row(
-                children: [
-                  Text(_profile.badge, style: const TextStyle(fontSize: 18)),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '$_nickname${_honorTitle == null ? '' : ' · $_honorTitle'} · ${_profile.title}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+          if (!loggedIn)
+            _buildGuestIdentityRow()
+          else
+            InkWell(
+              onTap: () async {
+                await _askNickname();
+                await _loadProfile();
+              },
+              borderRadius: BorderRadius.circular(13),
+              child: Ink(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Row(
+                  children: [
+                    Text(_profile.badge, style: const TextStyle(fontSize: 18)),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$_nickname${_honorTitle == null ? '' : ' · $_honorTitle'} · ${_profile.title}',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '리워드 ${_profile.points}P · 게임 칩 $_chipBalance개${_honorFrame == null ? '' : ' · $_honorFrame'}',
-                          style: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 10,
+                          const SizedBox(height: 2),
+                          Text(
+                            '리워드 ${_profile.points}P · 게임 칩 $_chipBalance개${_honorFrame == null ? '' : ' · $_honorFrame'}',
+                            style: const TextStyle(
+                              color: Colors.white38,
+                              fontSize: 10,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const Icon(
-                    Icons.edit_rounded,
-                    color: Colors.white38,
-                    size: 15,
-                  ),
-                ],
+                    const Icon(
+                      Icons.edit_rounded,
+                      color: Colors.white38,
+                      size: 15,
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
           const SizedBox(height: 6),
           const Align(
             alignment: Alignment.centerLeft,
@@ -930,7 +1041,9 @@ class _CommunityTabState extends State<CommunityTab>
                   style: const TextStyle(color: Colors.white, fontSize: 13),
                   decoration: InputDecoration(
                     counterText: '',
-                    hintText: _liveConnected
+                    hintText: !loggedIn
+                        ? '로그인하고 실시간 대화에 참여해 보세요'
+                        : _liveConnected
                         ? '지금 시장은 어떤가요?'
                         : '연결을 복구하는 중입니다…',
                     hintStyle: const TextStyle(color: Colors.white38),
@@ -1024,6 +1137,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _openArcade() async {
+    if (!await _ensureLoggedIn() || !mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1037,6 +1151,7 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<void> _openGiftCardWallet() async {
+    if (!await _ensureLoggedIn() || !mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1046,7 +1161,7 @@ class _CommunityTabState extends State<CommunityTab>
     if (mounted) await _loadProfile();
   }
 
-  Widget _buildRewardAdCard() {
+  Widget _buildRewardAdCard(bool loggedIn) {
     final remaining = (_adPolicy.dailyCapPoints - _adUsedPoints).clamp(
       0,
       _adPolicy.dailyCapPoints,
@@ -1101,11 +1216,11 @@ class _CommunityTabState extends State<CommunityTab>
                 ),
               ),
               Text(
-                '${_profile.points}P',
-                style: const TextStyle(
+                loggedIn ? '${_profile.points}P' : '로그인 필요',
+                style: TextStyle(
                   color: _gold,
                   fontWeight: FontWeight.w900,
-                  fontSize: 15,
+                  fontSize: loggedIn ? 15 : 12,
                 ),
               ),
             ],
@@ -1114,7 +1229,9 @@ class _CommunityTabState extends State<CommunityTab>
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _adBusy ? null : _watchRewardAd,
+              onPressed: _adBusy
+                  ? null
+                  : (loggedIn ? _watchRewardAd : _openLogin),
               style: FilledButton.styleFrom(
                 backgroundColor: _gold,
                 foregroundColor: const Color(0xFF10233B),
@@ -1134,9 +1251,11 @@ class _CommunityTabState extends State<CommunityTab>
                         color: Color(0xFF10233B),
                       ),
                     )
-                  : const Text('📺', style: TextStyle(fontSize: 15)),
+                  : Text(loggedIn ? '📺' : '🔑', style: const TextStyle(fontSize: 15)),
               label: Text(
-                '광고 보고 ${_adPolicy.rewardPoints}P 받기',
+                loggedIn
+                    ? '광고 보고 ${_adPolicy.rewardPoints}P 받기'
+                    : '로그인하고 포인트 받기',
                 style: const TextStyle(
                   fontWeight: FontWeight.w900,
                   fontSize: 14,
@@ -1169,7 +1288,7 @@ class _CommunityTabState extends State<CommunityTab>
     );
   }
 
-  Widget _buildGiftCardWalletCard() {
+  Widget _buildGiftCardWalletCard(bool loggedIn) {
     return InkWell(
       onTap: _openGiftCardWallet,
       borderRadius: BorderRadius.circular(20),
@@ -1195,11 +1314,11 @@ class _CommunityTabState extends State<CommunityTab>
               child: const Text('🎁', style: TextStyle(fontSize: 20)),
             ),
             const SizedBox(width: 11),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  const Text(
                     '내 기프티콘 보관함',
                     style: TextStyle(
                       color: Colors.white,
@@ -1207,10 +1326,12 @@ class _CommunityTabState extends State<CommunityTab>
                       fontSize: 14,
                     ),
                   ),
-                  SizedBox(height: 3),
+                  const SizedBox(height: 3),
                   Text(
-                    '신청 중 · 발송 완료 · 취소/환불 내역과 상품권 번호',
-                    style: TextStyle(color: Colors.white54, fontSize: 10),
+                    loggedIn
+                        ? '신청 중 · 발송 완료 · 취소/환불 내역과 상품권 번호'
+                        : '로그인하면 내 기프티콘을 볼 수 있습니다',
+                    style: const TextStyle(color: Colors.white54, fontSize: 10),
                   ),
                 ],
               ),
@@ -1224,7 +1345,7 @@ class _CommunityTabState extends State<CommunityTab>
 
   Widget _buildWeeklyLeaderboardCard() => const _WeeklyLeaderboardCard();
 
-  Widget _buildArcadeCard() {
+  Widget _buildArcadeCard(bool loggedIn) {
     return InkWell(
       onTap: _openArcade,
       borderRadius: BorderRadius.circular(22),
@@ -1285,10 +1406,11 @@ class _CommunityTabState extends State<CommunityTab>
             Column(
               children: [
                 Text(
-                  '$_chipBalance 칩',
-                  style: const TextStyle(
-                    color: Color(0xFFF6C85F),
+                  loggedIn ? '$_chipBalance 칩' : '로그인 필요',
+                  style: TextStyle(
+                    color: const Color(0xFFF6C85F),
                     fontWeight: FontWeight.w900,
+                    fontSize: loggedIn ? 14 : 11,
                   ),
                 ),
                 const SizedBox(height: 6),

@@ -90,7 +90,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _emailController.text.trim(),
         _passwordController.text,
       );
-      if (mounted) Navigator.of(context).pop();
+      // 메인 화면까지 돌아갑니다. (회원가입 화면은 로그인 화면 위에 열립니다.)
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     } catch (error) {
       if (mounted) {
         _showDialog('회원가입 실패', _cleanError(error));

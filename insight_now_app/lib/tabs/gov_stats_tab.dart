@@ -155,7 +155,9 @@ class _GovStatsTabState extends State<GovStatsTab> {
       decoration: BoxDecoration(
         color: const Color(0xFF132238),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF4FD1C5).withOpacity(0.18)),
+        border: Border.all(
+          color: const Color(0xFF4FD1C5).withValues(alpha: 0.18),
+        ),
       ),
       child: ExpansionTile(
         shape: const Border(),
