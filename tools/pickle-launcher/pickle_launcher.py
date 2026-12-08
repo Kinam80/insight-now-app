@@ -52,6 +52,13 @@
   분류돼 있어도 폰이 접속됩니다 (노출은 같은 와이파이 안으로 좁힘).
 - v1.6.5 에서 이미 만든 `profile=private,domain` 규칙은 [🖥️ PC 서버 켜기] 때 **지우고 새로 추가**(UAC 1회)합니다.
 
+앱당 최신 APK 1개만 남기기 (v1.6.14)
+- [📦 APK 파일 만들기] 로 새 APK 를 저장하면, 같은 폴더에서 **같은 앱(프로젝트)의 예전 `.apk`** 를
+  자동으로 지웁니다 — `앱이름_YYYYMMDD_HHMM(_2)?.apk` 모양이면서 **앱이름이 같은** 파일만 대상입니다.
+  다른 프로젝트의 APK 나 사용자가 직접 넣은 파일(예: `myapp.apk`, `메모.txt`)은 건드리지 않습니다.
+- 그래서 PC 저장 폴더에도, 폰 리모콘의 [📦 APK 파일 만들기 — 내 폰으로 바로 받기] 목록에도
+  **앱마다 최신 1개**만 남습니다 (예전 기록은 새 APK 를 기록할 때 함께 정리).
+
 공유용 APK 는 폴더에 딱 1개, 소스는 제자리에서 (v1.6.8)
 - [📦 APK 파일 만들기] 로 고른 폴더에는 **완성된 .apk 파일 1개만** 생깁니다.
   그 폴더에 저장소를 새로 받거나(clone) 빌드 폴더를 만들지 않습니다 — 소스 받기·`flutter build` 는
@@ -164,7 +171,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.13"
+APP_VERSION = "1.6.14"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -1422,6 +1429,70 @@ def copy_apk_to(src: Path | str, folder: Path | str, name: str) -> Path:
     return target
 
 
+# ── 같은 앱의 예전 APK 자동 정리 (v1.6.14) ──────────────────────
+#
+#   [📦 APK 파일 만들기] 는 저장할 때마다 `앱이름_YYYYMMDD_HHMM.apk` 를 새로 만든다.
+#   그대로 두면 폴더와 폰 리모콘 목록에 같은 앱의 APK 가 시간별로 쌓인다.
+#   그래서 **새 APK 저장이 끝난 뒤** 같은 폴더의 **같은 앱 이름**으로 된 예전 `.apk` 만 지운다.
+#
+#   안전 규칙
+#   · 방금 저장한 파일(keep)은 절대 지우지 않는다.
+#   · 이름이 런처가 만든 모양(`앱이름_YYYYMMDD_HHMM.apk`, 같은 분 재빌드의 `_2`)이고
+#     **앱이름까지 같은** 파일만 지운다 — 다른 프로젝트 APK·사용자가 직접 넣은 파일은 그대로 둔다.
+#   · 파일을 지우다 실패해도(사용 중·권한) 멈추지 않고 지운 것만 돌려준다.
+# ──────────────────────────────────────────────────────────────
+
+APK_EXPORT_STAMP_RE = re.compile(r"^(?P<base>.+?)_(?P<date>\d{8})_(?P<time>\d{4})(?:_\d+)?$")
+
+
+def apk_export_base(name: object) -> str:
+    """파일 이름에서 **앱 이름 부분**만 뽑는다 (`앱이름_20261208_1507_2.apk` → `앱이름`).
+
+    런처가 만든 모양이 아니면 확장자를 뺀 이름 그대로 돌려준다(비교용).
+    """
+    stem = Path(str(name or "")).stem
+    match = APK_EXPORT_STAMP_RE.match(stem)
+    return match.group("base") if match else stem
+
+
+def prune_older_apks(folder: Path | str, keep: Path | str, base: str = "") -> list[Path]:
+    """방금 저장한 APK 와 **같은 앱**의 예전 `.apk` 를 폴더에서 지운다 (v1.6.14).
+
+    돌려주는 값: 실제로 지운 파일 경로 목록 (실패한 파일은 목록에 없다)
+
+    `keep` 은 지우지 않는다. `base` 를 주지 않으면 `keep` 의 파일 이름에서 앱 이름을 뽑는다.
+    """
+    keep_path = Path(keep)
+    folder_path = Path(folder).expanduser()
+    app = str(base or "").strip() or apk_export_base(keep_path.name)
+    if not app or not folder_path.is_dir():
+        return []
+    keep_key = _apk_path_key(keep_path)
+    app_key = os.path.normcase(app)
+    try:
+        candidates = sorted(folder_path.iterdir())
+    except OSError:  # pragma: no cover - 방어용 (폴더를 읽을 수 없음)
+        return []
+    removed: list[Path] = []
+    for item in candidates:
+        if not item.name.lower().endswith(".apk"):
+            continue
+        if _apk_path_key(item) == keep_key:
+            continue  # 방금 만든 파일은 그대로 둔다
+        if os.path.normcase(apk_export_base(item.name)) != app_key:
+            continue  # 다른 앱·사용자가 직접 넣은 파일은 건드리지 않는다
+        if not APK_EXPORT_STAMP_RE.match(item.stem):
+            continue  # 런처가 만든 모양이 아니면 지우지 않는다
+        try:
+            if not item.is_file():
+                continue
+            item.unlink()
+        except OSError:  # pragma: no cover - 사용 중·권한 오류
+            continue
+        removed.append(item)
+    return removed
+
+
 def reveal_in_folder(path: Path | str) -> None:
     """탐색기에서 그 파일을 골라 보여 준다 (윈도우). 다른 OS 는 폴더만 연다."""
     target = Path(path)
@@ -1497,6 +1568,10 @@ def record_exported_apk(
     """방금 만든 공유 APK 를 런처 상태에 적는다 (가장 최근 + 최근 목록).
 
     이 함수가 적은 경로만 폰으로 내려받을 수 있다 — 상태가 허용 목록의 역할을 한다.
+
+    v1.6.14 — 같은 앱의 예전 기록은 함께 지운다. 예전 APK 파일은 새 APK 를 저장할 때
+    이미 지워지므로(prune_older_apks), 목록에 남겨 두면 폰 화면에 '파일이 지워졌습니다'
+    항목만 늘어난다. 그래서 **앱(파일 이름의 앱이름)마다 최신 1개**만 남긴다.
     """
     record = export_apk_record(path, project, when)
     if not str(record["name"]).lower().endswith(".apk"):
@@ -1505,14 +1580,21 @@ def record_exported_apk(
     existing = config.get(EXPORT_APK_HISTORY_KEY)
     items = [dict(item) for item in existing if isinstance(item, dict)] if isinstance(existing, list) else []
     key = _apk_path_key(record["path"])
+    app_key = os.path.normcase(apk_export_base(record["name"]))
     items = [item for item in items if _apk_path_key(item.get("path")) != key]
+    # 같은 앱의 예전 기록은 지운다 (v1.6.14 — 앱당 최신 1개만)
+    items = [item for item in items if os.path.normcase(apk_export_base(item.get("name") or item.get("path"))) != app_key]
     items.insert(0, dict(record))
     config[EXPORT_APK_HISTORY_KEY] = items[: max(1, int(limit))]
     return dict(record)
 
 
 def exported_apk_records(config: Mapping[str, object]) -> list[dict[str, object]]:
-    """상태에 적힌 공유 APK 목록 (최근 것이 먼저) — 지금 파일이 있는지도 함께 표시."""
+    """상태에 적힌 공유 APK 목록 (최근 것이 먼저) — 지금 파일이 있는지도 함께 표시.
+
+    v1.6.14 — 예전 버전 상태(config.json)에 같은 앱의 기록이 여러 개 쌓여 있어도
+    **앱마다 최근 것 1개**만 돌려준다 (폰 리모콘 목록이 지저분해지지 않게).
+    """
     candidates: list[object] = []
     last = config.get(EXPORT_APK_LAST_KEY)
     if isinstance(last, Mapping):
@@ -1522,6 +1604,7 @@ def exported_apk_records(config: Mapping[str, object]) -> list[dict[str, object]
         candidates.extend(history)
     records: list[dict[str, object]] = []
     seen: set[str] = set()
+    seen_apps: set[str] = set()
     for item in candidates:
         if not isinstance(item, Mapping):
             continue
@@ -1533,6 +1616,10 @@ def exported_apk_records(config: Mapping[str, object]) -> list[dict[str, object]
         if key in seen:
             continue
         seen.add(key)
+        app_key = os.path.normcase(apk_export_base(name))
+        if app_key in seen_apps:
+            continue  # 같은 앱의 예전 APK — 앱당 최신 1개만 보여 준다 (v1.6.14)
+        seen_apps.add(app_key)
         target = Path(raw_path).expanduser()
         try:
             exists = target.is_file()
@@ -3066,6 +3153,12 @@ class TaskRunner(threading.Thread):
         size_mb = target.stat().st_size / (1024 * 1024)
         self.emit(("log", (f"📦 APK 파일을 저장했습니다: {target}  ({size_mb:.1f}MB)", "ok")))
         self.emit(("log", ("   ↳ 이 파일을 카카오톡·메일·USB로 보내면 폰에서 바로 설치할 수 있습니다.", "info")))
+        # v1.6.14 — 같은 앱의 예전 APK 는 지운다 (앱당 최신 1개만 · 다른 프로젝트 파일은 그대로)
+        removed = prune_older_apks(folder, target)
+        if removed:
+            names = ", ".join(item.name for item in removed[:4])
+            more = f" 외 {len(removed) - 4}개" if len(removed) > 4 else ""
+            self.emit(("log", (f"🧹 같은 앱의 예전 APK {len(removed)}개를 정리했습니다 — {names}{more}", "info")))
         # 화면(실행기)이 이 경로를 상태에 적어 두면 폰 리모콘에서 바로 내려받을 수 있다 (v1.6.11).
         self.emit(("apk_exported", (str(target), str(folder), self.job_label or str(step.title or ""))))
 
@@ -8002,7 +8095,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
   <section class="card">
     <h2>📦 APK 파일 만들기 — 내 폰으로 바로 받기 <span class="badge" id="apkBadge">-</span></h2>
     <div id="apkBox"><p class="empty">불러오는 중…</p></div>
-    <p class="hint" id="apkHint">PC 에서 [📦 APK 파일 만들기] 를 누르면 빌드가 끝난 뒤 여기에 버튼이 생깁니다. 텔레그램 봇 토큰이 없어도 됩니다.</p>
+    <p class="hint" id="apkHint">PC 에서 [📦 APK 파일 만들기] 를 누르면 빌드가 끝난 뒤 여기에 버튼이 생깁니다 — 앱마다 최신 1개만 보입니다(예전 APK 는 자동 정리). 텔레그램 봇 토큰이 없어도 됩니다.</p>
   </section>
 
   <section class="card">
@@ -8208,11 +8301,12 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     badge.textContent = ready.length ? (ready.length + "개") : (items.length ? "파일 없음" : "없음");
     if(!ready.length){
       box.appendChild(el("p","empty", items.length
-        ? "기록은 있지만 파일이 지워졌습니다 — PC 에서 [📦 APK 파일 만들기] 를 다시 눌러 주세요."
+        ? "기록은 있지만 파일이 지워졌습니다 — PC 또는 이 화면의 [📦 APK 파일 만들기] 를 다시 눌러 주세요."
         : "아직 만든 APK 파일이 없습니다. PC 에서 [📦 APK 파일 만들기] 를 누르면 여기에 버튼이 생깁니다."));
       return;
     }
-    ready.slice(0, 3).forEach(function(it, index){
+    // v1.6.14 — 같은 앱의 APK 는 최신 1개만 온다 (PC 가 예전 파일·기록을 정리한다)
+    ready.slice(0, 6).forEach(function(it, index){
       var row = el("div", index ? "item" : "");
       var head = el("div","name");
       head.appendChild(el("span", "", it.name || "app.apk"));
@@ -8231,7 +8325,12 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
       row.appendChild(a);
       box.appendChild(row);
     });
-    if(ready.length > 3){ $("apkHint").textContent = "최근 3개만 보입니다 (전체 " + ready.length + "개)."; }
+    var hint = $("apkHint");
+    if(hint){
+      hint.textContent = ready.length > 6
+        ? "앱마다 최신 1개만 보입니다 (전체 " + ready.length + "개 중 6개)."
+        : "앱(프로젝트)마다 최신 APK 1개만 보입니다 — 새로 만들면 예전 APK 는 자동으로 정리됩니다.";
+    }
   }
 
   function renderTunnel(tn){
@@ -12353,7 +12452,7 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         folder = export_dir_from(self.config.get("apk_export_dir"))
         telegram = "텔레그램 켜짐" if self.export_telegram_enabled() else "텔레그램 꺼짐"
-        variable.set(f"USB 없이 APK → {folder} · {telegram}")
+        variable.set(f"USB 없이 APK → {folder} · 앱당 최신 1개만 · {telegram}")
 
     def _current_spec(self) -> RepoSpec:
         spec = repo_by_label(self.repo_var.get())
