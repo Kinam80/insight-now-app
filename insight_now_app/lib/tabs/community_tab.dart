@@ -24,6 +24,7 @@ import '../services/ad_service.dart';
 import '../services/api_http.dart';
 import '../services/session.dart';
 import '../widgets/bet_controls.dart';
+import '../theme/app_theme.dart';
 
 class CommunityTab extends StatefulWidget {
   const CommunityTab({super.key});
@@ -34,10 +35,10 @@ class CommunityTab extends StatefulWidget {
 
 class _CommunityTabState extends State<CommunityTab>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static const _background = Color(0xFF071221);
-  static const _surface = Color(0xFF10233B);
-  static const _gold = Color(0xFFF6C85F);
-  static const _mint = Color(0xFF4FD1C5);
+  static const _background = AppColors.bg;
+  static const _surface = AppColors.surface;
+  static const _gold = AppColors.amber;
+  static const _mint = AppColors.teal;
 
   late Future<_CommunitySnapshot> _snapshot;
   final TextEditingController _liveInput = TextEditingController();
@@ -128,12 +129,10 @@ class _CommunityTabState extends State<CommunityTab>
   }
 
   Future<_CommunitySnapshot> _fetchFeed() async {
-    final response = await ApiHttp
-        .get(
-          Uri.parse('${ApiConstants.baseUrl}/api/chat/community/feed?limit=40'),
-          headers: Session.headers(),
-        )
-        .timeout(const Duration(seconds: 18));
+    final response = await ApiHttp.get(
+      Uri.parse('${ApiConstants.baseUrl}/api/chat/community/feed?limit=40'),
+      headers: Session.headers(),
+    ).timeout(const Duration(seconds: 18));
     if (response.statusCode != 200) {
       throw Exception('커뮤니티 피드를 불러오지 못했습니다.');
     }
@@ -169,12 +168,10 @@ class _CommunityTabState extends State<CommunityTab>
       return;
     }
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       if (response.statusCode == 401) {
         // 저장된 세션이 이미 끝났으면 게스트로 돌아갑니다(가짜 로그인 상태 방지).
         await _auth?.handleUnauthorized();
@@ -217,13 +214,11 @@ class _CommunityTabState extends State<CommunityTab>
     final clean = nickname.trim();
     if (clean.length < 2) return;
     try {
-      final response = await ApiHttp
-          .patch(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
-            headers: Session.headers(json: true),
-            body: jsonEncode({'nickname': clean}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.patch(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
+        headers: Session.headers(json: true),
+        body: jsonEncode({'nickname': clean}),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode < 300 && body is Map && body['profile'] is Map) {
         if (!mounted) return;
@@ -244,14 +239,12 @@ class _CommunityTabState extends State<CommunityTab>
 
   Future<void> _loadProfile() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/profile/${Uri.encodeComponent(_nickname)}',
-            ),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/profile/${Uri.encodeComponent(_nickname)}',
+        ),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode == 200 && body is Map && body['profile'] is Map) {
         if (mounted) {
@@ -274,12 +267,10 @@ class _CommunityTabState extends State<CommunityTab>
 
   Future<void> _fetchAdPolicy() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/policy'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 12));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/policy'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 12));
       if (response.statusCode != 200) return;
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (body is! Map) return;
@@ -299,18 +290,14 @@ class _CommunityTabState extends State<CommunityTab>
   Future<void> _fetchAdStatus() async {
     if (!Session.hasToken) return;
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/status'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 12));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/status'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 12));
       if (response.statusCode != 200) return;
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (body is! Map) return;
-      final status = AdRewardStatus.fromJson(
-        Map<String, dynamic>.from(body),
-      );
+      final status = AdRewardStatus.fromJson(Map<String, dynamic>.from(body));
       if (mounted) {
         setState(() => _adUsedPoints = status.dailyUsed);
       }
@@ -393,16 +380,11 @@ class _CommunityTabState extends State<CommunityTab>
 
   /// 서버에 광고 시청 완료를 알리고 잔액·한도를 갱신합니다.
   Future<void> _submitAdReward(String adUnitId) async {
-    final response = await ApiHttp
-        .post(
-          Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/reward'),
-          headers: Session.headers(json: true),
-          body: jsonEncode({
-            'ad_session': newAdSessionId(),
-            'ad_unit': adUnitId,
-          }),
-        )
-        .timeout(const Duration(seconds: 15));
+    final response = await ApiHttp.post(
+      Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/reward'),
+      headers: Session.headers(json: true),
+      body: jsonEncode({'ad_session': newAdSessionId(), 'ad_unit': adUnitId}),
+    ).timeout(const Duration(seconds: 15));
     final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (!mounted) return;
 
@@ -434,14 +416,12 @@ class _CommunityTabState extends State<CommunityTab>
 
   Future<void> _loadLiveHistory() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/live/messages?limit=50',
-            ),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/live/messages?limit=50',
+        ),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode == 200 && body is Map) {
         final rawMessages = body['messages'];
@@ -584,15 +564,11 @@ class _CommunityTabState extends State<CommunityTab>
       return;
     }
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/live/messages',
-            ),
-            headers: Session.headers(json: true),
-            body: jsonEncode({'nickname': _nickname, 'body': body}),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/live/messages'),
+        headers: Session.headers(json: true),
+        body: jsonEncode({'nickname': _nickname, 'body': body}),
+      ).timeout(const Duration(seconds: 15));
       if (response.statusCode >= 300) throw Exception();
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       final reward = decoded is Map && decoded['message'] is Map
@@ -630,17 +606,15 @@ class _CommunityTabState extends State<CommunityTab>
     final nickname = await _askNickname();
     if (nickname == null) return;
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/reactions'),
-            headers: Session.headers(json: true),
-            body: jsonEncode({
-              'nickname': nickname,
-              'post_id': post.id,
-              'reaction': reaction,
-            }),
-          )
-          .timeout(const Duration(seconds: 18));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/reactions'),
+        headers: Session.headers(json: true),
+        body: jsonEncode({
+          'nickname': nickname,
+          'post_id': post.id,
+          'reaction': reaction,
+        }),
+      ).timeout(const Duration(seconds: 18));
       if (response.statusCode >= 300) throw Exception();
       await _reload(silent: true);
     } catch (_) {
@@ -700,15 +674,15 @@ class _CommunityTabState extends State<CommunityTab>
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: _surface,
-        title: const Text('표시 이름', style: TextStyle(color: Colors.white)),
+        title: const Text('표시 이름', style: TextStyle(color: AppColors.ink)),
         content: TextField(
           controller: controller,
           maxLength: 18,
           autofocus: true,
-          style: const TextStyle(color: Colors.white),
+          style: const TextStyle(color: AppColors.ink),
           decoration: const InputDecoration(
             hintText: '예: 상승장_사령관',
-            hintStyle: TextStyle(color: Colors.white38),
+            hintStyle: TextStyle(color: AppColors.ink3),
           ),
         ),
         actions: [
@@ -736,9 +710,9 @@ class _CommunityTabState extends State<CommunityTab>
 
   /// 로그인 화면을 열고, 돌아오면 내 프로필을 다시 읽습니다.
   Future<void> _openLogin() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-    );
+    await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
     if (mounted) await _loadIdentity();
   }
 
@@ -814,7 +788,7 @@ class _CommunityTabState extends State<CommunityTab>
       padding: const EdgeInsets.all(19),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF153A5B), Color(0xFF132238), Color(0xFF1C3450)],
+          colors: [AppColors.surface, AppColors.surface, AppColors.surface],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -831,7 +805,7 @@ class _CommunityTabState extends State<CommunityTab>
               Text(
                 '머니톡',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: AppColors.ink,
                   fontSize: 24,
                   fontWeight: FontWeight.w900,
                 ),
@@ -843,13 +817,13 @@ class _CommunityTabState extends State<CommunityTab>
           const SizedBox(height: 8),
           const Text(
             '수익은 인증하고, 인사이트는 남기고,\n함께 다음 기회를 기록하세요.',
-            style: TextStyle(color: Colors.white70, height: 1.45, fontSize: 14),
+            style: TextStyle(color: AppColors.ink2, height: 1.45, fontSize: 14),
           ),
           const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.20),
+              color: AppColors.surfaceAlt,
               borderRadius: BorderRadius.circular(15),
             ),
             child: Row(
@@ -862,7 +836,7 @@ class _CommunityTabState extends State<CommunityTab>
                         ? '이번 주 첫 명예의 전당 주인공이 되어 보세요.'
                         : '이번 주 리더 · ${champion.nickname} ${champion.performanceLabel}',
                     style: const TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -898,7 +872,7 @@ class _CommunityTabState extends State<CommunityTab>
                   Text(
                     '게스트로 둘러보는 중',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: AppColors.ink2,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                     ),
@@ -906,7 +880,7 @@ class _CommunityTabState extends State<CommunityTab>
                   SizedBox(height: 2),
                   Text(
                     '로그인하면 리워드 포인트·게임 칩이 쌓입니다',
-                    style: TextStyle(color: Colors.white38, fontSize: 10),
+                    style: TextStyle(color: AppColors.ink3, fontSize: 10),
                   ),
                 ],
               ),
@@ -954,13 +928,13 @@ class _CommunityTabState extends State<CommunityTab>
                     Text(
                       '불타는 개미 라운지',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
                     Text(
                       '실시간 투자 대화 · 매수·매도 권유는 금지',
-                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                      style: TextStyle(color: AppColors.ink3, fontSize: 11),
                     ),
                   ],
                 ),
@@ -979,9 +953,12 @@ class _CommunityTabState extends State<CommunityTab>
               },
               borderRadius: BorderRadius.circular(13),
               child: Ink(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 9,
+                ),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.05),
+                  color: AppColors.ink.withValues(alpha: 0.05),
                   borderRadius: BorderRadius.circular(13),
                 ),
                 child: Row(
@@ -995,7 +972,7 @@ class _CommunityTabState extends State<CommunityTab>
                           Text(
                             '$_nickname${_honorTitle == null ? '' : ' · $_honorTitle'} · ${_profile.title}',
                             style: const TextStyle(
-                              color: Colors.white70,
+                              color: AppColors.ink2,
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                             ),
@@ -1004,7 +981,7 @@ class _CommunityTabState extends State<CommunityTab>
                           Text(
                             '리워드 ${_profile.points}P · 게임 칩 $_chipBalance개${_honorFrame == null ? '' : ' · $_honorFrame'}',
                             style: const TextStyle(
-                              color: Colors.white38,
+                              color: AppColors.ink3,
                               fontSize: 10,
                             ),
                           ),
@@ -1013,7 +990,7 @@ class _CommunityTabState extends State<CommunityTab>
                     ),
                     const Icon(
                       Icons.edit_rounded,
-                      color: Colors.white38,
+                      color: AppColors.ink3,
                       size: 15,
                     ),
                   ],
@@ -1025,7 +1002,7 @@ class _CommunityTabState extends State<CommunityTab>
             alignment: Alignment.centerLeft,
             child: Text(
               '머니 포인트는 현금화·양도·거래가 불가능한 명예·배지용 포인트입니다.',
-              style: TextStyle(color: Colors.white38, fontSize: 10),
+              style: TextStyle(color: AppColors.ink3, fontSize: 10),
             ),
           ),
           const SizedBox(height: 10),
@@ -1037,7 +1014,10 @@ class _CommunityTabState extends State<CommunityTab>
                       loggedIn
                           ? '지금 라운지의 첫 대화를 시작해 보세요.'
                           : '로그인하면 실시간 대화를 함께 볼 수 있습니다.',
-                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      style: const TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 12,
+                      ),
                     ),
                   )
                 : ListView.separated(
@@ -1060,7 +1040,7 @@ class _CommunityTabState extends State<CommunityTab>
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendLiveMessage(),
                   maxLength: 300,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  style: const TextStyle(color: AppColors.ink, fontSize: 13),
                   decoration: InputDecoration(
                     counterText: '',
                     hintText: !loggedIn
@@ -1068,13 +1048,13 @@ class _CommunityTabState extends State<CommunityTab>
                         : _liveConnected
                         ? '지금 시장은 어떤가요?'
                         : '연결을 복구하는 중입니다…',
-                    hintStyle: const TextStyle(color: Colors.white38),
+                    hintStyle: const TextStyle(color: AppColors.ink3),
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 13,
                       vertical: 11,
                     ),
                     filled: true,
-                    fillColor: Colors.black.withValues(alpha: 0.14),
+                    fillColor: AppColors.surfaceAlt,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(13),
                       borderSide: BorderSide.none,
@@ -1087,7 +1067,7 @@ class _CommunityTabState extends State<CommunityTab>
                 onPressed: _sendLiveMessage,
                 style: IconButton.styleFrom(
                   backgroundColor: _mint,
-                  foregroundColor: const Color(0xFF102033),
+                  foregroundColor: AppColors.surface,
                 ),
                 icon: const Icon(Icons.send_rounded, size: 19),
               ),
@@ -1120,7 +1100,7 @@ class _CommunityTabState extends State<CommunityTab>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: (_liveConnected ? _mint : Colors.white54).withValues(
+        color: (_liveConnected ? _mint : AppColors.ink3).withValues(
           alpha: 0.14,
         ),
         borderRadius: BorderRadius.circular(9),
@@ -1128,7 +1108,7 @@ class _CommunityTabState extends State<CommunityTab>
       child: Text(
         label,
         style: TextStyle(
-          color: _liveConnected ? _mint : Colors.white54,
+          color: _liveConnected ? _mint : AppColors.ink3,
           fontSize: 10,
           fontWeight: FontWeight.w800,
         ),
@@ -1146,7 +1126,7 @@ class _CommunityTabState extends State<CommunityTab>
         decoration: BoxDecoration(
           color: mine
               ? _mint.withValues(alpha: 0.16)
-              : Colors.white.withValues(alpha: 0.06),
+              : AppColors.ink.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Column(
@@ -1164,7 +1144,7 @@ class _CommunityTabState extends State<CommunityTab>
             Text(
               message.body,
               style: const TextStyle(
-                color: Colors.white70,
+                color: AppColors.ink2,
                 fontSize: 12,
                 height: 1.35,
               ),
@@ -1181,10 +1161,8 @@ class _CommunityTabState extends State<CommunityTab>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _PointArcadeSheet(
-        initialNickname: _nickname,
-        initialChips: _chipBalance,
-      ),
+      builder: (_) =>
+          ArcadeGameHub(initialNickname: _nickname, initialChips: _chipBalance),
     );
     await Future.wait([_loadProfile(), _loadIdentity()]);
   }
@@ -1239,7 +1217,7 @@ class _CommunityTabState extends State<CommunityTab>
                     const Text(
                       '머니 포인트 모으기',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w900,
                         fontSize: 14,
                       ),
@@ -1247,7 +1225,7 @@ class _CommunityTabState extends State<CommunityTab>
                     Text(
                       '짧은 광고 1편 · 회당 ${_adPolicy.rewardPoints}P 적립',
                       style: const TextStyle(
-                        color: Colors.white54,
+                        color: AppColors.ink3,
                         fontSize: 11,
                       ),
                     ),
@@ -1272,10 +1250,10 @@ class _CommunityTabState extends State<CommunityTab>
                   ? null
                   : (loggedIn ? _watchRewardAd : _openLogin),
               style: FilledButton.styleFrom(
-                backgroundColor: _gold,
-                foregroundColor: const Color(0xFF10233B),
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
                 disabledBackgroundColor: _gold.withValues(alpha: 0.35),
-                disabledForegroundColor: const Color(0xFF10233B),
+                disabledForegroundColor: AppColors.surface,
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
@@ -1287,10 +1265,13 @@ class _CommunityTabState extends State<CommunityTab>
                       height: 15,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: Color(0xFF10233B),
+                        color: AppColors.surface,
                       ),
                     )
-                  : Text(loggedIn ? '📺' : '🔑', style: const TextStyle(fontSize: 15)),
+                  : Text(
+                      loggedIn ? '📺' : '🔑',
+                      style: const TextStyle(fontSize: 15),
+                    ),
               label: Text(
                 loggedIn
                     ? '광고 보고 ${_adPolicy.rewardPoints}P 받기'
@@ -1313,14 +1294,14 @@ class _CommunityTabState extends State<CommunityTab>
                   : quotaText;
               return Text(
                 text,
-                style: const TextStyle(color: Colors.white60, fontSize: 11),
+                style: const TextStyle(color: AppColors.ink2, fontSize: 11),
               );
             },
           ),
           const SizedBox(height: 4),
           Text(
             '하루 ${_adPolicy.dailyLimit}회 · 최대 ${_adPolicy.dailyCapPoints}P · 내가 누를 때만 나오는 보상형 광고입니다.',
-            style: const TextStyle(color: Colors.white38, fontSize: 10),
+            style: const TextStyle(color: AppColors.ink3, fontSize: 10),
           ),
         ],
       ),
@@ -1336,9 +1317,7 @@ class _CommunityTabState extends State<CommunityTab>
         decoration: BoxDecoration(
           color: _surface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: const Color(0xFFFB7185).withValues(alpha: 0.30),
-          ),
+          border: Border.all(color: AppColors.rose.withValues(alpha: 0.30)),
         ),
         child: Row(
           children: [
@@ -1347,7 +1326,7 @@ class _CommunityTabState extends State<CommunityTab>
               height: 44,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: const Color(0xFFFB7185).withValues(alpha: 0.14),
+                color: AppColors.rose.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(13),
               ),
               child: const Text('🎁', style: TextStyle(fontSize: 20)),
@@ -1360,7 +1339,7 @@ class _CommunityTabState extends State<CommunityTab>
                   const Text(
                     '내 기프티콘 보관함',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w900,
                       fontSize: 14,
                     ),
@@ -1370,12 +1349,12 @@ class _CommunityTabState extends State<CommunityTab>
                     loggedIn
                         ? '신청 중 · 발송 완료 · 취소/환불 내역과 상품권 번호'
                         : '로그인하면 내 기프티콘을 볼 수 있습니다',
-                    style: const TextStyle(color: Colors.white54, fontSize: 10),
+                    style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                   ),
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
           ],
         ),
       ),
@@ -1392,14 +1371,12 @@ class _CommunityTabState extends State<CommunityTab>
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           gradient: const LinearGradient(
-            colors: [Color(0xFF3B275E), Color(0xFF172A46)],
+            colors: [AppColors.violetSoft, AppColors.surface],
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(
-            color: const Color(0xFFC084FC).withValues(alpha: 0.35),
-          ),
+          border: Border.all(color: AppColors.violet.withValues(alpha: 0.35)),
         ),
         child: Row(
           children: [
@@ -1407,12 +1384,12 @@ class _CommunityTabState extends State<CommunityTab>
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color: const Color(0xFFC084FC).withValues(alpha: 0.18),
+                color: AppColors.violet.withValues(alpha: 0.18),
                 borderRadius: BorderRadius.circular(15),
               ),
               child: const Icon(
                 Icons.casino_rounded,
-                color: Color(0xFFE9D5FF),
+                color: AppColors.violet,
                 size: 27,
               ),
             ),
@@ -1424,7 +1401,7 @@ class _CommunityTabState extends State<CommunityTab>
                   Text(
                     '머니 칩 · 아케이드 & 블랙잭',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w900,
                       fontSize: 15,
                     ),
@@ -1432,12 +1409,12 @@ class _CommunityTabState extends State<CommunityTab>
                   SizedBox(height: 4),
                   Text(
                     '슬롯 · 드랍볼 · 러닝 · 블랙잭 · 하이로우 · 홀짝 · 주사위 7종 + 아레나',
-                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                    style: TextStyle(color: AppColors.ink2, fontSize: 11),
                   ),
                   SizedBox(height: 3),
                   Text(
                     '게임 칩 전용 · 매일 무료 칩 200개',
-                    style: TextStyle(color: Colors.white38, fontSize: 10),
+                    style: TextStyle(color: AppColors.ink3, fontSize: 10),
                   ),
                 ],
               ),
@@ -1447,13 +1424,13 @@ class _CommunityTabState extends State<CommunityTab>
                 Text(
                   loggedIn ? '$_chipBalance 칩' : '로그인 필요',
                   style: TextStyle(
-                    color: const Color(0xFFF6C85F),
+                    color: AppColors.amber,
                     fontWeight: FontWeight.w900,
                     fontSize: loggedIn ? 14 : 11,
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Icon(Icons.chevron_right_rounded, color: Colors.white60),
+                const Icon(Icons.chevron_right_rounded, color: AppColors.ink2),
               ],
             ),
           ],
@@ -1476,7 +1453,7 @@ class _CommunityTabState extends State<CommunityTab>
         decoration: BoxDecoration(
           color: _surface,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white12),
+          border: Border.all(color: AppColors.border),
         ),
         child: Row(
           children: [
@@ -1484,12 +1461,12 @@ class _CommunityTabState extends State<CommunityTab>
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: const Color(0xFF7DD3FC).withValues(alpha: 0.12),
+                color: AppColors.sky.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const Icon(
                 Icons.policy_rounded,
-                color: Color(0xFF7DD3FC),
+                color: AppColors.sky,
                 size: 20,
               ),
             ),
@@ -1501,7 +1478,7 @@ class _CommunityTabState extends State<CommunityTab>
                   Text(
                     '법적 고지 · 확률·환수율 공시',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w800,
                       fontSize: 12.5,
                     ),
@@ -1509,12 +1486,12 @@ class _CommunityTabState extends State<CommunityTab>
                   SizedBox(height: 3),
                   Text(
                     '게임 칩은 환전 불가 재화 · 게임 7종 배당표 공개',
-                    style: TextStyle(color: Colors.white54, fontSize: 10),
+                    style: TextStyle(color: AppColors.ink3, fontSize: 10),
                   ),
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: Colors.white38),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
           ],
         ),
       ),
@@ -1528,14 +1505,14 @@ class _CommunityTabState extends State<CommunityTab>
         const SizedBox(width: 8),
         _quickAction(Icons.trending_up_rounded, '수익 자랑', 'stock_brag', _mint),
         const SizedBox(width: 8),
-        _quickAction(Icons.explore_rounded, '오늘의 예측', 'prediction', const Color(0xFF7DD3FC)),
-        const SizedBox(width: 8),
         _quickAction(
-          Icons.forum_rounded,
-          '개미 라운지',
-          'lounge',
-          const Color(0xFF7DD3FC),
+          Icons.explore_rounded,
+          '오늘의 예측',
+          'prediction',
+          AppColors.sky,
         ),
+        const SizedBox(width: 8),
+        _quickAction(Icons.forum_rounded, '개미 라운지', 'lounge', AppColors.sky),
       ],
     );
   }
@@ -1561,7 +1538,7 @@ class _CommunityTabState extends State<CommunityTab>
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 style: const TextStyle(
-                  color: Colors.white70,
+                  color: AppColors.ink2,
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1599,7 +1576,7 @@ class _CommunityTabState extends State<CommunityTab>
             disabledColor: kChipSurfaceDisabled,
             side: BorderSide(color: selected ? _gold : kChipBorder),
             labelStyle: TextStyle(
-              color: selected ? _gold : Colors.white70,
+              color: selected ? _gold : AppColors.ink2,
               fontWeight: FontWeight.w700,
             ),
           );
@@ -1642,27 +1619,26 @@ class _CommunityTabState extends State<CommunityTab>
                     Text(
                       post.nickname,
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                     Text(
                       '${config.label} · ${post.timeAgo}',
                       style: const TextStyle(
-                        color: Colors.white54,
+                        color: AppColors.ink3,
                         fontSize: 11,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (post.ticker != null)
-                _pill(post.ticker!, const Color(0xFF7DD3FC)),
+              if (post.ticker != null) _pill(post.ticker!, AppColors.sky),
               if (post.performance != null) ...[
                 const SizedBox(width: 6),
                 _pill(
                   post.performanceLabel,
-                  post.performance! >= 0 ? _mint : const Color(0xFFFB7185),
+                  post.performance! >= 0 ? _mint : AppColors.rose,
                 ),
               ],
             ],
@@ -1671,7 +1647,7 @@ class _CommunityTabState extends State<CommunityTab>
           Text(
             post.body,
             style: const TextStyle(
-              color: Colors.white,
+              color: AppColors.ink,
               height: 1.52,
               fontSize: 14,
             ),
@@ -1697,7 +1673,7 @@ class _CommunityTabState extends State<CommunityTab>
                     child: Text(
                       post.verificationNote!,
                       style: const TextStyle(
-                        color: Colors.white70,
+                        color: AppColors.ink2,
                         fontSize: 11,
                       ),
                     ),
@@ -1727,14 +1703,14 @@ class _CommunityTabState extends State<CommunityTab>
                     children: [
                       const Icon(
                         Icons.chat_bubble_outline_rounded,
-                        color: Colors.white38,
+                        color: AppColors.ink3,
                         size: 16,
                       ),
                       const SizedBox(width: 4),
                       Text(
                         '${post.commentCount} 대화',
                         style: const TextStyle(
-                          color: Colors.white54,
+                          color: AppColors.ink3,
                           fontSize: 12,
                         ),
                       ),
@@ -1757,12 +1733,12 @@ class _CommunityTabState extends State<CommunityTab>
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.05),
+          color: AppColors.ink.withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Text(
           '$emoji $count',
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
+          style: const TextStyle(color: AppColors.ink2, fontSize: 12),
         ),
       ),
     );
@@ -1791,12 +1767,12 @@ class _CommunityTabState extends State<CommunityTab>
       padding: const EdgeInsets.only(top: 68),
       child: Column(
         children: [
-          const Icon(Icons.groups_rounded, color: Colors.white24, size: 58),
+          const Icon(Icons.groups_rounded, color: AppColors.border, size: 58),
           const SizedBox(height: 14),
           const Text(
             '첫 번째 투자 이야기를 남겨 보세요.',
             style: TextStyle(
-              color: Colors.white70,
+              color: AppColors.ink2,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1804,7 +1780,7 @@ class _CommunityTabState extends State<CommunityTab>
           const Text(
             '수익 인증, 종목 관찰, 시장 생각을 안전하게 공유할 수 있습니다.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 12),
+            style: TextStyle(color: AppColors.ink3, fontSize: 12),
           ),
         ],
       ),
@@ -1816,12 +1792,12 @@ class _CommunityTabState extends State<CommunityTab>
       padding: const EdgeInsets.only(top: 68),
       child: Column(
         children: [
-          const Icon(Icons.cloud_off_rounded, color: Colors.white38, size: 52),
+          const Icon(Icons.cloud_off_rounded, color: AppColors.ink3, size: 52),
           const SizedBox(height: 14),
           const Text(
             '커뮤니티를 준비 중입니다.',
             style: TextStyle(
-              color: Colors.white70,
+              color: AppColors.ink2,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1841,18 +1817,14 @@ class _CommunityTabState extends State<CommunityTab>
         return const _KindConfig(
           '수익 자랑',
           Icons.trending_up_rounded,
-          Color(0xFF4FD1C5),
+          AppColors.teal,
         );
       case 'proof':
         return const _KindConfig('수익 인증', Icons.verified_rounded, _gold);
       case 'prediction':
         return const _KindConfig('오늘의 예측', Icons.explore_rounded, _mint);
       default:
-        return const _KindConfig(
-          '개미 라운지',
-          Icons.forum_rounded,
-          Color(0xFF7DD3FC),
-        );
+        return const _KindConfig('개미 라운지', Icons.forum_rounded, AppColors.sky);
     }
   }
 }
@@ -1865,13 +1837,13 @@ class _AutoBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: const Color(0xFF4FD1C5).withValues(alpha: 0.15),
+        color: AppColors.teal.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(9),
       ),
       child: const Text(
         'LIVE · 45초 갱신',
         style: TextStyle(
-          color: Color(0xFF4FD1C5),
+          color: AppColors.teal,
           fontSize: 10,
           fontWeight: FontWeight.w800,
         ),
@@ -1928,30 +1900,26 @@ class _ComposerSheetState extends State<_ComposerSheet> {
       final performance = double.tryParse(
         _performance.text.replaceAll('%', '').trim(),
       );
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/posts'),
-            headers: Session.headers(json: true),
-            body: jsonEncode({
-              'nickname': _nickname.text.trim(),
-              'kind': _kind,
-              'body': _body.text.trim(),
-              'ticker': _ticker.text.trim().isEmpty
-                  ? null
-                  : _ticker.text.trim(),
-              'ticker_or_label': _kind == 'stock_brag'
-                  ? (_ticker.text.trim().isEmpty ? null : _ticker.text.trim())
-                  : null,
-              'performance': _kind == 'proof' ? performance : null,
-              'return_pct': _kind == 'stock_brag' ? performance : null,
-              'verification_note': _kind == 'stock_brag'
-                  ? (_verification.text.trim().isEmpty
-                        ? null
-                        : _verification.text.trim())
-                  : null,
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/posts'),
+        headers: Session.headers(json: true),
+        body: jsonEncode({
+          'nickname': _nickname.text.trim(),
+          'kind': _kind,
+          'body': _body.text.trim(),
+          'ticker': _ticker.text.trim().isEmpty ? null : _ticker.text.trim(),
+          'ticker_or_label': _kind == 'stock_brag'
+              ? (_ticker.text.trim().isEmpty ? null : _ticker.text.trim())
+              : null,
+          'performance': _kind == 'proof' ? performance : null,
+          'return_pct': _kind == 'stock_brag' ? performance : null,
+          'verification_note': _kind == 'stock_brag'
+              ? (_verification.text.trim().isEmpty
+                    ? null
+                    : _verification.text.trim())
+              : null,
+        }),
+      ).timeout(const Duration(seconds: 20));
       if (response.statusCode >= 300) {
         throw Exception();
       }
@@ -1980,7 +1948,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
     return Padding(
       padding: EdgeInsets.fromLTRB(12, 0, 12, bottom + 12),
       child: Material(
-        color: const Color(0xFF10233B),
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(26),
         child: Padding(
           padding: const EdgeInsets.all(20),
@@ -1992,7 +1960,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                 const Text(
                   '머니톡에 기록하기',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 20,
                     fontWeight: FontWeight.w900,
                   ),
@@ -2000,13 +1968,13 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                 const SizedBox(height: 4),
                 const Text(
                   '수익과 예측은 자랑하되, 타인의 판단을 존중해 주세요.',
-                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                  style: TextStyle(color: AppColors.ink3, fontSize: 12),
                 ),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   initialValue: _kind,
-                  dropdownColor: const Color(0xFF18304D),
-                  style: const TextStyle(color: Colors.white),
+                  dropdownColor: AppColors.surface,
+                  style: const TextStyle(color: AppColors.ink),
                   decoration: _inputDecoration('글 종류'),
                   items: const [
                     DropdownMenuItem(
@@ -2027,7 +1995,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                 TextField(
                   controller: _nickname,
                   maxLength: 18,
-                  style: const TextStyle(color: Colors.white),
+                  style: const TextStyle(color: AppColors.ink),
                   decoration: _inputDecoration('표시 이름'),
                 ),
                 const SizedBox(height: 4),
@@ -2037,7 +2005,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                       child: TextField(
                         controller: _ticker,
                         maxLength: 24,
-                        style: const TextStyle(color: Colors.white),
+                        style: const TextStyle(color: AppColors.ink),
                         decoration: _inputDecoration(
                           _kind == 'stock_brag' ? '종목/라벨 · 선택' : '종목 코드 · 선택',
                         ),
@@ -2053,7 +2021,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                             decimal: true,
                             signed: true,
                           ),
-                          style: const TextStyle(color: Colors.white),
+                          style: const TextStyle(color: AppColors.ink),
                           decoration: _inputDecoration('수익률 %'),
                         ),
                       ),
@@ -2065,7 +2033,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                   TextField(
                     controller: _verification,
                     maxLength: 200,
-                    style: const TextStyle(color: Colors.white),
+                    style: const TextStyle(color: AppColors.ink),
                     decoration: _inputDecoration('인증 메모 · 선택 (예: 체결 화면 캡처 보관)'),
                   ),
                 ],
@@ -2074,7 +2042,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                   controller: _body,
                   maxLines: 5,
                   maxLength: 700,
-                  style: const TextStyle(color: Colors.white),
+                  style: const TextStyle(color: AppColors.ink),
                   decoration: _inputDecoration(
                     '오늘의 투자 기록을 남겨 보세요.',
                   ).copyWith(alignLabelWithHint: true),
@@ -2084,8 +2052,8 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                   width: double.infinity,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFF6C85F),
-                      foregroundColor: const Color(0xFF172030),
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
                     onPressed: _submitting ? null : _submit,
@@ -2113,16 +2081,16 @@ class _ComposerSheetState extends State<_ComposerSheet> {
   InputDecoration _inputDecoration(String label) {
     return InputDecoration(
       labelText: label,
-      labelStyle: const TextStyle(color: Colors.white54),
+      labelStyle: const TextStyle(color: AppColors.ink3),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(13),
-        borderSide: const BorderSide(color: Colors.white24),
+        borderSide: const BorderSide(color: AppColors.border),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(13),
-        borderSide: const BorderSide(color: Color(0xFFF6C85F)),
+        borderSide: const BorderSide(color: AppColors.amber),
       ),
-      counterStyle: const TextStyle(color: Colors.white38),
+      counterStyle: const TextStyle(color: AppColors.ink3),
     );
   }
 }
@@ -2185,17 +2153,15 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
     }
     setState(() => _submitting = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/comments'),
-            headers: Session.headers(json: true),
-            body: jsonEncode({
-              'nickname': _nickname.text.trim(),
-              'post_id': widget.post.id,
-              'body': _comment.text.trim(),
-            }),
-          )
-          .timeout(const Duration(seconds: 18));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/comments'),
+        headers: Session.headers(json: true),
+        body: jsonEncode({
+          'nickname': _nickname.text.trim(),
+          'post_id': widget.post.id,
+          'body': _comment.text.trim(),
+        }),
+      ).timeout(const Duration(seconds: 18));
       if (response.statusCode >= 300) {
         throw Exception();
       }
@@ -2225,7 +2191,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
     return Padding(
       padding: EdgeInsets.fromLTRB(12, 36, 12, bottom + 12),
       child: Material(
-        color: const Color(0xFF10233B),
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(24),
         child: Padding(
           padding: const EdgeInsets.all(18),
@@ -2233,7 +2199,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.forum_rounded, color: Color(0xFF4FD1C5)),
+                  const Icon(Icons.forum_rounded, color: AppColors.teal),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -2241,7 +2207,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -2250,7 +2216,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(
                       Icons.close_rounded,
-                      color: Colors.white54,
+                      color: AppColors.ink3,
                     ),
                   ),
                 ],
@@ -2261,22 +2227,22 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                   widget.post.body,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white60, height: 1.4),
+                  style: const TextStyle(color: AppColors.ink2, height: 1.4),
                 ),
               ),
-              const Divider(color: Colors.white12, height: 24),
+              const Divider(color: AppColors.border, height: 24),
               Expanded(
                 child: widget.post.comments.isEmpty
                     ? const Center(
                         child: Text(
                           '첫 번째 대화를 남겨 보세요.',
-                          style: TextStyle(color: Colors.white54),
+                          style: TextStyle(color: AppColors.ink3),
                         ),
                       )
                     : ListView.separated(
                         itemCount: widget.post.comments.length,
                         separatorBuilder: (_, _) =>
-                            const Divider(color: Colors.white10, height: 20),
+                            const Divider(color: AppColors.border, height: 20),
                         itemBuilder: (context, index) {
                           final comment = widget.post.comments[index];
                           return Column(
@@ -2285,7 +2251,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                               Text(
                                 '${comment.nickname} · ${comment.timeAgo}',
                                 style: const TextStyle(
-                                  color: Color(0xFF4FD1C5),
+                                  color: AppColors.teal,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -2294,7 +2260,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                               Text(
                                 comment.body,
                                 style: const TextStyle(
-                                  color: Colors.white70,
+                                  color: AppColors.ink2,
                                   height: 1.42,
                                 ),
                               ),
@@ -2303,11 +2269,11 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                         },
                       ),
               ),
-              const Divider(color: Colors.white12, height: 20),
+              const Divider(color: AppColors.border, height: 20),
               TextField(
                 controller: _nickname,
                 maxLength: 18,
-                style: const TextStyle(color: Colors.white),
+                style: const TextStyle(color: AppColors.ink),
                 decoration: _inputDecoration('표시 이름'),
               ),
               const SizedBox(height: 5),
@@ -2317,7 +2283,7 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                     child: TextField(
                       controller: _comment,
                       maxLength: 400,
-                      style: const TextStyle(color: Colors.white),
+                      style: const TextStyle(color: AppColors.ink),
                       decoration: _inputDecoration('건설적인 대화를 남겨 주세요.'),
                     ),
                   ),
@@ -2325,8 +2291,8 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
                   IconButton.filled(
                     onPressed: _submitting ? null : _submit,
                     style: IconButton.styleFrom(
-                      backgroundColor: const Color(0xFFF6C85F),
-                      foregroundColor: const Color(0xFF172030),
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
                     ),
                     icon: _submitting
                         ? const SizedBox(
@@ -2348,40 +2314,45 @@ class _DiscussionSheetState extends State<_DiscussionSheet> {
   InputDecoration _inputDecoration(String label) {
     return InputDecoration(
       labelText: label,
-      labelStyle: const TextStyle(color: Colors.white54),
+      labelStyle: const TextStyle(color: AppColors.ink3),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.white24),
+        borderSide: const BorderSide(color: AppColors.border),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFF4FD1C5)),
+        borderSide: const BorderSide(color: AppColors.teal),
       ),
-      counterStyle: const TextStyle(color: Colors.white38),
+      counterStyle: const TextStyle(color: AppColors.ink3),
       isDense: true,
     );
   }
 }
 
-class _PointArcadeSheet extends StatefulWidget {
-  const _PointArcadeSheet({
+class ArcadeGameHub extends StatefulWidget {
+  const ArcadeGameHub({
+    super.key,
     required this.initialNickname,
     required this.initialChips,
+    this.embedded = false,
   });
 
   final String initialNickname;
   final int initialChips;
 
+  /// true면 바텀시트가 아니라 하단 '게임' 탭의 화면 본문으로 그립니다.
+  final bool embedded;
+
   @override
-  State<_PointArcadeSheet> createState() => _PointArcadeSheetState();
+  State<ArcadeGameHub> createState() => _ArcadeGameHubState();
 }
 
-class _PointArcadeSheetState extends State<_PointArcadeSheet>
+class _ArcadeGameHubState extends State<ArcadeGameHub>
     with SingleTickerProviderStateMixin {
-  static const _surface = Color(0xFF10233B);
-  static const _mint = Color(0xFF4FD1C5);
-  static const _gold = Color(0xFFF6C85F);
-  static const _purple = Color(0xFFC084FC);
+  static const _surface = AppColors.surface;
+  static const _mint = AppColors.teal;
+  static const _gold = AppColors.amber;
+  static const _purple = AppColors.violet;
 
   late final String _nickname;
   _CommunityProfile _profile = const _CommunityProfile.empty();
@@ -2451,14 +2422,12 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
 
   Future<void> _loadProfile() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/game/profile/${Uri.encodeComponent(_nickname)}',
-            ),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/game/profile/${Uri.encodeComponent(_nickname)}',
+        ),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode != 200) {
         throw Exception(_errorText(body, '포인트를 불러오지 못했습니다.'));
@@ -2470,8 +2439,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             Map<String, dynamic>.from(body['profile'] as Map),
           );
           if (chips is Map) {
-            _chipBalance =
-                (chips['balance'] as num?)?.toInt() ?? _chipBalance;
+            _chipBalance = (chips['balance'] as num?)?.toInt() ?? _chipBalance;
           }
           _loading = false;
         });
@@ -2507,15 +2475,11 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     String endpoint,
     Map<String, dynamic> payload,
   ) async {
-    final response = await ApiHttp
-        .post(
-          Uri.parse(
-            '${ApiConstants.baseUrl}/api/chat/community/game/$endpoint',
-          ),
-          headers: Session.headers(json: true),
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(seconds: 20));
+    final response = await ApiHttp.post(
+      Uri.parse('${ApiConstants.baseUrl}/api/chat/community/game/$endpoint'),
+      headers: Session.headers(json: true),
+      body: jsonEncode(payload),
+    ).timeout(const Duration(seconds: 20));
     final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (response.statusCode >= 300) {
       throw Exception(_errorText(body, '게임을 실행하지 못했습니다.'));
@@ -2564,7 +2528,9 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         if (!skip) {
           _animateSlot(
             game['board'] is List
-                ? (game['board'] as List).map((item) => item.toString()).toList()
+                ? (game['board'] as List)
+                      .map((item) => item.toString())
+                      .toList()
                 : _slotBoard,
           );
         }
@@ -2759,7 +2725,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         _runnerSession = null;
         _runnerPayout = payout;
         _lastNet = payout - _wager;
-        _message = '💰 ${game['opened'] ?? _runnerOpened}개 통과 정산 · ${payout}P 회수';
+        _message =
+            '💰 ${game['opened'] ?? _runnerOpened}개 통과 정산 · ${payout}P 회수';
       });
       HapticFeedback.mediumImpact();
     } catch (error) {
@@ -2920,6 +2887,14 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
+    final body = _game == 'hub' ? _buildHub() : _buildGame();
+    if (widget.embedded) {
+      // 하단 탭 화면: 카드 하나로 감싸 둥근 모서리·닫기 버튼 없이 꽉 채웁니다.
+      return Padding(
+        padding: EdgeInsets.fromLTRB(16, 4, 16, bottom + 16),
+        child: body,
+      );
+    }
     return Padding(
       padding: EdgeInsets.fromLTRB(12, 22, 12, bottom + 12),
       child: Material(
@@ -2929,7 +2904,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
-            child: _game == 'hub' ? _buildHub() : _buildGame(),
+            child: body,
           ),
         ),
       ),
@@ -2942,7 +2917,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         if (back)
           IconButton(
             onPressed: () => _selectGame('hub'),
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
+            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink2),
           ),
         Icon(icon, color: _purple),
         const SizedBox(width: 8),
@@ -2950,16 +2925,18 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           child: Text(
             title,
             style: const TextStyle(
-              color: Colors.white,
+              color: AppColors.ink,
               fontSize: 20,
               fontWeight: FontWeight.w900,
             ),
           ),
         ),
-        IconButton(
-          onPressed: () => Navigator.pop(context),
-          icon: const Icon(Icons.close_rounded, color: Colors.white54),
-        ),
+        if (!widget.embedded)
+          IconButton(
+            tooltip: '닫기',
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.close_rounded, color: AppColors.ink3),
+          ),
       ],
     );
   }
@@ -2967,7 +2944,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
   Widget _balance() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
     decoration: BoxDecoration(
-      color: Colors.black.withValues(alpha: 0.18),
+      color: AppColors.surfaceAlt,
       borderRadius: BorderRadius.circular(14),
     ),
     child: Row(
@@ -2980,7 +2957,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         const SizedBox(width: 7),
         const Text(
           '게임 칩',
-          style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700),
+          style: TextStyle(color: AppColors.ink2, fontWeight: FontWeight.w700),
         ),
         const Spacer(),
         Column(
@@ -2996,7 +2973,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             ),
             Text(
               '리워드 ${_profile.points}P · 환전 불가',
-              style: const TextStyle(color: Colors.white38, fontSize: 9),
+              style: const TextStyle(color: AppColors.ink3, fontSize: 9),
             ),
           ],
         ),
@@ -3012,7 +2989,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           _header('머니 칩 놀이터', Icons.casino_rounded),
           const Text(
             '7가지 게임 · 캐릭터 아레나 · 게임 칩 전용',
-            style: TextStyle(color: Colors.white54, fontSize: 12),
+            style: TextStyle(color: AppColors.ink3, fontSize: 12),
           ),
           const SizedBox(height: 14),
           _balance(),
@@ -3025,7 +3002,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '9칸 일확천금 777',
             '3×3 전체가 회전하는 클래식 슬롯',
             Icons.grid_view_rounded,
-            const Color(0xFFC084FC),
+            AppColors.violet,
             '당첨 보드 15% · 당첨 시 2~12배',
           ),
           _gameCard(
@@ -3033,7 +3010,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '드랍볼 곱하기 파이낸스',
             '핀에 튕기며 8칸 중 한 곳에 도착',
             Icons.sports_baseball_rounded,
-            const Color(0xFF60A5FA),
+            AppColors.sky,
             '8칸 12·4·1·0배 · 환수율 95%',
           ),
           _gameCard(
@@ -3041,7 +3018,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '동물 상자 러닝 배틀',
             '상자마다 도전 아니면 정산, 직접 선택',
             Icons.pets_rounded,
-            const Color(0xFF4FD1C5),
+            AppColors.teal,
             '상자마다 폭탄 30% · 최대 5.8배',
           ),
           _gameCard(
@@ -3049,7 +3026,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '클래식 블랙잭 21',
             '52장 덱 · 히트/스탠드/더블 다운',
             Icons.style_rounded,
-            const Color(0xFFF6C85F),
+            AppColors.amber,
             '블랙잭 3:2 · 딜러 17에서 멈춤',
           ),
           _gameCard(
@@ -3057,7 +3034,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '하이로우 세븐',
             '기준 카드보다 높을지 낮을지, 7은 잭팟',
             Icons.swap_vert_rounded,
-            const Color(0xFFFB7185),
+            AppColors.rose,
             '기준 카드별 자동 배당 · 기준 7에서 1.9배 · 7 적중 10배',
           ),
           _gameCard(
@@ -3065,7 +3042,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '홀짝 주사위',
             '주사위·숫자 하나로 홀/짝 맞히기',
             Icons.casino_rounded,
-            const Color(0xFFF6C85F),
+            AppColors.amber,
             '1d6 또는 1~100 · 적중 1.88배 · 환수율 94%',
           ),
           _gameCard(
@@ -3073,14 +3050,14 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             '주사위 대전',
             '내 2d6 vs 딜러 2d6, 합계 대결',
             Icons.scatter_plot_rounded,
-            const Color(0xFFC084FC),
+            AppColors.violet,
             '승리 1.88배 · 무승부 원금 환급 · 환수율 94.7%',
           ),
           const SizedBox(height: 8),
           const Text(
             '게임은 리워드 포인트와 분리된 게임 칩으로만 이용합니다. 칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다. 결과는 서버가 생성하고 확률표는 공개됩니다.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.4),
+            style: TextStyle(color: AppColors.ink3, fontSize: 10, height: 1.4),
           ),
         ],
       ),
@@ -3129,23 +3106,17 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
     if (_claimingChips) return;
     setState(() => _claimingChips = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/chips/daily',
-            ),
-            headers: Session.headers(json: true),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
+        headers: Session.headers(json: true),
+        body: '{}',
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '무료 칩을 받지 못했습니다.'));
       }
       final claim = body is Map ? body['claim'] : null;
-      final balance = claim is Map
-          ? (claim['balance'] as num?)?.toInt()
-          : null;
+      final balance = claim is Map ? (claim['balance'] as num?)?.toInt() : null;
       if (!mounted) return;
       setState(() {
         _chipBalance = balance ?? _chipBalance + 200;
@@ -3250,10 +3221,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xFF2A1B44), Color(0xFF11212F)],
+            colors: [AppColors.violetSoft, AppColors.surface],
           ),
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFC084FC).withValues(alpha: 0.45)),
+          border: Border.all(color: AppColors.violet.withValues(alpha: 0.45)),
         ),
         child: Row(
           children: [
@@ -3263,7 +3234,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: const Color(0xFFC084FC).withValues(alpha: 0.18),
+                color: AppColors.violet.withValues(alpha: 0.18),
               ),
               child: const Text('⚔️', style: TextStyle(fontSize: 22)),
             ),
@@ -3275,7 +3246,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   Text(
                     '캐릭터 아레나',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontSize: 15,
                       fontWeight: FontWeight.w900,
                     ),
@@ -3283,12 +3254,12 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   SizedBox(height: 3),
                   Text(
                     '장비 구매·장착·강화 +10 · AI & 유저 대전(하루 10회+광고 충전)',
-                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                    style: TextStyle(color: AppColors.ink2, fontSize: 11),
                   ),
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: Colors.white38),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
           ],
         ),
       ),
@@ -3335,7 +3306,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                     Text(
                       title,
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w900,
                         fontSize: 14,
                       ),
@@ -3344,7 +3315,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                     Text(
                       subtitle,
                       style: const TextStyle(
-                        color: Colors.white70,
+                        color: AppColors.ink2,
                         fontSize: 11,
                       ),
                     ),
@@ -3360,7 +3331,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+              const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
             ],
           ),
         ),
@@ -3399,7 +3370,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                 _message!,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: (_lastNet ?? 0) >= 0 ? _mint : const Color(0xFFFB7185),
+                  color: (_lastNet ?? 0) >= 0 ? _mint : AppColors.rose,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -3422,7 +3393,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           const Text(
             '결과는 서버에서 생성·정산됩니다. 게임 확률은 운영 화면의 공개 정책을 따릅니다.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.4),
+            style: TextStyle(color: AppColors.ink3, fontSize: 10, height: 1.4),
           ),
         ],
       ),
@@ -3477,17 +3448,12 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               _autoMode ? Icons.autorenew_rounded : Icons.play_arrow_rounded,
             ),
             label: Text(
-              _autoMode
-                  ? '연속 자동 $_repeatCount회 · $_wager칩'
-                  : '$_wager칩으로 시작',
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w900,
-              ),
+              _autoMode ? '연속 자동 $_repeatCount회 · $_wager칩' : '$_wager칩으로 시작',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: _purple,
-              foregroundColor: Colors.white,
+              foregroundColor: AppColors.ink,
             ),
           ),
         ),
@@ -3511,7 +3477,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                     icon: const Icon(Icons.directions_run_rounded),
                     label: Text(
                       '계속 달리기',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ),
@@ -3525,7 +3494,10 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                     icon: const Icon(Icons.savings_rounded),
                     label: Text(
                       '지금 정산 ${_runnerPayout}P',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 14,
+                      ),
                     ),
                   ),
                 ),
@@ -3538,7 +3510,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                 ? ' 다음 상자는 ${nextMultiplier.toStringAsFixed(1)}배입니다.'
                 : '계속하면 ${nextMultiplier.toStringAsFixed(1)}배, 멈추면 ${_runnerPayout}P를 확정합니다.',
             textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white54, fontSize: 11),
+            style: const TextStyle(color: AppColors.ink3, fontSize: 11),
           ),
         ],
       );
@@ -3574,7 +3546,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             ),
             style: FilledButton.styleFrom(
               backgroundColor: _mint,
-              foregroundColor: const Color(0xFF0B1F24),
+              foregroundColor: AppColors.bg,
             ),
           ),
         ),
@@ -3599,7 +3571,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             height: 286,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF24173C),
+              color: AppColors.violetSoft,
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: _purple.withValues(alpha: 0.35)),
               boxShadow: [
@@ -3640,7 +3612,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [Color(0xFFF6C85F), Color(0xFFC084FC)],
+                colors: [AppColors.amber, AppColors.violet],
               ),
               borderRadius: BorderRadius.circular(14),
               boxShadow: [
@@ -3654,7 +3626,11 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.auto_awesome_rounded, size: 16, color: Color(0xFF24173C)),
+                const Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 16,
+                  color: AppColors.violetSoft,
+                ),
                 const SizedBox(width: 6),
                 TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: 0, end: _slotPayout.toDouble()),
@@ -3662,7 +3638,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   builder: (context, value, _) => Text(
                     '당첨 ${value.round()}P',
                     style: const TextStyle(
-                      color: Color(0xFF24173C),
+                      color: AppColors.violetSoft,
                       fontWeight: FontWeight.w900,
                       fontSize: 15,
                     ),
@@ -3675,7 +3651,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
           _winningLine.isEmpty
               ? '세로 릴이 가속·고속 회전·감속·탄성 정지합니다 · 당첨 보드 15%'
               : '당첨 줄을 금색으로 표시했습니다 · 배당표 그대로 정산됩니다',
-          style: const TextStyle(color: Colors.white54, fontSize: 10),
+          style: const TextStyle(color: AppColors.ink3, fontSize: 10),
         ),
       ],
     );
@@ -3717,7 +3693,9 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         );
         final symbol = Text(finalSymbol, style: const TextStyle(fontSize: 31));
         final isWin = !_spinning && _winningLine.contains(index);
-        final winPulse = isWin ? (1 + sin(_motionController.value * pi * 2) * 0.04) : 1.0;
+        final winPulse = isWin
+            ? (1 + sin(_motionController.value * pi * 2) * 0.04)
+            : 1.0;
         return SizedBox(
           height: 78,
           child: Padding(
@@ -3729,8 +3707,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                   color: isWin
                       ? _gold.withValues(alpha: 0.22)
                       : rolling
-                      ? const Color(0xFF35214E)
-                      : Colors.white.withValues(alpha: 0.08),
+                      ? AppColors.violetSoft
+                      : AppColors.ink.withValues(alpha: 0.08),
                   border: Border.all(
                     color: isWin
                         ? _gold
@@ -3825,11 +3803,11 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                             gradient: const LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: [Color(0xFF0C1C32), Color(0xFF07131F)],
+                              colors: [AppColors.surface, AppColors.bg],
                             ),
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(
-                              color: const Color(0xFF60A5FA).withValues(alpha: 0.35),
+                              color: AppColors.sky.withValues(alpha: 0.35),
                             ),
                           ),
                         ),
@@ -3840,18 +3818,20 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                           Positioned(
                             left:
                                 (50 + (peg - row / 2) * 12.5) / 100 * width - 3,
-                            top: (8 + (row - 1) * (78 / 7)) / 100 * pegHeight - 3,
+                            top:
+                                (8 + (row - 1) * (78 / 7)) / 100 * pegHeight -
+                                3,
                             child: Container(
                               width: 6,
                               height: 6,
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.55),
+                                color: AppColors.ink.withValues(alpha: 0.55),
                                 shape: BoxShape.circle,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: const Color(
-                                      0xFF60A5FA,
-                                    ).withValues(alpha: 0.35),
+                                    color: AppColors.sky.withValues(
+                                      alpha: 0.35,
+                                    ),
                                     blurRadius: 4,
                                   ),
                                 ],
@@ -3868,14 +3848,12 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                             height: 20,
                             decoration: BoxDecoration(
                               gradient: const RadialGradient(
-                                colors: [Color(0xFFBAE6FD), Color(0xFF60A5FA)],
+                                colors: [AppColors.skySoft, AppColors.sky],
                               ),
                               shape: BoxShape.circle,
                               boxShadow: [
                                 BoxShadow(
-                                  color: const Color(
-                                    0xFF60A5FA,
-                                  ).withValues(alpha: 0.8),
+                                  color: AppColors.sky.withValues(alpha: 0.8),
                                   blurRadius: 14,
                                 ),
                               ],
@@ -3896,15 +3874,13 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                               color: landed && _dropBucket == bucket
                                   ? bucketMultipliers[bucket] >= 4
                                         ? _gold.withValues(alpha: 0.85)
-                                        : const Color(
-                                            0xFF60A5FA,
-                                          ).withValues(alpha: 0.55)
-                                  : Colors.white.withValues(alpha: 0.06),
+                                        : AppColors.sky.withValues(alpha: 0.55)
+                                  : AppColors.ink.withValues(alpha: 0.06),
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
                                 color: landed && _dropBucket == bucket
-                                    ? Colors.white
-                                    : Colors.white24,
+                                    ? AppColors.ink
+                                    : AppColors.border,
                                 width: landed && _dropBucket == bucket ? 2 : 1,
                               ),
                             ),
@@ -3917,8 +3893,8 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                                     fontSize: 11,
                                     fontWeight: FontWeight.w900,
                                     color: landed && _dropBucket == bucket
-                                        ? Colors.black87
-                                        : Colors.white70,
+                                        ? AppColors.ink
+                                        : AppColors.ink2,
                                   ),
                                 ),
                               ],
@@ -3938,7 +3914,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               ? '핀 7단 · 좌/우 50% · 8칸 배율 12·4·1·0·0·1·4·12배'
               : '도착: $_dropLabel · ${_dropBucket + 1}번 칸 · 환수율 95.3%',
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white54, fontSize: 10),
+          style: const TextStyle(color: AppColors.ink3, fontSize: 10),
         ),
       ],
     );
@@ -3970,7 +3946,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
               disabledColor: kChipSurfaceDisabled,
               side: BorderSide(color: _animal == animal ? _mint : kChipBorder),
               labelStyle: TextStyle(
-                color: _animal == animal ? _mint : Colors.white70,
+                color: _animal == animal ? _mint : AppColors.ink2,
                 fontWeight: FontWeight.w700,
               ),
             );
@@ -3993,7 +3969,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                     gradient: const LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0xFF132A31), Color(0xFF0A1A1F)],
+                      colors: [AppColors.surface, AppColors.bg],
                     ),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
@@ -4013,7 +3989,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                         child: Container(
                           height: 4,
                           decoration: BoxDecoration(
-                            color: Colors.white24,
+                            color: AppColors.border,
                             borderRadius: BorderRadius.circular(2),
                           ),
                         ),
@@ -4042,7 +4018,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                                   fontWeight: FontWeight.w800,
                                   color: _runnerBoxes[box]
                                       ? _mint
-                                      : Colors.white38,
+                                      : AppColors.ink3,
                                 ),
                               ),
                             ],
@@ -4074,7 +4050,9 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
                                       : '$_runnerOpened개 통과 · 지금 멈추면 ${_runnerPayout}P'
                                 : '상자 앞에서 계속 또는 정산을 선택하세요',
                             style: TextStyle(
-                              color: _runnerBust ? Colors.redAccent : Colors.white70,
+                              color: _runnerBust
+                                  ? Colors.redAccent
+                                  : AppColors.ink2,
                               fontWeight: FontWeight.w800,
                               fontSize: 11,
                             ),
@@ -4092,7 +4070,7 @@ class _PointArcadeSheetState extends State<_PointArcadeSheet>
         const Text(
           '상자마다 폭탄 30% · 배율 1.3 → 1.9 → 2.8 → 4.0 → 5.8배 · 도전은 직접 선택합니다.',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white54, fontSize: 10),
+          style: TextStyle(color: AppColors.ink3, fontSize: 10),
         ),
       ],
     );
@@ -4109,10 +4087,10 @@ class _HonorShopSheet extends StatefulWidget {
 }
 
 class _HonorShopSheetState extends State<_HonorShopSheet> {
-  static const _surface = Color(0xFF10233B);
-  static const _gold = Color(0xFFF6C85F);
-  static const _mint = Color(0xFF4FD1C5);
-  static const _purple = Color(0xFFC084FC);
+  static const _surface = AppColors.surface;
+  static const _gold = AppColors.amber;
+  static const _mint = AppColors.teal;
+  static const _purple = AppColors.violet;
 
   late int _chips;
   List<_HonorItem> _items = const [];
@@ -4129,27 +4107,25 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
 
   Future<void> _load() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/honor/items'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 18));
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/honor/items'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 18));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '상점을 불러오지 못했습니다.'));
       }
       if (!mounted) return;
       setState(() {
-        _chips = (body is Map ? (body['chips'] as num?)?.toInt() : null) ?? _chips;
+        _chips =
+            (body is Map ? (body['chips'] as num?)?.toInt() : null) ?? _chips;
         final rawItems = body is Map ? body['items'] : null;
         _items = rawItems is List
             ? rawItems
                   .whereType<Map>()
                   .map(
-                    (item) => _HonorItem.fromJson(
-                      Map<String, dynamic>.from(item),
-                    ),
+                    (item) =>
+                        _HonorItem.fromJson(Map<String, dynamic>.from(item)),
                   )
                   .toList()
             : const [];
@@ -4172,18 +4148,16 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
       _message = null;
     });
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/honor/items/unlock',
-            ),
-            headers: Session.headers(json: true),
-            body: jsonEncode({
-              'item_id': item.id,
-              'request_id': DateTime.now().microsecondsSinceEpoch.toString(),
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/honor/items/unlock',
+        ),
+        headers: Session.headers(json: true),
+        body: jsonEncode({
+          'item_id': item.id,
+          'request_id': DateTime.now().microsecondsSinceEpoch.toString(),
+        }),
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '구매하지 못했습니다.'));
@@ -4205,18 +4179,13 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
       _message = null;
     });
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/honor/items/equip',
-            ),
-            headers: Session.headers(json: true),
-            body: jsonEncode({
-              'item_id': item.id,
-              'equipped': !item.equipped,
-            }),
-          )
-          .timeout(const Duration(seconds: 18));
+      final response = await ApiHttp.post(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/honor/items/equip',
+        ),
+        headers: Session.headers(json: true),
+        body: jsonEncode({'item_id': item.id, 'equipped': !item.equipped}),
+      ).timeout(const Duration(seconds: 18));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '장착하지 못했습니다.'));
@@ -4268,7 +4237,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
                       child: Text(
                         '명예 상점',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: AppColors.ink,
                           fontSize: 20,
                           fontWeight: FontWeight.w900,
                         ),
@@ -4280,7 +4249,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
                         vertical: 7,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.22),
+                        color: AppColors.surfaceAlt,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
@@ -4295,14 +4264,14 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
                       onPressed: () => Navigator.pop(context),
                       icon: const Icon(
                         Icons.close_rounded,
-                        color: Colors.white54,
+                        color: AppColors.ink3,
                       ),
                     ),
                   ],
                 ),
                 const Text(
                   '게임 칩으로 칭호·프로필 테두리·광고 제거권을 삽니다. 산 아이템은 리워드 포인트나 현금 가치가 없습니다.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                  style: TextStyle(color: AppColors.ink3, fontSize: 11),
                 ),
                 if (_message != null)
                   Padding(
@@ -4340,12 +4309,12 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
     return Container(
       padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
+        color: AppColors.ink.withValues(alpha: 0.04),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: item.equipped
               ? _gold.withValues(alpha: 0.55)
-              : Colors.white.withValues(alpha: 0.08),
+              : AppColors.ink.withValues(alpha: 0.08),
         ),
       ),
       child: Row(
@@ -4359,7 +4328,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
                 Text(
                   item.name,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontWeight: FontWeight.w900,
                     fontSize: 13,
                   ),
@@ -4367,7 +4336,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
                 const SizedBox(height: 2),
                 Text(
                   item.description,
-                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
                 const SizedBox(height: 3),
                 Text(
@@ -4375,7 +4344,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
                       ? '${item.priceChips}칩 · 영구'
                       : '${item.priceChips}칩 · ${item.durationDays}일',
                   style: TextStyle(
-                    color: item.affordable ? _gold : Colors.white38,
+                    color: item.affordable ? _gold : AppColors.ink3,
                     fontSize: 11,
                     fontWeight: FontWeight.w800,
                   ),
@@ -4388,11 +4357,11 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
             OutlinedButton(
               onPressed: busy ? null : () => _toggleEquip(item),
               style: OutlinedButton.styleFrom(
-                foregroundColor: item.equipped ? _gold : Colors.white70,
+                foregroundColor: item.equipped ? _gold : AppColors.ink2,
                 side: BorderSide(
                   color: item.equipped
                       ? _gold
-                      : Colors.white.withValues(alpha: 0.25),
+                      : AppColors.ink.withValues(alpha: 0.25),
                 ),
                 padding: const EdgeInsets.symmetric(horizontal: 11),
               ),
@@ -4429,7 +4398,7 @@ class _HonorShopSheetState extends State<_HonorShopSheet> {
               onPressed: busy || !item.affordable ? null : () => _unlock(item),
               style: FilledButton.styleFrom(
                 backgroundColor: _purple,
-                foregroundColor: Colors.white,
+                foregroundColor: AppColors.ink,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
               child: Text(
@@ -4691,7 +4660,7 @@ class _WeeklyLeaderboardCard extends StatefulWidget {
 }
 
 class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
-  static const _gold = Color(0xFFF6C85F);
+  static const _gold = AppColors.amber;
 
   _WeeklyBoard? _board;
   bool _loading = true;
@@ -4705,14 +4674,12 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
 
   Future<void> _load() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=3',
-            ),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=3',
+        ),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode != 200 || body is! Map) {
         throw Exception('주간 랭킹을 불러오지 못했습니다.');
@@ -4753,7 +4720,7 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         decoration: BoxDecoration(
           gradient: const LinearGradient(
-            colors: [Color(0xFF2C2140), Color(0xFF14233A)],
+            colors: [AppColors.violetSoft, AppColors.surface],
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
@@ -4771,7 +4738,7 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
                   child: Text(
                     '주간 랭킹전',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w900,
                       fontSize: 15,
                     ),
@@ -4779,9 +4746,9 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
                 ),
                 Text(
                   board == null ? '이번 주' : board.weekLabel,
-                  style: const TextStyle(color: Colors.white38, fontSize: 10),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
-                const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+                const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
               ],
             ),
             const SizedBox(height: 10),
@@ -4802,12 +4769,16 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
             else if (_error != null)
               Text(
                 _error!,
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: const TextStyle(color: AppColors.ink3, fontSize: 11),
               )
             else if (entries.isEmpty)
               const Text(
                 '이번 주 첫 칩 획득의 주인공이 되어 보세요. 게임에서 딴 칩만 집계됩니다.',
-                style: TextStyle(color: Colors.white54, fontSize: 11, height: 1.4),
+                style: TextStyle(
+                  color: AppColors.ink3,
+                  fontSize: 11,
+                  height: 1.4,
+                ),
               )
             else
               Row(
@@ -4825,14 +4796,18 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
             const SizedBox(height: 10),
             Row(
               children: [
-                const Icon(Icons.person_rounded, color: Colors.white38, size: 14),
+                const Icon(
+                  Icons.person_rounded,
+                  color: AppColors.ink3,
+                  size: 14,
+                ),
                 const SizedBox(width: 5),
                 Expanded(
                   child: Text(
                     board?.myRank == null
                         ? '게임에서 칩을 따면 내 순위가 여기에 표시됩니다.'
                         : '내 순위 ${board!.myRank}위 · 이번 주 ${board.myChips}칩 획득',
-                    style: const TextStyle(color: Colors.white54, fontSize: 10),
+                    style: const TextStyle(color: AppColors.ink3, fontSize: 10),
                   ),
                 ),
                 if (board?.lastKingNickname != null)
@@ -4862,7 +4837,7 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              color: Colors.white,
+              color: AppColors.ink,
               fontSize: 10,
               fontWeight: FontWeight.w800,
             ),
@@ -4884,7 +4859,9 @@ class _WeeklyLeaderboardCardState extends State<_WeeklyLeaderboardCard> {
                   _gold.withValues(alpha: 0.04),
                 ],
               ),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(8),
+              ),
               border: Border.all(color: _gold.withValues(alpha: 0.25)),
             ),
             alignment: Alignment.center,
@@ -4903,12 +4880,13 @@ class _WeeklyLeaderboardSheet extends StatefulWidget {
   const _WeeklyLeaderboardSheet();
 
   @override
-  State<_WeeklyLeaderboardSheet> createState() => _WeeklyLeaderboardSheetState();
+  State<_WeeklyLeaderboardSheet> createState() =>
+      _WeeklyLeaderboardSheetState();
 }
 
 class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
-  static const _surface = Color(0xFF10233B);
-  static const _gold = Color(0xFFF6C85F);
+  static const _surface = AppColors.surface;
+  static const _gold = AppColors.amber;
 
   _WeeklyBoard? _board;
   bool _loading = true;
@@ -4922,14 +4900,12 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
 
   Future<void> _load() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=20',
-            ),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/leaderboard/weekly?limit=20',
+        ),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode != 200 || body is! Map) {
         throw Exception('주간 랭킹을 불러오지 못했습니다.');
@@ -4973,7 +4949,7 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                       child: Text(
                         '주간 랭킹전',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: AppColors.ink,
                           fontSize: 19,
                           fontWeight: FontWeight.w900,
                         ),
@@ -4981,7 +4957,10 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                     ),
                     IconButton(
                       onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded, color: Colors.white54),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: AppColors.ink3,
+                      ),
                     ),
                   ],
                 ),
@@ -4989,7 +4968,7 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                   board == null
                       ? '이번 주 게임 칩 획득 순위'
                       : '${board.weekLabel} · 게임 칩 획득 기준',
-                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 11),
                 ),
                 const SizedBox(height: 12),
                 if (_loading)
@@ -5003,7 +4982,10 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                     child: Text(
                       _error!,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      style: const TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 12,
+                      ),
                     ),
                   )
                 else ...[
@@ -5015,7 +4997,7 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                               '이번 주 기록이 아직 없습니다.\n게임에서 칩을 따면 순위가 올라갑니다.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                color: Colors.white54,
+                                color: AppColors.ink3,
                                 fontSize: 12,
                                 height: 1.5,
                               ),
@@ -5024,8 +5006,10 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                         : ListView.separated(
                             shrinkWrap: true,
                             itemCount: board!.entries.length,
-                            separatorBuilder: (_, _) =>
-                                const Divider(color: Colors.white10, height: 14),
+                            separatorBuilder: (_, _) => const Divider(
+                              color: AppColors.border,
+                              height: 14,
+                            ),
                             itemBuilder: (context, index) {
                               final entry = board.entries[index];
                               return Row(
@@ -5045,7 +5029,7 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                        color: Colors.white,
+                                        color: AppColors.ink,
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
                                       ),
@@ -5069,14 +5053,17 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                     width: double.infinity,
                     padding: const EdgeInsets.all(11),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.18),
+                      color: AppColors.surfaceAlt,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
                       board?.myRank == null
                           ? '아직 이번 주 순위가 없습니다. 아케이드에서 칩을 따 보세요.'
                           : '내 순위 ${board!.myRank}위 · 이번 주 ${board.myChips}칩 획득',
-                      style: const TextStyle(color: Colors.white70, fontSize: 11),
+                      style: const TextStyle(
+                        color: AppColors.ink2,
+                        fontSize: 11,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -5084,7 +5071,11 @@ class _WeeklyLeaderboardSheetState extends State<_WeeklyLeaderboardSheet> {
                     '지난주 1위에게는 👑 주간 아케이드 왕 칭호가 7일 동안 자동으로 지급됩니다. '
                     '출석·무료 칩은 순위에 포함되지 않습니다.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.45),
+                    style: TextStyle(
+                      color: AppColors.ink3,
+                      fontSize: 10,
+                      height: 1.45,
+                    ),
                   ),
                 ],
               ],
@@ -5147,7 +5138,10 @@ class _WeeklyBoard {
       entries: entries is List
           ? entries
                 .whereType<Map>()
-                .map((item) => _WeeklyEntry.fromJson(Map<String, dynamic>.from(item)))
+                .map(
+                  (item) =>
+                      _WeeklyEntry.fromJson(Map<String, dynamic>.from(item)),
+                )
                 .toList()
           : const [],
       myRank: me is Map ? (me['rank'] as num?)?.toInt() : null,
@@ -5169,10 +5163,10 @@ class _GiftCardWalletSheet extends StatefulWidget {
 }
 
 class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
-  static const _surface = Color(0xFF10233B);
-  static const _gold = Color(0xFFF6C85F);
-  static const _mint = Color(0xFF4FD1C5);
-  static const _rose = Color(0xFFFB7185);
+  static const _surface = AppColors.surface;
+  static const _gold = AppColors.amber;
+  static const _mint = AppColors.teal;
+  static const _rose = AppColors.rose;
 
   List<_GiftCardItem> _items = const [];
   bool _loading = true;
@@ -5186,14 +5180,12 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
 
   Future<void> _load() async {
     try {
-      final response = await ApiHttp
-          .get(
-            Uri.parse(
-              '${ApiConstants.baseUrl}/api/chat/community/rewards/my-redemptions?limit=30',
-            ),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final response = await ApiHttp.get(
+        Uri.parse(
+          '${ApiConstants.baseUrl}/api/chat/community/rewards/my-redemptions?limit=30',
+        ),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode != 200 || body is! Map) {
         throw Exception('기프티콘 보관함을 불러오지 못했습니다.');
@@ -5225,17 +5217,21 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
   Future<void> _copy(String code) async {
     await Clipboard.setData(ClipboardData(text: code));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('상품권 번호를 복사했습니다.')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('상품권 번호를 복사했습니다.')));
   }
 
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
     final pending = _items.where((item) => item.status == 'requested').toList();
-    final fulfilled = _items.where((item) => item.status == 'fulfilled').toList();
-    final cancelled = _items.where((item) => item.status == 'cancelled').toList();
+    final fulfilled = _items
+        .where((item) => item.status == 'fulfilled')
+        .toList();
+    final cancelled = _items
+        .where((item) => item.status == 'cancelled')
+        .toList();
     return Padding(
       padding: EdgeInsets.fromLTRB(12, 22, 12, bottom + 12),
       child: Material(
@@ -5256,7 +5252,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                       child: Text(
                         '내 기프티콘 보관함',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: AppColors.ink,
                           fontSize: 19,
                           fontWeight: FontWeight.w900,
                         ),
@@ -5264,13 +5260,16 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                     ),
                     IconButton(
                       onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded, color: Colors.white54),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: AppColors.ink3,
+                      ),
                     ),
                   ],
                 ),
                 const Text(
                   '리워드 포인트로 교환한 기프티콘 · 게임 칩으로는 교환할 수 없습니다',
-                  style: TextStyle(color: Colors.white54, fontSize: 10),
+                  style: TextStyle(color: AppColors.ink3, fontSize: 10),
                 ),
                 const SizedBox(height: 10),
                 if (_loading)
@@ -5284,7 +5283,10 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                     child: Text(
                       _error!,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                      style: const TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 12,
+                      ),
                     ),
                   )
                 else if (_items.isEmpty)
@@ -5294,7 +5296,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                       '아직 교환한 기프티콘이 없습니다.\n포인트를 모아 기프티콘으로 바꿔 보세요.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Colors.white54,
+                        color: AppColors.ink3,
                         fontSize: 12,
                         height: 1.5,
                       ),
@@ -5326,7 +5328,11 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                 const Text(
                   '발송 완료된 상품권은 번호를 복사해 사용하세요. 문의는 커뮤니티 라운지로 남겨 주세요.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.45),
+                  style: TextStyle(
+                    color: AppColors.ink3,
+                    fontSize: 10,
+                    height: 1.45,
+                  ),
                 ),
               ],
             ),
@@ -5371,7 +5377,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
+        color: AppColors.ink.withValues(alpha: 0.04),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
@@ -5384,7 +5390,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                 child: Text(
                   item.rewardName,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
                   ),
@@ -5410,7 +5416,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
           const SizedBox(height: 4),
           Text(
             '${item.costPoints}P · ${item.createdLabel}',
-            style: const TextStyle(color: Colors.white38, fontSize: 10),
+            style: const TextStyle(color: AppColors.ink3, fontSize: 10),
           ),
           if (item.voucherCode != null) ...[
             const SizedBox(height: 8),
@@ -5423,7 +5429,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                       vertical: 9,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.28),
+                      color: AppColors.surfaceAlt,
                       borderRadius: BorderRadius.circular(9),
                       border: Border.all(color: _mint.withValues(alpha: 0.35)),
                     ),
@@ -5442,7 +5448,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
                 TextButton.icon(
                   onPressed: () => _copy(item.voucherCode!),
                   style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFF102033),
+                    foregroundColor: AppColors.surface,
                     backgroundColor: _mint,
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
@@ -5459,7 +5465,7 @@ class _GiftCardWalletSheetState extends State<_GiftCardWalletSheet> {
             const SizedBox(height: 6),
             Text(
               '관리자 메모 · ${item.adminNote}',
-              style: const TextStyle(color: Colors.white38, fontSize: 10),
+              style: const TextStyle(color: AppColors.ink3, fontSize: 10),
             ),
           ],
           if (item.refundedPoints > 0) ...[

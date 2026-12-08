@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../auth_provider.dart';
 import 'register_screen.dart';
+import '../theme/app_theme.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -114,9 +115,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  const Color(0xFF071827).withValues(alpha: 0.28),
-                  const Color(0xFF071827).withValues(alpha: 0.52),
-                  const Color(0xFF030B14).withValues(alpha: 0.76),
+                  AppColors.bg.withValues(alpha: 0.88),
+                  AppColors.bg.withValues(alpha: 0.93),
+                  AppColors.bg.withValues(alpha: 0.97),
                 ],
               ),
             ),
@@ -129,7 +130,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: IconButton(
                   tooltip: '닫기',
                   onPressed: _isSubmitting ? null : _browseAsGuest,
-                  icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  icon: const Icon(Icons.close_rounded, color: AppColors.ink2),
                 ),
               ),
             ),
@@ -143,14 +144,12 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Container(
                     padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.90),
+                      color: AppColors.surface,
                       borderRadius: BorderRadius.circular(28),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.55),
-                      ),
+                      border: Border.all(color: AppColors.border),
                       boxShadow: const [
                         BoxShadow(
-                          color: Color(0x88000000),
+                          color: AppColors.shadow,
                           blurRadius: 32,
                           offset: Offset(0, 16),
                         ),
@@ -161,8 +160,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Icon(
-                          Icons.account_balance,
-                          color: Color(0xFF0D4D78),
+                          Icons.account_balance_rounded,
+                          color: AppColors.primary,
                           size: 34,
                         ),
                         const SizedBox(height: 10),
@@ -170,8 +169,8 @@ class _LoginScreenState extends State<LoginScreen> {
                           'INSIGHT NOW',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: Color(0xFF0C3F65),
-                            fontSize: 13,
+                            color: AppColors.primary,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 2.4,
                           ),
@@ -181,7 +180,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           '로그인',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: Color(0xFF101828),
+                            color: AppColors.ink,
                             fontSize: 30,
                             fontWeight: FontWeight.w800,
                           ),
@@ -190,10 +189,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         const Text(
                           '시장 흐름을 읽는 금융 인사이트',
                           textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: Color(0xFF667085),
-                            fontSize: 14,
-                          ),
+                          style: TextStyle(color: AppColors.ink2, fontSize: 14),
                         ),
                         const SizedBox(height: 28),
                         TextField(
@@ -226,7 +222,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   : (value) => setState(
                                       () => _isRememberMe = value ?? false,
                                     ),
-                              activeColor: const Color(0xFF0D4D78),
+                              activeColor: AppColors.primary,
                             ),
                             const SizedBox(width: 4),
                             const Text(
@@ -250,7 +246,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           child: ElevatedButton(
                             onPressed: _isSubmitting ? null : _handleLogin,
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF0D4D78),
+                              backgroundColor: AppColors.primary,
                               foregroundColor: Colors.white,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
@@ -308,16 +304,20 @@ class _LoginScreenState extends State<LoginScreen> {
   InputDecoration _inputDecoration(String label, IconData icon) {
     return InputDecoration(
       labelText: label,
-      prefixIcon: Icon(icon, color: const Color(0xFF0D4D78)),
+      prefixIcon: Icon(icon, color: AppColors.ink3),
       filled: true,
-      fillColor: const Color(0xFFF8FAFC),
+      fillColor: AppColors.surfaceAlt,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide.none,
+        borderSide: const BorderSide(color: AppColors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: AppColors.border),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFF0D4D78), width: 1.5),
+        borderSide: const BorderSide(color: AppColors.primary, width: 1.5),
       ),
     );
   }

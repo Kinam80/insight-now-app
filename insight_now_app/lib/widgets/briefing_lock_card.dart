@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+
 /// 잠긴 일일 브리핑 카드.
 ///
 /// 제목·미리보기(30초 요약 맛보기)·포인트 가격만 보여 주고,
 /// 버튼 한 번으로 서버에서 포인트 차감 열람을 요청합니다.
 class BriefingLockCard extends StatelessWidget {
-  static const Color gold = Color(0xFFFFD166);
-  static const Color mint = Color(0xFF7DECE2);
+  static const Color gold = AppColors.amber;
+  static const Color mint = AppColors.teal;
 
   final String title;
   final String teaser;
@@ -51,7 +53,7 @@ class BriefingLockCard extends StatelessWidget {
         Text(
           title,
           style: const TextStyle(
-            color: Colors.white,
+            color: AppColors.ink,
             fontSize: 21,
             height: 1.35,
             fontWeight: FontWeight.bold,
@@ -63,7 +65,7 @@ class BriefingLockCard extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: const Color(0xFF172A45),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: gold.withValues(alpha: 0.22)),
             ),
@@ -82,7 +84,7 @@ class BriefingLockCard extends StatelessWidget {
                 Text(
                   teaser,
                   style: const TextStyle(
-                    color: Colors.white70,
+                    color: AppColors.ink2,
                     fontSize: 14,
                     height: 1.55,
                   ),
@@ -94,7 +96,7 @@ class BriefingLockCard extends StatelessWidget {
           const SizedBox(height: 18),
           Text(
             message,
-            style: const TextStyle(color: Colors.white60, fontSize: 13),
+            style: const TextStyle(color: AppColors.ink2, fontSize: 13),
           ),
         ],
         const SizedBox(height: 20),
@@ -105,9 +107,8 @@ class BriefingLockCard extends StatelessWidget {
             child: FilledButton.icon(
               onPressed: isUnlocking ? null : onUnlock,
               style: FilledButton.styleFrom(
-                backgroundColor: gold,
-                disabledBackgroundColor: gold.withValues(alpha: 0.4),
-                foregroundColor: const Color(0xFF0A192F),
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
@@ -118,7 +119,7 @@ class BriefingLockCard extends StatelessWidget {
                       height: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: Color(0xFF0A192F),
+                        color: Colors.white,
                       ),
                     )
                   : const Icon(Icons.bolt_rounded, size: 20),
@@ -126,7 +127,10 @@ class BriefingLockCard extends StatelessWidget {
                 isUnlocking
                     ? '포인트로 여는 중…'
                     : (pointCost > 0 ? '${pointCost}P로 지금 열기' : '포인트로 지금 열기'),
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),
@@ -134,7 +138,7 @@ class BriefingLockCard extends StatelessWidget {
           const SizedBox(height: 10),
           const Text(
             '한 번 연 브리핑은 다시 볼 때 포인트가 차감되지 않습니다.',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
+            style: TextStyle(color: AppColors.ink3, fontSize: 11),
           ),
         ],
         if (errorMessage != null) ...[
@@ -145,11 +149,13 @@ class BriefingLockCard extends StatelessWidget {
             decoration: BoxDecoration(
               color: Colors.redAccent.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.redAccent.withValues(alpha: 0.35)),
+              border: Border.all(
+                color: Colors.redAccent.withValues(alpha: 0.35),
+              ),
             ),
             child: Text(
               errorMessage!,
-              style: const TextStyle(color: Color(0xFFFFB4AB), fontSize: 12),
+              style: const TextStyle(color: AppColors.danger, fontSize: 12),
             ),
           ),
         ],

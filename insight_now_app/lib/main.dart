@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart'; // 1. 필수 추가
 import 'auth_provider.dart';
 import 'services/background_music_controller.dart';
 import 'services/server_failover.dart';
+import 'theme/app_theme.dart';
 
 // Supabase 접속 정보
 const String supabaseUrl = 'https://ckzaqaxhzbqydiwrbkas.supabase.co';
@@ -44,26 +45,10 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Insight Now Premium',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        scaffoldBackgroundColor: const Color(0xFF111318),
-        fontFamily: 'Pretendard',
-        // 앱 전체가 어두운 배경(#111827 계열)이라, 칩은 테마 기본값(밝은 바탕)을
-        // 쓰지 않도록 여기서도 어두운 기본색을 지정합니다. 화면별로 색을 지정하지
-        // 않은 칩이 흰 바탕 + 흰 글자로 보이던 문제를 막는 안전장치입니다.
-        chipTheme: const ChipThemeData(
-          backgroundColor: Color(0xFF1F2A3B),
-          selectedColor: Color(0xFF33405A),
-          disabledColor: Color(0xFF161F2C),
-          secondarySelectedColor: Color(0xFF33405A),
-          side: BorderSide(color: Color(0x33FFFFFF)),
-          checkmarkColor: Color(0xFF101C2C),
-          labelStyle: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-          secondaryLabelStyle: TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
+      // 오프화이트 배경 + 순백 카드 + 인디고 포인트의 라이트 톤.
+      // 화면별 색 지정이 빠진 위젯도 같은 톤을 쓰도록 테마에서 한 번에 정합니다.
+      theme: buildAppTheme(),
+      themeMode: ThemeMode.light,
       home: const AuthWrapper(),
     );
   }

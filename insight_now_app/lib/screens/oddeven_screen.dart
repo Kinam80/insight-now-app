@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
 import '../services/session.dart';
+import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
 
 /// 홀짝 주사위 — 1d6 또는 1~100에서 홀/짝을 맞히면 1.88배.
@@ -29,7 +30,8 @@ class OddEvenScreen extends StatefulWidget {
 }
 
 class _OddEvenScreenState extends State<OddEvenScreen> {
-  static const _background = Color(0xFF05101C);
+  // 게임 테이블(펠트)은 어둡게 유지하고 화면 바탕·머리말만 라이트 톤입니다.
+  static const _background = AppColors.bg;
   static const _felt = Color(0xFF102B3A);
   static const _feltDark = Color(0xFF071A26);
   static const _gold = Color(0xFFF6C85F);
@@ -72,14 +74,15 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
 
   int get _sides => _mode == 'd6' ? 6 : 100;
 
-  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> payload) async {
-    final response = await ApiHttp
-        .post(
-          Uri.parse('${ApiConstants.baseUrl}$path'),
-          headers: Session.headers(json: true),
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(seconds: 20));
+  Future<Map<String, dynamic>> _post(
+    String path,
+    Map<String, dynamic> payload,
+  ) async {
+    final response = await ApiHttp.post(
+      Uri.parse('${ApiConstants.baseUrl}$path'),
+      headers: Session.headers(json: true),
+      body: jsonEncode(payload),
+    ).timeout(const Duration(seconds: 20));
     final body = jsonDecode(utf8.decode(response.bodyBytes));
     if (response.statusCode >= 300) {
       throw Exception(_errorText(body, '게임을 진행하지 못했습니다.'));
@@ -109,10 +112,11 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
     }
     final startedAt = DateTime.now();
     try {
-      final body = await _post(
-        '/api/chat/community/game/oddeven/play',
-        {'wager': _wager, 'pick': pick, 'mode': _mode},
-      );
+      final body = await _post('/api/chat/community/game/oddeven/play', {
+        'wager': _wager,
+        'pick': pick,
+        'mode': _mode,
+      });
       final gameMap = body['game'];
       if (gameMap is! Map) {
         throw Exception('게임 응답 형식이 올바르지 않습니다.');
@@ -218,13 +222,11 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final response = await ApiHttp
-          .post(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
-            headers: Session.headers(json: true),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await ApiHttp.post(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/chips/daily'),
+        headers: Session.headers(json: true),
+        body: '{}',
+      ).timeout(const Duration(seconds: 20));
       final body = jsonDecode(utf8.decode(response.bodyBytes));
       if (response.statusCode >= 300) {
         throw Exception(_errorText(body, '무료 칩을 받지 못했습니다.'));
@@ -252,7 +254,10 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
     final detail = body is Map ? body['detail'] : null;
     if (detail is List) {
       return detail
-          .map((item) => item is Map ? item['msg'] ?? item.toString() : item.toString())
+          .map(
+            (item) =>
+                item is Map ? item['msg'] ?? item.toString() : item.toString(),
+          )
           .join(' ');
     }
     if (detail is Map) return detail['msg']?.toString() ?? fallback;
@@ -290,7 +295,11 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
                       '숫자는 서버가 뽑으며 결과를 다시 굴릴 수 없습니다. '
                       '게임 칩은 현금·리워드 포인트·기프티콘으로 바꿀 수 없습니다.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white38, fontSize: 10, height: 1.5),
+                      style: TextStyle(
+                        color: AppColors.ink3,
+                        fontSize: 10,
+                        height: 1.5,
+                      ),
                     ),
                   ],
                 ),
@@ -309,7 +318,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
         children: [
           IconButton(
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
+            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink2),
           ),
           const Text('🎲', style: TextStyle(fontSize: 18)),
           const SizedBox(width: 6),
@@ -317,7 +326,7 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             child: Text(
               '홀짝 주사위',
               style: TextStyle(
-                color: Colors.white,
+                color: AppColors.ink,
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
@@ -326,17 +335,26 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.28),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _gold.withValues(alpha: 0.4)),
+              border: Border.all(
+                color: AppColors.amber.withValues(alpha: 0.28),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.paid_rounded, color: _gold, size: 16),
+                const Icon(
+                  Icons.paid_rounded,
+                  color: AppColors.amber,
+                  size: 16,
+                ),
                 const SizedBox(width: 6),
                 Text(
                   '$_chips 칩',
-                  style: const TextStyle(color: _gold, fontWeight: FontWeight.w900),
+                  style: const TextStyle(
+                    color: AppColors.amber,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ],
             ),
@@ -511,7 +529,11 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
         children: [
           Text(
             label,
-            style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
           ),
           const SizedBox(height: 2),
           Text(
@@ -565,7 +587,11 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
       child: Text(
         _notice ?? '',
         textAlign: TextAlign.center,
-        style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+        style: const TextStyle(
+          color: Colors.white70,
+          fontSize: 12,
+          height: 1.4,
+        ),
       ),
     );
   }
@@ -683,10 +709,18 @@ class _OddEvenScreenState extends State<OddEvenScreen> {
             const Spacer(),
             TextButton.icon(
               onPressed: _busy ? null : _claimDailyChips,
-              icon: const Icon(Icons.card_giftcard_rounded, size: 15, color: _mint),
+              icon: const Icon(
+                Icons.card_giftcard_rounded,
+                size: 15,
+                color: _mint,
+              ),
               label: const Text(
                 '무료 칩 200',
-                style: TextStyle(color: _mint, fontSize: 11, fontWeight: FontWeight.w800),
+                style: TextStyle(
+                  color: _mint,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ],
@@ -735,7 +769,9 @@ class _OddEvenGame {
 
   factory _OddEvenGame.fromJson(Map<String, dynamic> json) {
     final chipsMap = json['chips'];
-    final chips = chipsMap is Map ? (chipsMap['balance'] as num?)?.toInt() : null;
+    final chips = chipsMap is Map
+        ? (chipsMap['balance'] as num?)?.toInt()
+        : null;
     return _OddEvenGame(
       mode: (json['mode'] ?? 'd6').toString(),
       number: (json['number'] as num?)?.toInt() ?? 0,
@@ -804,8 +840,9 @@ class DieFace extends StatelessWidget {
         borderRadius: BorderRadius.circular(size * 0.2),
         boxShadow: [
           BoxShadow(
-            color: (rolling ? Colors.amberAccent : Colors.black)
-                .withValues(alpha: 0.35),
+            color: (rolling ? Colors.amberAccent : Colors.black).withValues(
+              alpha: 0.35,
+            ),
             blurRadius: rolling ? 26 : 16,
             spreadRadius: rolling ? 4 : 0,
             offset: const Offset(0, 8),
@@ -823,7 +860,9 @@ class DieFace extends StatelessWidget {
                     width: dot,
                     height: dot,
                     decoration: BoxDecoration(
-                      color: value == 1 ? const Color(0xFFE23D5A) : const Color(0xFF0B1A28),
+                      color: value == 1
+                          ? const Color(0xFFE23D5A)
+                          : const Color(0xFF0B1A28),
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -854,7 +893,10 @@ class _NumberBall extends StatelessWidget {
         gradient: const RadialGradient(
           colors: [Color(0xFF1B4152), Color(0xFF0A2130)],
         ),
-        border: Border.all(color: const Color(0xFF4FD1C5).withValues(alpha: 0.45), width: 2),
+        border: Border.all(
+          color: const Color(0xFF4FD1C5).withValues(alpha: 0.45),
+          width: 2,
+        ),
         boxShadow: [
           BoxShadow(
             color: const Color(0xFF4FD1C5).withValues(alpha: 0.18),

@@ -71,6 +71,8 @@ flutter:
   assets:
     - assets/images/login_finance_taegeuk.png
     - assets/images/market_hero.png
+    # 금융 캘린더(지표·실적·금리 발표 일정) — KST 기준으로 정리한 발표 일정
+    - assets/data/
     # 아레나 도트 스프라이트(CC0) — scripts/arena_sprites_build.py 로 원본 팩에서 잘라 냅니다.
     - assets/sprites/
     # 배경음악·효과음(순수 신스로 직접 합성한 저작권 없는 WAV)

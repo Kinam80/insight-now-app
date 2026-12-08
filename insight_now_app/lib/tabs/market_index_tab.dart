@@ -4,19 +4,27 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../constants/ad_config.dart';
+import '../models/economic_calendar.dart';
 import '../models/market_index.dart';
 import '../screens/detail_screen.dart';
 import '../services/ad_service.dart';
 import '../services/api_service.dart';
 import '../services/background_music_controller.dart';
+import '../tabs/games_tab.dart';
+import '../tabs/gov_stats_tab.dart';
+import '../theme/app_theme.dart';
+import '../widgets/economic_calendar_card.dart';
 
-const Color backgroundColor = Color(0xFF0A192F);
-const Color cardColor = Color(0xFF172A45);
-const Color goldAccent = Color(0xFFD4AF37);
-const Color mintAccent = Color(0xFF4FD1C5);
-
+/// 홈(지수) 화면.
+///
+/// 위에서부터 시장 지수·코인 → 게임 바로가기 → 금융 캘린더 → (일일 레포트 /
+/// 기초 지식 / 정부 보고서) 순으로 **한 줄기 스크롤**에 놓습니다. 카드마다 높이를
+/// 스스로 정하고 겹쳐 그리지 않아, 캘린더가 다른 카드를 가리거나 걸치는 일이 없습니다.
 class MarketIndexTab extends StatefulWidget {
-  const MarketIndexTab({super.key});
+  const MarketIndexTab({super.key, this.onOpenGames});
+
+  /// 하단 탭의 게임 화면으로 바로 보내는 콜백(없으면 새 화면으로 엽니다).
+  final VoidCallback? onOpenGames;
 
   @override
   State<MarketIndexTab> createState() => _MarketIndexTabState();
@@ -84,6 +92,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
   late Future<List<MarketIndex>> _marketData;
   late Future<List<MarketIndex>> _cryptoData;
   late Future<List<dynamic>> _postsData;
+  late Future<EconomicCalendar> _calendarData;
   late TabController _tabController;
   late final AdService _adService;
 
@@ -100,7 +109,8 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     _marketData = ApiService.fetchMarketIndices();
     _cryptoData = ApiService.fetchMarketCrypto();
     _postsData = ApiService.fetchDailyReports();
-    _tabController = TabController(length: 2, vsync: this);
+    _calendarData = EconomicCalendar.load();
+    _tabController = TabController(length: 3, vsync: this);
     _adService = AdService();
     _adService.loadInterstitialAd(AdConfig.interstitialAdUnitId);
 
@@ -150,83 +160,272 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     _adService.loadInterstitialAd(AdConfig.interstitialAdUnitId);
   }
 
+  void _openGames() {
+    if (widget.onOpenGames != null) {
+      widget.onOpenGames!.call();
+      return;
+    }
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const GamesTab()));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: backgroundColor,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: Image.asset(
-              'assets/images/market_hero.png',
-              fit: BoxFit.cover,
-              alignment: Alignment.bottomCenter,
+      backgroundColor: AppColors.bg,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _buildTopBar(),
+            TabBar(
+              controller: _tabController,
+              dividerColor: AppColors.border,
+              tabs: const [
+                Tab(text: '일일 레포트'),
+                Tab(text: '기초 지식'),
+                Tab(text: '정부 보고서'),
+              ],
             ),
-          ),
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    backgroundColor.withValues(alpha: 0.70),
-                    backgroundColor.withValues(alpha: 0.38),
-                    backgroundColor.withValues(alpha: 0.84),
-                  ],
-                ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabController,
+                children: [
+                  _buildDailyReportTimeline(),
+                  _buildBasicKnowledge(),
+                  const GovStatsTab(embedded: true),
+                ],
               ),
             ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 18),
-              child: Column(
-                children: [
-                  _buildTickerStrip(
-                    title: '주요 지수',
-                    future: _marketData,
-                    controller: _scrollController,
-                    emptyText: '지수 데이터를 불러오는 중입니다.',
-                  ),
-                  const SizedBox(height: 6),
-                  _buildTickerStrip(
-                    title: '대표 코인',
-                    future: _cryptoData,
-                    controller: _cryptoScrollController,
-                    emptyText: '대표 코인 데이터를 불러오는 중입니다.',
-                    accent: mintAccent,
-                  ),
-                  const SizedBox(height: 12),
-                  _buildInsightHeader(),
-                  const SizedBox(height: 10),
-                  TabBar(
-                    controller: _tabController,
-                    labelColor: goldAccent,
-                    unselectedLabelColor: Colors.white54,
-                    indicatorColor: goldAccent,
-                    indicatorWeight: 3,
-                    labelStyle: const TextStyle(fontWeight: FontWeight.w800),
-                    tabs: const [
-                      Tab(text: '🗓️ 일일 레포트'),
-                      Tab(text: '💡 기초 지식'),
-                    ],
-                  ),
-                  Expanded(
-                    child: TabBarView(
-                      controller: _tabController,
-                      children: [
-                        _buildDailyReportTimeline(),
-                        _buildBasicKnowledge(),
-                      ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 홈 상단 공통 블록(지수·코인 → 게임 바로가기 → 금융 캘린더).
+  ///
+  /// 각 탭의 스크롤 목록 맨 앞에 들어가므로 카드끼리 겹치거나 잘릴 일이 없습니다.
+  Widget _homeHeader() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildTickerStrip(
+          title: '주요 지수',
+          future: _marketData,
+          controller: _scrollController,
+          emptyText: '지수 데이터를 불러오는 중입니다.',
+        ),
+        _buildTickerStrip(
+          title: '대표 코인',
+          future: _cryptoData,
+          controller: _cryptoScrollController,
+          emptyText: '대표 코인 데이터를 불러오는 중입니다.',
+          accent: AppColors.teal,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: _buildGameShortcut(),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: _buildCalendar(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTopBar() {
+    final now = DateTime.now();
+    const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      '인사이트나우',
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.ink,
+                        letterSpacing: -0.5,
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.primarySoft,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'PREMIUM',
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.primary,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${now.month}월 ${now.day}일 ${weekdays[now.weekday - 1]}요일 · 오늘의 시장과 일정',
+                  style: const TextStyle(fontSize: 11.5, color: AppColors.ink3),
+                ),
+              ],
+            ),
+          ),
+          Consumer<BackgroundMusicController>(
+            builder: (context, music, _) => IconButton(
+              tooltip: music.enabled ? '배경음 끄기' : '배경음 켜기',
+              onPressed: music.ready ? music.toggle : null,
+              icon: Icon(
+                music.enabled
+                    ? Icons.volume_up_rounded
+                    : Icons.volume_off_rounded,
+                color: music.enabled ? AppColors.primary : AppColors.ink3,
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  /// 게임으로 한 번에 들어가는 바로가기 카드.
+  Widget _buildGameShortcut() {
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(AppRadius.card),
+      child: InkWell(
+        key: const Key('home-game-shortcut'),
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        onTap: _openGames,
+        child: Ink(
+          padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF3B5BFF), Color(0xFF7C3AED)],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.primary.withValues(alpha: 0.24),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(
+                  Icons.sports_esports_rounded,
+                  color: Colors.white,
+                  size: 23,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '게임 아케이드',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      '캐릭터 아레나 · 미니게임 7종 바로 입장',
+                      style: TextStyle(
+                        color: Color(0xCCFFFFFF),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '입장',
+                      style: TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    SizedBox(width: 2),
+                    Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 14,
+                      color: AppColors.primary,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCalendar() {
+    return FutureBuilder<EconomicCalendar>(
+      future: _calendarData,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const SizedBox(
+            height: 120,
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              ),
+            ),
+          );
+        }
+        final calendar = snapshot.data ?? EconomicCalendar.empty;
+        return EconomicCalendarCard(calendar: calendar);
+      },
     );
   }
 
@@ -236,7 +435,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     final currentScroll = controller.offset;
     if (maxScroll <= 0) return;
     // 한 카드씩 부드럽게 이동해 카드 중간에서 캡처되거나 잘려 보이는 현상을 줄입니다.
-    const step = 135.0; // 카드 128 + 간격 7
+    const step = 148.0; // 카드 140 + 간격 8
     final next = currentScroll + step;
     if (next >= maxScroll - 16) {
       controller.jumpTo(16);
@@ -270,29 +469,45 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     required Future<List<MarketIndex>> future,
     required ScrollController controller,
     required String emptyText,
-    Color accent = goldAccent,
+    Color accent = AppColors.primary,
   }) {
     return SizedBox(
-      // 이름·가격·등락을 한 카드 안에 충분히 담아 하단 숫자가 잘리지 않게 합니다.
-      height: 70,
+      height: 96,
       child: FutureBuilder<List<MarketIndex>>(
         future: future,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator(color: goldAccent, strokeWidth: 2));
+            return const Center(
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            );
           }
           final items = snapshot.data ?? const <MarketIndex>[];
           if (items.isEmpty) {
-            return Center(child: Text(emptyText, style: const TextStyle(color: Colors.white70, fontSize: 12)));
+            return Center(
+              child: Text(
+                emptyText,
+                style: const TextStyle(color: AppColors.ink3, fontSize: 12),
+              ),
+            );
           }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(title, style: TextStyle(color: accent.withValues(alpha: 0.92), fontSize: 10, fontWeight: FontWeight.w800)),
+                padding: const EdgeInsets.fromLTRB(20, 6, 16, 6),
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
-              const SizedBox(height: 3),
               Expanded(
                 child: Listener(
                   onPointerUp: (_) => _resumeTicker(),
@@ -318,94 +533,65 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     );
   }
 
-  Widget _buildInsightHeader() {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0B1A2E).withValues(alpha: 0.78),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFF7DD3FC).withValues(alpha: 0.30),
-        ),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.auto_graph_rounded, color: mintAccent),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '프리미엄 마켓 인사이트',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
-                ),
-                SizedBox(height: 3),
-                Text(
-                  '최신 리포트와 꼭 알아야 할 투자 기초를 한곳에',
-                  style: TextStyle(fontSize: 12, color: Colors.white60),
-                ),
-              ],
-            ),
-          ),
-          Consumer<BackgroundMusicController>(
-            builder: (context, music, _) => IconButton(
-              tooltip: music.enabled ? '배경음 끄기' : '배경음 켜기',
-              onPressed: music.ready ? music.toggle : null,
-              icon: Icon(
-                music.enabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                color: music.enabled ? goldAccent : Colors.white54,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// 일일 레포트 탭.
+  ///
+  /// 목록을 불러오지 못하거나 비어 있어도 **홈 상단(지수·게임·캘린더)은 그대로**
+  /// 보이도록, 헤더를 목록의 첫 칸에 두고 상태 안내는 그 아래에 붙입니다.
   Widget _buildDailyReportTimeline() {
     return FutureBuilder<List<dynamic>>(
       future: _postsData,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: CircularProgressIndicator(color: goldAccent),
-          );
-        }
-        if (snapshot.hasError) {
-          return _buildRetryState('레포트를 불러오지 못했습니다. 다시 시도해 주세요.');
-        }
-
-        // /api/posts/는 공개 발행 레포트만 반환합니다. 카테고리 텍스트의
-        // 인코딩 차이로 기존 레포트가 숨겨지지 않도록 목록 전체를 표시합니다.
+        final loading = snapshot.connectionState == ConnectionState.waiting;
         final reports = List<dynamic>.from(snapshot.data ?? []);
         // 서버가 created_at 우선 최신순으로 정렬하며, 구버전 서버 응답에도 안전하도록
         // 날짜 필드가 있을 때만 클라이언트에서 한 번 더 정렬합니다.
         if (reports.any((item) => _hasPostDate(item))) {
           reports.sort((a, b) => _postDate(b).compareTo(_postDate(a)));
         }
-
-        if (reports.isEmpty) {
-          return _buildRetryState('발행된 일일 레포트가 없습니다.');
-        }
+        final hasError = snapshot.hasError;
+        final showStatus = !loading && (hasError || reports.isEmpty);
 
         return RefreshIndicator(
-          color: goldAccent,
-          backgroundColor: cardColor,
           onRefresh: _reloadPosts,
-          child: ListView.separated(
+          child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-            itemCount: reports.length,
-            separatorBuilder: (context, index) => const SizedBox(height: 2),
-            itemBuilder: (context, index) =>
-                _buildTimelineReport(reports[index]),
+            padding: const EdgeInsets.only(bottom: 28),
+            itemCount: 1 + (showStatus ? 1 : reports.length),
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _homeHeader(),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(20, 10, 20, 8),
+                      child: Text(
+                        '일일 브리핑',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.ink2,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }
+              if (showStatus) {
+                return _buildRetryState(
+                  loading
+                      ? '레포트를 불러오는 중입니다.'
+                      : hasError
+                      ? '레포트를 불러오지 못했습니다. 다시 시도해 주세요.'
+                      : '발행된 일일 레포트가 없습니다.',
+                  showRefresh: !loading,
+                );
+              }
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: _buildTimelineReport(reports[index - 1]),
+              );
+            },
           ),
         );
       },
@@ -416,155 +602,115 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     final date = _postDate(item);
     final postId = item['id']?.toString();
     final preview = (item['preview'] ?? item['summary'] ?? '').toString();
-    // 일일 브리핑은 리워드 포인트로 여는 유료 글입니다(서버가 가격·열람 여부를 계산).
     final isLocked = item['is_locked'] == true;
     final isUnlocked = item['is_unlocked'] == true;
     final pointCost = (item['point_cost'] as num?)?.toInt() ?? 0;
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: postId == null || postId.isEmpty
-              ? null
-              : () => _openReportDetail(postId),
-          child: Ink(
-            padding: const EdgeInsets.all(16),
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+      onTap: postId == null || postId.isEmpty
+          ? null
+          : () => _openReportDetail(postId),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 46,
+            padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
-              color: cardColor.withValues(alpha: 0.96),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: goldAccent.withValues(alpha: 0.22)),
+              color: AppColors.primarySoft,
+              borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
               children: [
-                Container(
-                  width: 52,
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                  decoration: BoxDecoration(
-                    color: goldAccent.withValues(alpha: 0.13),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: goldAccent.withValues(alpha: 0.30),
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      Text(
-                        '${date.month.toString().padLeft(2, '0')}.${date.day.toString().padLeft(2, '0')}',
-                        style: const TextStyle(
-                          color: Color(0xFFFFE08A),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${date.year}',
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 10,
-                        ),
-                      ),
-                    ],
+                Text(
+                  '${date.month.toString().padLeft(2, '0')}.${date.day.toString().padLeft(2, '0')}',
+                  style: const TextStyle(
+                    color: AppColors.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
-                const SizedBox(width: 13),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.auto_awesome_rounded,
-                            color: goldAccent,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 6),
-                          const Text(
-                            'DAILY MARKET NOTE',
-                            style: TextStyle(
-                              color: Color(0xFFFFE08A),
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (isLocked) _briefingPriceChip(pointCost),
-                          if (isUnlocked) _briefingOpenedChip(),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        (item['title'] ?? '제목 없음').toString(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 16,
-                          height: 1.34,
-                          color: Colors.white,
-                        ),
-                      ),
-                      if (preview.isNotEmpty) ...[
-                        const SizedBox(height: 7),
-                        Text(
-                          preview,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            height: 1.42,
-                            color: Colors.white60,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Padding(
-                  padding: const EdgeInsets.only(top: 20),
-                  child: Icon(
-                    isLocked
-                        ? Icons.lock_outline_rounded
-                        : Icons.arrow_forward_ios_rounded,
-                    color: isLocked ? goldAccent : Colors.white38,
-                    size: isLocked ? 16 : 14,
-                  ),
+                const SizedBox(height: 1),
+                Text(
+                  '${date.year}',
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 9.5),
                 ),
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _briefingPriceChip(int pointCost) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: goldAccent.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: goldAccent.withValues(alpha: 0.45)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.lock_rounded, color: goldAccent, size: 11),
-          const SizedBox(width: 3),
-          Text(
-            pointCost > 0 ? '${pointCost}P' : '포인트',
-            style: const TextStyle(
-              color: Color(0xFFFFE08A),
-              fontSize: 10,
-              fontWeight: FontWeight.w900,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: AppColors.primary,
+                      size: 14,
+                    ),
+                    const SizedBox(width: 4),
+                    const Expanded(
+                      child: Text(
+                        '데일리 마켓 노트',
+                        style: TextStyle(
+                          color: AppColors.ink3,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                    ),
+                    if (isLocked)
+                      AppPill(
+                        label: pointCost > 0 ? '${pointCost}P' : '포인트',
+                        color: AppColors.amber,
+                        icon: Icons.lock_rounded,
+                      ),
+                    if (isUnlocked)
+                      const AppPill(label: '열람 완료', color: AppColors.teal),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  (item['title'] ?? '제목 없음').toString(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                    height: 1.4,
+                    color: AppColors.ink,
+                  ),
+                ),
+                if (preview.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    preview,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: AppColors.ink2,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          Padding(
+            padding: const EdgeInsets.only(top: 22),
+            child: Icon(
+              isLocked
+                  ? Icons.lock_outline_rounded
+                  : Icons.arrow_forward_ios_rounded,
+              color: isLocked ? AppColors.amber : AppColors.inkDisabled,
+              size: isLocked ? 15 : 13,
             ),
           ),
         ],
@@ -572,89 +718,67 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     );
   }
 
-  Widget _briefingOpenedChip() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: mintAccent.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: mintAccent.withValues(alpha: 0.38)),
-      ),
-      child: const Text(
-        '열람 완료',
-        style: TextStyle(
-          color: mintAccent,
-          fontSize: 10,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-    );
-  }
-
   Widget _buildBasicKnowledge() {
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
-      itemCount: _knowledgeItems.length + 1,
+      padding: const EdgeInsets.only(bottom: 28),
+      itemCount: _knowledgeItems.length + 2,
       separatorBuilder: (context, index) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
-        if (index == 0) {
-          return Container(
-            padding: const EdgeInsets.all(15),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0B1A2E).withValues(alpha: 0.82),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: mintAccent.withValues(alpha: 0.25)),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.school_rounded, color: mintAccent),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '투자를 시작하기 전, 용어의 뜻과 해석 방법을 짧고 명확하게 익혀보세요.',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 12,
-                      height: 1.45,
+        if (index == 0) return _homeHeader();
+        if (index == 1) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: AppCard(
+              color: AppColors.tealSoft,
+              borderColor: AppColors.teal.withValues(alpha: 0.18),
+              shadow: false,
+              child: const Row(
+                children: [
+                  Icon(Icons.school_rounded, color: AppColors.teal, size: 20),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '투자를 시작하기 전, 용어의 뜻과 해석 방법을 짧고 명확하게 익혀보세요.',
+                      style: TextStyle(
+                        color: AppColors.ink2,
+                        fontSize: 12,
+                        height: 1.5,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           );
         }
 
-        final item = _knowledgeItems[index - 1];
-        return InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: () => _showKnowledgeDetail(item),
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cardColor.withValues(alpha: 0.96),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: mintAccent.withValues(alpha: 0.16)),
-            ),
+        final item = _knowledgeItems[index - 2];
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: AppCard(
+            padding: const EdgeInsets.all(14),
+            shadow: false,
+            onTap: () => _showKnowledgeDetail(item),
             child: Row(
               children: [
                 Container(
-                  width: 49,
-                  height: 49,
+                  width: 46,
+                  height: 46,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: mintAccent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(14),
+                    color: AppColors.tealSoft,
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
                     item['icon']!,
                     style: const TextStyle(
-                      color: Color(0xFF7DECE2),
+                      color: AppColors.teal,
                       fontSize: 12,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
                 ),
-                const SizedBox(width: 13),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -662,17 +786,17 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                       Text(
                         item['term']!,
                         style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
+                          color: AppColors.ink,
+                          fontSize: 15.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 3),
                       Text(
                         item['subtitle']!,
                         style: const TextStyle(
-                          color: Colors.white60,
-                          fontSize: 12,
+                          color: AppColors.ink3,
+                          fontSize: 11.5,
                         ),
                       ),
                     ],
@@ -680,7 +804,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                 ),
                 const Icon(
                   Icons.chevron_right_rounded,
-                  color: Color(0xFF8CA8C1),
+                  color: AppColors.inkDisabled,
                 ),
               ],
             ),
@@ -699,9 +823,10 @@ class _MarketIndexTabState extends State<MarketIndexTab>
         initialChildSize: 0.72,
         minChildSize: 0.45,
         maxChildSize: 0.92,
+        expand: false,
         builder: (context, scrollController) => Container(
           decoration: const BoxDecoration(
-            color: Color(0xFF10233B),
+            color: AppColors.surface,
             borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
           ),
           child: ListView(
@@ -713,7 +838,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                   width: 42,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white24,
+                    color: AppColors.borderStrong,
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -722,21 +847,21 @@ class _MarketIndexTabState extends State<MarketIndexTab>
               Text(
                 item['term']!,
                 style: const TextStyle(
-                  color: Color(0xFF7DECE2),
-                  fontSize: 28,
+                  color: AppColors.teal,
+                  fontSize: 26,
                   fontWeight: FontWeight.w900,
                 ),
               ),
               const SizedBox(height: 5),
               Text(
                 item['subtitle']!,
-                style: const TextStyle(color: Colors.white60, fontSize: 14),
+                style: const TextStyle(color: AppColors.ink2, fontSize: 13.5),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 22),
               _knowledgeSection('무엇인가요?', item['definition']!),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
               _knowledgeSection('계산식·확인 항목', item['formula']!, highlight: true),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
               _knowledgeSection('실전 해석 팁', item['tip']!),
             ],
           ),
@@ -753,14 +878,12 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: highlight
-            ? mintAccent.withValues(alpha: 0.10)
-            : Colors.white.withValues(alpha: 0.05),
+        color: highlight ? AppColors.tealSoft : AppColors.surfaceAlt,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: highlight
-              ? mintAccent.withValues(alpha: 0.28)
-              : Colors.white.withValues(alpha: 0.08),
+              ? AppColors.teal.withValues(alpha: 0.22)
+              : AppColors.border,
         ),
       ),
       child: Column(
@@ -768,19 +891,19 @@ class _MarketIndexTabState extends State<MarketIndexTab>
         children: [
           Text(
             title,
-            style: const TextStyle(
-              color: Color(0xFFFFE08A),
+            style: TextStyle(
+              color: highlight ? AppColors.teal : AppColors.ink3,
               fontWeight: FontWeight.w800,
-              fontSize: 14,
+              fontSize: 12.5,
             ),
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           Text(
             content,
             style: const TextStyle(
-              color: Colors.white,
+              color: AppColors.ink,
               height: 1.6,
-              fontSize: 15,
+              fontSize: 14.5,
             ),
           ),
         ],
@@ -788,31 +911,32 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     );
   }
 
-  Widget _buildRetryState(String message) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.article_outlined, color: Colors.white38, size: 42),
+  Widget _buildRetryState(String message, {bool showRefresh = true}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 30, 28, 30),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.article_outlined,
+            color: AppColors.inkDisabled,
+            size: 38,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppColors.ink2, height: 1.5),
+          ),
+          if (showRefresh) ...[
             const SizedBox(height: 12),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white60),
-            ),
-            const SizedBox(height: 12),
-            TextButton.icon(
+            OutlinedButton.icon(
               onPressed: _reloadPosts,
-              icon: const Icon(Icons.refresh_rounded, color: goldAccent),
-              label: const Text(
-                '새로고침',
-                style: TextStyle(color: Color(0xFFFFE08A)),
-              ),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('새로고침'),
             ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -833,43 +957,85 @@ class _MarketIndexTabState extends State<MarketIndexTab>
   Widget _buildMarketCard(
     MarketIndex item, {
     bool compact = false,
-    Color accent = goldAccent,
+    Color accent = AppColors.primary,
   }) {
     final selected = _selectedTicker == item.name;
-    final changeColor = item.isUp ? Colors.redAccent : Colors.blueAccent;
+    final changeColor = item.isUp ? AppColors.rose : AppColors.down;
     return GestureDetector(
       onTapDown: (_) => _pauseTicker(item.name),
       onTapUp: (_) => _resumeTicker(),
       onTapCancel: _resumeTicker,
       child: AnimatedScale(
         duration: const Duration(milliseconds: 140),
-        scale: selected ? 1.08 : 1,
+        scale: selected ? 1.04 : 1,
         child: Container(
-          width: compact ? 128 : 140,
-          margin: EdgeInsets.only(right: compact ? 7 : 15),
-          padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 12, vertical: compact ? 6 : 12),
+          width: compact ? 140 : 150,
+          margin: EdgeInsets.only(right: compact ? 8 : 15),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 11 : 12,
+            vertical: compact ? 8 : 12,
+          ),
           decoration: BoxDecoration(
-            color: selected ? cardColor.withValues(alpha: 1) : cardColor,
+            color: AppColors.surface,
             borderRadius: BorderRadius.circular(compact ? 13 : 20),
-            border: Border.all(color: (selected ? accent : goldAccent).withValues(alpha: selected ? 0.82 : 0.30)),
-            boxShadow: selected ? [BoxShadow(color: accent.withValues(alpha: 0.25), blurRadius: 12)] : null,
+            border: Border.all(
+              color: selected
+                  ? accent.withValues(alpha: 0.7)
+                  : AppColors.border,
+              width: selected ? 1.4 : 1,
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: AppColors.shadow,
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
+            ],
           ),
           child: compact
               ? Column(
                   mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
                         Text(item.nation, style: const TextStyle(fontSize: 10)),
                         const SizedBox(width: 4),
-                        Expanded(child: Text(item.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.white, fontSize: 10))),
+                        Expanded(
+                          child: Text(
+                            item.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.ink,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Row(
                       children: [
-                        Expanded(child: Text(item.value, overflow: TextOverflow.ellipsis, style: TextStyle(color: changeColor, fontWeight: FontWeight.w900, fontSize: 11))),
-                        Text(item.change, style: TextStyle(color: changeColor, fontSize: 9, fontWeight: FontWeight.w700)),
+                        Expanded(
+                          child: Text(
+                            item.value,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: changeColor,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          item.change,
+                          style: TextStyle(
+                            color: changeColor,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ],
                     ),
                   ],
@@ -877,11 +1043,32 @@ class _MarketIndexTabState extends State<MarketIndexTab>
               : Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Text(item.nation, style: const TextStyle(fontSize: 10, color: Colors.white54)),
-                    Text(item.name, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                    Text(
+                      item.nation,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: AppColors.ink3,
+                      ),
+                    ),
+                    Text(
+                      item.name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.ink,
+                      ),
+                    ),
                     const SizedBox(height: 5),
-                    Text(item.value, style: TextStyle(color: changeColor, fontWeight: FontWeight.bold)),
-                    Text(item.change, style: TextStyle(color: changeColor, fontSize: 11)),
+                    Text(
+                      item.value,
+                      style: TextStyle(
+                        color: changeColor,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      item.change,
+                      style: TextStyle(color: changeColor, fontSize: 11),
+                    ),
                   ],
                 ),
         ),

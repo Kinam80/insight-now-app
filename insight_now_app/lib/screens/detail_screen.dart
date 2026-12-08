@@ -1,14 +1,19 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../theme/app_theme.dart';
+import '../widgets/briefing_body.dart';
 import '../widgets/briefing_lock_card.dart';
 
+/// 브리핑·ETF 상세 화면.
+///
+/// 브리핑 본문은 [BriefingBody]가 섹션 카드로 나눠 그리고, 표는 칸이 잘리지 않게
+/// 행 단위 카드로 바꿔 보여 줍니다.
 class DetailScreen extends StatefulWidget {
   final Map<String, dynamic>? etfData;
   final String? ticker;
@@ -22,8 +27,6 @@ class DetailScreen extends StatefulWidget {
 }
 
 class _DetailScreenState extends State<DetailScreen> {
-  static const Color _mint = Color(0xFF7DECE2);
-
   Map<String, dynamic>? _data;
   bool _isLoading = true;
   bool _isUnlocking = false;
@@ -100,12 +103,9 @@ class _DetailScreenState extends State<DetailScreen> {
       final message = result.charged > 0
           ? '${result.charged}P를 사용해 브리핑을 열었습니다. 남은 포인트 ${result.balance}P'
           : '이미 연 브리핑입니다. 남은 포인트 ${result.balance}P';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor: const Color(0xFF1F3A5F),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
       return;
     }
 
@@ -119,29 +119,40 @@ class _DetailScreenState extends State<DetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isEtf = widget.etfData != null || widget.ticker != null;
+
     if (_isLoading) {
       return Scaffold(
         appBar: AppBar(title: const Text('상세 정보')),
-        body: const Center(child: CircularProgressIndicator()),
+        body: const Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(strokeWidth: 2.4),
+          ),
+        ),
       );
     }
 
     if (_data == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('상세 정보')),
-        backgroundColor: const Color(0xFF0A192F),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.error_outline, color: Colors.amber, size: 48),
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: AppColors.ink3,
+                  size: 44,
+                ),
                 const SizedBox(height: 12),
                 Text(
                   _errorMessage ?? '상세 정보를 불러오지 못했습니다.',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white70),
+                  style: const TextStyle(color: AppColors.ink2, height: 1.5),
                 ),
                 const SizedBox(height: 16),
                 OutlinedButton(
@@ -156,7 +167,6 @@ class _DetailScreenState extends State<DetailScreen> {
     }
 
     final data = _data!;
-    final isEtf = widget.etfData != null || widget.ticker != null;
     final name = data['name'] ?? '종목명 없음';
     final ticker = (data['ticker'] ?? widget.ticker ?? '')
         .toString()
@@ -170,145 +180,184 @@ class _DetailScreenState extends State<DetailScreen> {
     final isLocked = !isEtf && data['is_locked'] == true;
 
     return Scaffold(
-      appBar: AppBar(title: Text(isEtf ? '$name 상세' : '분석 상세')),
-      backgroundColor: const Color(0xFF0A192F),
+      appBar: AppBar(title: Text(isEtf ? '$name 상세' : '일일 브리핑')),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         child: isLocked
             ? _buildLockedContent(data)
             : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    isEtf ? name : (data['title'] ?? '제목 없음'),
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                  if (!isEtf && data['is_unlocked'] == true) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _mint.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: _mint.withValues(alpha: 0.4)),
-                      ),
-                      child: Text(
-                        (data['unlocked_by'] == 'premium')
-                            ? '프리미엄 열람'
-                            : '포인트 열람 완료',
-                        style: const TextStyle(
-                          color: _mint,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 20),
-                  const Divider(color: Colors.white24),
-                  const SizedBox(height: 20),
                   if (isEtf)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ticker,
-                          style: const TextStyle(
-                            color: Color(0xFF7DECE2),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.6,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '현재가: ${_formatEtfPrice(price, ticker)}',
-                          style: const TextStyle(
-                            fontSize: 18,
-                            color: Colors.greenAccent,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          weight == null || weight == 0
-                              ? 'Yahoo Finance 자동 동기화 종목'
-                              : '포트폴리오 비중: $weight%',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            color: Colors.white70,
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        const Text(
-                          'ETF 상세 설명',
-                          style: TextStyle(
-                            color: Color(0xFFFFD166),
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        MarkdownBody(
-                          data: description,
-                          styleSheet: _darkMarkdownStyleSheet(),
-                        ),
-                      ],
+                    _buildEtfHeader(
+                      name: name.toString(),
+                      ticker: ticker,
+                      price: price,
+                      weight: weight,
+                      description: description,
                     )
                   else
-                    MarkdownBody(
-                      data: data['content'] ?? '내용이 준비되지 않았습니다.',
-                      styleSheet: _darkMarkdownStyleSheet(),
+                    _buildReportHeader(data),
+                  const SizedBox(height: 4),
+                  if (isEtf)
+                    BriefingBody(markdown: description)
+                  else
+                    BriefingBody(
+                      markdown:
+                          (data['content'] ?? '').toString().trim().isEmpty
+                          ? '내용이 준비되지 않았습니다.'
+                          : data['content'].toString(),
                     ),
+                  const SizedBox(height: 6),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      '본 브리핑은 정보 제공 목적이며, 특정 종목의 매수·매도나 수익을 보장하지 않습니다.',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: AppColors.inkDisabled,
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
                 ],
               ),
       ),
     );
   }
 
-  MarkdownStyleSheet _darkMarkdownStyleSheet() {
-    const body = TextStyle(fontSize: 16, height: 1.65, color: Colors.white);
-    return MarkdownStyleSheet(
-      p: body,
-      h1: const TextStyle(
-        fontSize: 23,
-        height: 1.35,
-        color: Color(0xFFFFD166),
-        fontWeight: FontWeight.w800,
+  /// 브리핑 머리말 — 제목·발행일·열람 상태를 한 카드에 담습니다.
+  Widget _buildReportHeader(Map<String, dynamic> data) {
+    final title = (data['title'] ?? '제목 없음').toString();
+    final published = _publishedLabel(data);
+    final isUnlocked = data['is_unlocked'] == true;
+    final category = (data['category'] ?? '레포트').toString();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: AppColors.border),
+        boxShadow: const [
+          BoxShadow(
+            color: AppColors.shadow,
+            blurRadius: 16,
+            offset: Offset(0, 6),
+          ),
+        ],
       ),
-      h2: const TextStyle(
-        fontSize: 20,
-        height: 1.4,
-        color: Color(0xFF7DECE2),
-        fontWeight: FontWeight.w800,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const AppPill(
+                label: 'DAILY MARKET NOTE',
+                color: AppColors.primary,
+                icon: Icons.auto_awesome_rounded,
+              ),
+              const Spacer(),
+              if (isUnlocked)
+                AppPill(
+                  label: (data['unlocked_by'] == 'premium')
+                      ? '프리미엄 열람'
+                      : '포인트 열람 완료',
+                  color: AppColors.teal,
+                  icon: Icons.check_circle_rounded,
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.w900,
+              color: AppColors.ink,
+              height: 1.36,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Icon(
+                Icons.schedule_rounded,
+                size: 13,
+                color: AppColors.ink3,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                published.isEmpty ? category : '$published · $category',
+                style: const TextStyle(fontSize: 11.5, color: AppColors.ink3),
+              ),
+            ],
+          ),
+        ],
       ),
-      h3: const TextStyle(
-        fontSize: 18,
-        height: 1.45,
-        color: Colors.white,
-        fontWeight: FontWeight.w700,
-      ),
-      h4: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-      h5: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-      h6: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w700),
-      strong: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-      em: const TextStyle(color: Color(0xFFB8C7DB)),
-      listBullet: const TextStyle(color: Color(0xFFFFD166)),
-      blockquote: const TextStyle(color: Color(0xFFB8C7DB), height: 1.6),
-      tableHead: const TextStyle(
-        color: Color(0xFFFFD166),
-        fontWeight: FontWeight.w800,
-      ),
-      tableBody: const TextStyle(color: Colors.white),
-      tableBorder: TableBorder.all(color: const Color(0xFF6E819C)),
     );
+  }
+
+  Widget _buildEtfHeader({
+    required String name,
+    required String ticker,
+    required dynamic price,
+    required dynamic weight,
+    required String description,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppPill(label: ticker, color: AppColors.teal),
+          const SizedBox(height: 10),
+          Text(
+            name,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
+              color: AppColors.ink,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '현재가: ${_formatEtfPrice(price, ticker)}',
+            style: const TextStyle(
+              fontSize: 17,
+              color: AppColors.ink,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            weight == null || weight == 0
+                ? 'Yahoo Finance 자동 동기화 종목'
+                : '포트폴리오 비중: $weight%',
+            style: const TextStyle(fontSize: 12.5, color: AppColors.ink3),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _publishedLabel(Map<String, dynamic> data) {
+    final raw = data['published_at'] ?? data['created_at'];
+    final parsed = DateTime.tryParse(raw?.toString() ?? '');
+    if (parsed == null) return '';
+    final local = parsed.toLocal();
+    final hour = local.hour.toString().padLeft(2, '0');
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '${local.year}.${local.month.toString().padLeft(2, '0')}.${local.day.toString().padLeft(2, '0')} $hour:$minute 발행';
   }
 
   String _formatEtfPrice(dynamic rawPrice, String ticker) {
@@ -338,8 +387,7 @@ class _DetailScreenState extends State<DetailScreen> {
   Widget _buildLockedContent(Map<String, dynamic> data) {
     final isBriefing = data['access_type'] == 'points';
     final teaser = (data['teaser'] ?? data['preview'] ?? '').toString().trim();
-    final message = (data['message'] ?? '이 콘텐츠는 권한 확인 후 볼 수 있습니다.')
-        .toString();
+    final message = (data['message'] ?? '이 콘텐츠는 권한 확인 후 볼 수 있습니다.').toString();
 
     return BriefingLockCard(
       title: (data['title'] ?? '구독 전용 콘텐츠').toString(),

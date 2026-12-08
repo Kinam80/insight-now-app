@@ -9,12 +9,13 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../models/legal_notice.dart';
 import '../services/legal_service.dart';
+import '../theme/app_theme.dart';
 
-const Color _bg = Color(0xFF081426);
-const Color _surface = Color(0xFF11223A);
-const Color _mint = Color(0xFF4FD1C5);
-const Color _gold = Color(0xFFFFD166);
-const Color _sky = Color(0xFF7DD3FC);
+const Color _bg = AppColors.bg;
+const Color _surface = AppColors.surface;
+const Color _mint = AppColors.teal;
+const Color _gold = AppColors.amber;
+const Color _sky = AppColors.sky;
 
 class LegalInfoScreen extends StatefulWidget {
   const LegalInfoScreen({
@@ -70,7 +71,8 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
   Future<void> _load() async {
     setState(() => _loading = true);
     final notices = widget.notices ?? await LegalService.loadNotices();
-    final disclosure = widget.disclosure ?? await LegalService.loadProbability();
+    final disclosure =
+        widget.disclosure ?? await LegalService.loadProbability();
     if (!mounted) return;
     setState(() {
       _notices = notices;
@@ -87,7 +89,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
       backgroundColor: _bg,
       appBar: AppBar(
         backgroundColor: _bg,
-        foregroundColor: Colors.white,
+        foregroundColor: AppColors.ink,
         elevation: 0,
         title: const Text(
           '법적 고지 · 확률 공시',
@@ -98,14 +100,18 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
           isScrollable: true,
           indicatorColor: _mint,
           labelColor: _mint,
-          unselectedLabelColor: Colors.white54,
-          labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+          unselectedLabelColor: AppColors.ink3,
+          labelStyle: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
           tabs: _tabLabels.map((label) => Tab(text: label)).toList(),
         ),
       ),
       body: Column(
         children: [
-          if (_loading) const LinearProgressIndicator(color: _mint, minHeight: 2),
+          if (_loading)
+            const LinearProgressIndicator(color: _mint, minHeight: 2),
           Expanded(
             child: TabBarView(
               controller: _tabs,
@@ -126,7 +132,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
   // 공통 카드
   // ---------------------------------------------------------------------
 
-  Widget _card({required Widget child, Color border = Colors.white12}) {
+  Widget _card({required Widget child, Color border = AppColors.border}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
@@ -145,7 +151,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
       child: Text(
         title,
         style: const TextStyle(
-          color: Color(0xFF8CA8C1),
+          color: AppColors.ink2,
           fontSize: 12,
           fontWeight: FontWeight.w800,
         ),
@@ -172,7 +178,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                       ? '약관 ${_notices.version} 시행'
                       : _notices.versionLabel,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontWeight: FontWeight.w800,
                     fontSize: 13,
                   ),
@@ -182,7 +188,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                   _online
                       ? '서버에서 최신 고지를 불러왔습니다.'
                       : '오프라인 기본 고지입니다. 연결되면 최신 문구로 갱신됩니다.',
-                  style: const TextStyle(color: Colors.white54, fontSize: 11),
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 11),
                 ),
               ],
             ),
@@ -205,7 +211,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
         decoration: BoxDecoration(
           color: _surface,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white10),
+          border: Border.all(color: AppColors.border),
         ),
         child: Row(
           children: [
@@ -230,7 +236,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                   Text(
                     doc.title,
                     style: const TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w800,
                       fontSize: 13,
                     ),
@@ -241,7 +247,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: Colors.white54,
+                      color: AppColors.ink3,
                       fontSize: 11,
                       height: 1.35,
                     ),
@@ -249,7 +255,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: Colors.white38),
+            const Icon(Icons.chevron_right_rounded, color: AppColors.ink3),
           ],
         ),
       ),
@@ -294,7 +300,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                 '만 14세 미만은 가입할 수 없습니다. 유료 콘텐츠 결제 전에는 결제 화면에서 '
                 '환불 조건을 확인하실 수 있습니다.',
                 style: TextStyle(
-                  color: Colors.white70,
+                  color: AppColors.ink2,
                   fontSize: 12,
                   height: 1.5,
                 ),
@@ -328,7 +334,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                   Text(
                     '금융투자 면책 고지',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w900,
                       fontSize: 15,
                     ),
@@ -354,7 +360,11 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
           child: MarkdownBody(
             data: body,
             styleSheet: MarkdownStyleSheet(
-              p: const TextStyle(color: Colors.white70, height: 1.65, fontSize: 12),
+              p: const TextStyle(
+                color: AppColors.ink2,
+                height: 1.65,
+                fontSize: 12,
+              ),
               h1: const TextStyle(
                 color: _sky,
                 fontSize: 16,
@@ -366,7 +376,10 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                 fontWeight: FontWeight.w700,
               ),
               listBullet: const TextStyle(color: _mint),
-              strong: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+              strong: const TextStyle(
+                color: AppColors.ink,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ),
@@ -396,7 +409,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
               Text(
                 label,
                 style: const TextStyle(
-                  color: Colors.white,
+                  color: AppColors.ink,
                   fontWeight: FontWeight.w900,
                   fontSize: 14,
                 ),
@@ -432,7 +445,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
             Text(
               notice,
               style: const TextStyle(
-                color: Colors.white60,
+                color: AppColors.ink2,
                 fontSize: 11,
                 height: 1.5,
               ),
@@ -450,7 +463,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
         Text(
           title,
           style: const TextStyle(
-            color: Color(0xFF8CA8C1),
+            color: AppColors.ink2,
             fontSize: 10,
             fontWeight: FontWeight.w800,
           ),
@@ -458,7 +471,11 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
         const SizedBox(height: 3),
         Text(
           items.join(' · '),
-          style: const TextStyle(color: Colors.white70, fontSize: 11, height: 1.45),
+          style: const TextStyle(
+            color: AppColors.ink2,
+            fontSize: 11,
+            height: 1.45,
+          ),
         ),
       ],
     );
@@ -472,14 +489,14 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
         _currencyCard('reward_points', _mint, Icons.savings_rounded),
         _currencyCard('game_chips', _gold, Icons.casino_rounded),
         _card(
-          border: Colors.white10,
+          border: AppColors.border,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: const [
               Text(
                 '두 재화는 서로 바꿀 수 없습니다',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: AppColors.ink,
                   fontWeight: FontWeight.w900,
                   fontSize: 13,
                 ),
@@ -489,7 +506,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                 '게임 칩은 리워드 포인트·기프티콘·현금으로 바꿀 수 없고, 리워드 포인트로 게임 칩을 '
                 '살 수 없습니다. 아케이드 재화는 유료로 판매하지 않습니다.',
                 style: TextStyle(
-                  color: Colors.white60,
+                  color: AppColors.ink2,
                   fontSize: 11,
                   height: 1.5,
                 ),
@@ -522,7 +539,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                   Text(
                     '확률형 게임 배당·환수율 공시',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: AppColors.ink,
                       fontWeight: FontWeight.w900,
                       fontSize: 14,
                     ),
@@ -535,7 +552,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                     ? '아케이드 게임은 오락 목적의 시뮬레이션이며 게임 칩에는 금전적 가치가 없습니다.'
                     : _disclosure.playNotice,
                 style: const TextStyle(
-                  color: Colors.white70,
+                  color: AppColors.ink2,
                   fontSize: 11,
                   height: 1.5,
                 ),
@@ -545,7 +562,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                 Text(
                   _disclosure.rtpNote,
                   style: const TextStyle(
-                    color: Colors.white38,
+                    color: AppColors.ink3,
                     fontSize: 10,
                     height: 1.45,
                   ),
@@ -559,7 +576,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
         const Center(
           child: Text(
             '배당표와 확률은 실제 정산 로직과 같은 값입니다.',
-            style: TextStyle(color: Color(0xFF7189A1), fontSize: 10),
+            style: TextStyle(color: AppColors.ink3, fontSize: 10),
           ),
         ),
       ],
@@ -584,7 +601,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
                 child: Text(
                   game.name.isEmpty ? game.id : game.name,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontWeight: FontWeight.w900,
                     fontSize: 13,
                   ),
@@ -614,7 +631,7 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
             Text(
               game.notice,
               style: const TextStyle(
-                color: Colors.white60,
+                color: AppColors.ink2,
                 fontSize: 11,
                 height: 1.45,
               ),
@@ -624,14 +641,22 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
             const SizedBox(height: 7),
             Text(
               probabilities.join(' · '),
-              style: const TextStyle(color: Colors.white38, fontSize: 10, height: 1.4),
+              style: const TextStyle(
+                color: AppColors.ink3,
+                fontSize: 10,
+                height: 1.4,
+              ),
             ),
           ],
           if (paytableText.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
               paytableText,
-              style: const TextStyle(color: Color(0xFF8CA8C1), fontSize: 10, height: 1.4),
+              style: const TextStyle(
+                color: AppColors.ink2,
+                fontSize: 10,
+                height: 1.4,
+              ),
             ),
           ],
           if (game.maxWager != null) ...[
@@ -640,8 +665,8 @@ class _LegalInfoScreenState extends State<LegalInfoScreen>
               game.allIn || game.maxByBalance
                   ? '1회 베팅: 최소 ${game.minWager ?? 1}칩 ~ 보유 칩 전액(올인)'
                   : '1회 최대 베팅 ${game.maxWager} 칩'
-                    '${game.minWager != null ? ' · 최소 ${game.minWager} 칩' : ''}',
-              style: const TextStyle(color: Colors.white38, fontSize: 10),
+                        '${game.minWager != null ? ' · 최소 ${game.minWager} 칩' : ''}',
+              style: const TextStyle(color: AppColors.ink3, fontSize: 10),
             ),
           ],
         ],
@@ -691,7 +716,7 @@ class _LegalDocumentScreenState extends State<LegalDocumentScreen> {
       backgroundColor: _bg,
       appBar: AppBar(
         backgroundColor: _bg,
-        foregroundColor: Colors.white,
+        foregroundColor: AppColors.ink,
         elevation: 0,
         title: Text(
           doc?.title ?? '법적 고지',
@@ -706,19 +731,19 @@ class _LegalDocumentScreenState extends State<LegalDocumentScreen> {
                 if (doc == null)
                   const Text(
                     '문서를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
-                    style: TextStyle(color: Colors.white70),
+                    style: TextStyle(color: AppColors.ink2),
                   )
                 else ...[
                   Text(
                     '시행일 ${doc.effectiveDate} · ${doc.version}',
-                    style: const TextStyle(color: Colors.white38, fontSize: 11),
+                    style: const TextStyle(color: AppColors.ink3, fontSize: 11),
                   ),
                   const SizedBox(height: 14),
                   MarkdownBody(
                     data: doc.body,
                     styleSheet: MarkdownStyleSheet(
                       p: const TextStyle(
-                        color: Colors.white70,
+                        color: AppColors.ink2,
                         height: 1.7,
                         fontSize: 12.5,
                       ),
@@ -734,11 +759,11 @@ class _LegalDocumentScreenState extends State<LegalDocumentScreen> {
                       ),
                       listBullet: const TextStyle(color: _mint),
                       strong: const TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontWeight: FontWeight.w800,
                       ),
                       tableBody: const TextStyle(
-                        color: Colors.white70,
+                        color: AppColors.ink2,
                         fontSize: 11,
                       ),
                     ),

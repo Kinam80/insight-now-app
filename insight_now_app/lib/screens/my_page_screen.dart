@@ -12,6 +12,7 @@ import '../services/api_http.dart';
 import '../services/background_music_controller.dart';
 import '../services/session.dart';
 import '../tabs/settings_tab.dart';
+import '../theme/app_theme.dart';
 
 class MyPageScreen extends StatefulWidget {
   const MyPageScreen({super.key});
@@ -20,11 +21,12 @@ class MyPageScreen extends StatefulWidget {
   State<MyPageScreen> createState() => _MyPageScreenState();
 }
 
-class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver {
-  static const _background = Color(0xFF071221);
-  static const _surface = Color(0xFF10233B);
-  static const _gold = Color(0xFFF6C85F);
-  static const _mint = Color(0xFF4FD1C5);
+class _MyPageScreenState extends State<MyPageScreen>
+    with WidgetsBindingObserver {
+  static const _background = AppColors.bg;
+  static const _surface = AppColors.surface;
+  static const _gold = AppColors.amber;
+  static const _mint = AppColors.teal;
 
   _ProfileData _profile = const _ProfileData.empty();
   bool _loading = true;
@@ -86,13 +88,12 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
     setState(() => _loading = true);
     try {
       final preferences = await SharedPreferences.getInstance();
-      final savedNickname = preferences.getString('moneytalk_nickname') ?? '투자러';
-      final response = await ApiHttp
-          .get(
-            Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
-            headers: Session.headers(),
-          )
-          .timeout(const Duration(seconds: 15));
+      final savedNickname =
+          preferences.getString('moneytalk_nickname') ?? '투자러';
+      final response = await ApiHttp.get(
+        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/me'),
+        headers: Session.headers(),
+      ).timeout(const Duration(seconds: 15));
       if (response.statusCode == 401) {
         // 저장된 세션이 이미 끝났습니다. 게스트로 돌아가 로그인 안내를 보여 줍니다.
         await auth.handleUnauthorized();
@@ -113,9 +114,9 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
   }
 
   Future<void> _openLogin() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-    );
+    await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
   }
 
   @override
@@ -132,20 +133,23 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
         elevation: 0,
         title: Text(
           loggedIn ? '내 투자 프로필' : '내 정보',
-          style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.white),
+          style: const TextStyle(
+            fontWeight: FontWeight.w800,
+            color: AppColors.ink,
+          ),
         ),
         actions: [
           IconButton(
             tooltip: musicOn ? '배경음 끄기' : '배경음 켜기',
             icon: Icon(
               musicOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-              color: musicOn ? _gold : Colors.white54,
+              color: musicOn ? _gold : AppColors.ink3,
             ),
             onPressed: musicReady ? music!.toggle : null,
           ),
           IconButton(
             tooltip: '환경설정',
-            icon: const Icon(Icons.settings_rounded, color: Colors.white70),
+            icon: const Icon(Icons.settings_rounded, color: AppColors.ink2),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const SettingsTab()),
@@ -189,7 +193,8 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                 title: '로그아웃',
                 subtitle: '이 기기에서 안전하게 로그아웃합니다.',
                 color: Colors.redAccent,
-                onTap: () => Provider.of<AuthProvider>(context, listen: false).logout(),
+                onTap: () =>
+                    Provider.of<AuthProvider>(context, listen: false).logout(),
               )
             else
               _actionTile(
@@ -215,7 +220,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF1A3552), Color(0xFF10233B)],
+          colors: [AppColors.surface, AppColors.surface],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -238,13 +243,16 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                     color: _gold.withValues(alpha: 0.16),
                     border: Border.all(color: _gold.withValues(alpha: 0.62)),
                   ),
-                  child: Text(_profile.badge, style: const TextStyle(fontSize: 34)),
+                  child: Text(
+                    _profile.badge,
+                    style: const TextStyle(fontSize: 34),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Text(
                   _profile.nickname,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: AppColors.ink,
                     fontSize: 21,
                     fontWeight: FontWeight.w900,
                   ),
@@ -253,7 +261,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                 Text(
                   'Lv. ${_profile.level}  ·  ${_profile.title}',
                   style: const TextStyle(
-                    color: Color(0xFFFFE08A),
+                    color: AppColors.amber,
                     fontSize: 14,
                     fontWeight: FontWeight.w800,
                   ),
@@ -265,7 +273,10 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                     const SizedBox(width: 8),
                     const Text(
                       '머니 포인트',
-                      style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700),
+                      style: TextStyle(
+                        color: AppColors.ink2,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const Spacer(),
                     Text(
@@ -285,7 +296,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                     child: LinearProgressIndicator(
                       value: progress,
                       minHeight: 8,
-                      backgroundColor: Colors.white.withValues(alpha: 0.12),
+                      backgroundColor: AppColors.ink.withValues(alpha: 0.12),
                       color: _gold,
                     ),
                   ),
@@ -294,7 +305,10 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                     alignment: Alignment.centerLeft,
                     child: Text(
                       '다음 계급까지 ${math.max(nextPoints - _profile.points, 0)} P',
-                      style: const TextStyle(color: Colors.white60, fontSize: 12),
+                      style: const TextStyle(
+                        color: AppColors.ink2,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ],
@@ -309,7 +323,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF1A3552), Color(0xFF10233B)],
+          colors: [AppColors.surface, AppColors.surface],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -340,7 +354,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                     Text(
                       '로그인이 필요합니다',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: AppColors.ink,
                         fontSize: 18,
                         fontWeight: FontWeight.w900,
                       ),
@@ -348,7 +362,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                     SizedBox(height: 4),
                     Text(
                       '지금은 게스트로 둘러보는 중입니다.',
-                      style: TextStyle(color: Color(0xFFB4C8DC), fontSize: 12),
+                      style: TextStyle(color: AppColors.ink2, fontSize: 12),
                     ),
                   ],
                 ),
@@ -358,7 +372,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
           const SizedBox(height: 14),
           const Text(
             '머니 포인트·게임 칩·내 계정 정보는 로그인한 뒤에 볼 수 있습니다.',
-            style: TextStyle(color: Colors.white60, fontSize: 12, height: 1.45),
+            style: TextStyle(color: AppColors.ink2, fontSize: 12, height: 1.45),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -366,8 +380,8 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
             child: FilledButton.icon(
               onPressed: _openLogin,
               style: FilledButton.styleFrom(
-                backgroundColor: _gold,
-                foregroundColor: const Color(0xFF10233B),
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
@@ -394,7 +408,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
       decoration: BoxDecoration(
         color: _surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+        border: Border.all(color: AppColors.ink.withValues(alpha: 0.09)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -405,9 +419,22 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: AppColors.ink,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
                 const SizedBox(height: 5),
-                Text(body, style: const TextStyle(color: Colors.white60, fontSize: 12, height: 1.45)),
+                Text(
+                  body,
+                  style: const TextStyle(
+                    color: AppColors.ink2,
+                    fontSize: 12,
+                    height: 1.45,
+                  ),
+                ),
               ],
             ),
           ),
@@ -437,7 +464,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
     required String title,
     required String subtitle,
     Widget? trailing,
-    Color color = Colors.white,
+    Color color = AppColors.ink,
     VoidCallback? onTap,
   }) {
     return Material(
@@ -450,7 +477,7 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
           decoration: BoxDecoration(
             color: _surface,
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+            border: Border.all(color: AppColors.ink.withValues(alpha: 0.09)),
           ),
           child: Row(
             children: [
@@ -469,13 +496,29 @@ class _MyPageScreenState extends State<MyPageScreen> with WidgetsBindingObserver
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: AppColors.ink,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                     const SizedBox(height: 4),
-                    Text(subtitle, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        color: AppColors.ink2,
+                        fontSize: 12,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              trailing ?? const Icon(Icons.chevron_right_rounded, color: Colors.white38),
+              trailing ??
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppColors.ink3,
+                  ),
             ],
           ),
         ),
@@ -495,12 +538,12 @@ class _ProfileData {
   });
 
   const _ProfileData.empty()
-      : nickname = '투자러',
-        points = 0,
-        level = 1,
-        title = '새싹 개미',
-        badge = '🌱',
-        nextLevelPoints = 60;
+    : nickname = '투자러',
+      points = 0,
+      level = 1,
+      title = '새싹 개미',
+      badge = '🌱',
+      nextLevelPoints = 60;
 
   final String nickname;
   final int points;
