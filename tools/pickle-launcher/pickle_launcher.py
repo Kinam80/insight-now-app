@@ -84,9 +84,12 @@
 - 하단 로그 헤더에 [📋 작업 로그] + 서버마다 [● 이름 :포트] 칩이 생깁니다.
 - 서버마다 500줄 링버퍼를 따로 두어 탭을 바꾸면 그 서버 로그만 보입니다 (작업 로그와 섞이지 않음).
 
-공유용 APK · 텔레그램 (v1.6.4)
+공유용 APK · 텔레그램 (v1.6.4 · v1.6.10)
 - USB 폰 없이 [📦 공유용 APK 만들기] 로 빌드해 바꿍화면·지정 폴더에 프로젝트명_YYYYMMDD_HHMM.apk 로 복사합니다.
-- 설정에 텔레그램 봇 토큰·채팅 ID 를 넣어 두면 sendDocument 로 APK 를 보냅니다 (50MB 제한).
+- v1.6.10 — **봇 토큰만** 넣어 두면 getUpdates 로 내 대화방(chat_id)을 찾아 저장하고 sendDocument 로 APK 를 보냅니다 (50MB 제한).
+  설정은 `config.json` 과 `%USERPROFILE%\\.pickle-launcher\\telegram.json` 에 같은 키(telegram_bot_token·telegram_chat_id)로 둘 다 씁니다.
+- 폰 리모콘(v8765)에도 [✈️ 텔레그램]·[🌐 외부 터널] 카드와 프로젝트별 [📦 공유 APK]·[🔁 런처 다시 시작] 이 있어
+  회사·밖에서 폰만으로 업데이트 → 토큰 → APK 텔레그램 수신까지 끝낼 수 있습니다 (v1.6.10).
 
 멀티 서버 · 병렬 작업 (v1.4.0)
 - 전역 '작업 중' 잠금을 없앴습니다. 프로젝트(작업 폴더)마다 따로 세므로
@@ -106,6 +109,8 @@
         (파이썬을 PATH → py 런처 → 표준 설치 경로 순서로 스스로 찾아 띄웁니다)
     python pickle_launcher.py --self-test   (화면 없이 환경만 점검)
     python pickle_launcher.py --tunnel-info (터널 토큰·cloudflared 위치 확인)
+    python pickle_launcher.py --telegram-info (텔레그램 토큰·chat_id 확인 — 토큰은 가려서)
+    python pickle_launcher.py --telegram-find-chat (봇 토큰만으로 chat_id 를 찾아 저장)
     python pickle_launcher.py --version
 """
 
@@ -137,10 +142,10 @@ from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 APP_NAME = "피클 원클릭 설치·실행기"
-APP_VERSION = "1.6.9"
+APP_VERSION = "1.6.10"
 CONFIG_APP_DIR = "PickleLauncher"
 DEFAULT_SYNC_BRANCH = "main"
 BACKEND_DEFAULT_PORT = 8000  # 로컬 백엔드 서버(FastAPI·uvicorn) 기본 포트 (v1.6.4)
@@ -375,9 +380,10 @@ DEFAULT_CONFIG: dict[str, object] = {
     "office_poll_interval_sec": 30,  # 확인 주기 (초)
     # 공유용 APK 내보내기 (v1.6.4) — USB 없이 바탕화면·지정 폴더로 복사, 원하면 텔레그램 전송
     "apk_export_dir": "",  # 비우면 바탕화면 (Desktop)
-    "apk_export_telegram": False,  # 만든 APK 를 텔레그램으로도 보내기
-    "telegram_bot_token": "",  # BotFather 가 준 봇 토큰
-    "telegram_chat_id": "",  # 받을 사람·방의 chat id
+    # v1.6.10 — 봇 토큰만 있으면 chat_id 는 getUpdates 로 스스로 찾아 채운다
+    "apk_export_telegram": True,  # 만든 APK 를 텔레그램으로도 보내기 (토큰이 있으면 자동)
+    "telegram_bot_token": "",  # BotFather 가 준 봇 토큰 (telegram.json 과 같은 키)
+    "telegram_chat_id": "",  # 받을 사람·방의 chat id (비우면 자동으로 찾는다)
     # 백엔드 방화벽 자동 허용 (v1.6.5) — [🖥️ PC 서버 켜기] 때 TCP 포트 인바운드 규칙을 확인·추가
     "auto_firewall": True,
 }
@@ -1411,6 +1417,372 @@ def telegram_configured(token: object = "", chat_id: object = "") -> bool:
     return bool(str(token or "").strip() and str(chat_id or "").strip())
 
 
+# ── 텔레그램 Chat ID 자동 찾기 · 외부 설정 파일 (v1.6.10) ────────
+#
+#   BotFather 가 준 **봇 토큰만** 넣으면, 런처가 getUpdates 로 그 봇과
+#   대화한 방(내 텔레그램)의 chat_id 를 스스로 찾아 저장합니다.
+#   일반 사용자는 자기 chat_id 숫자를 모르므로 [📦 공유용 APK 만들기] 만
+#   누르면 텔레그램으로 APK 가 오게 하려는 것입니다.
+#
+#   설정은 **두 곳**에 같은 JSON 키로 둔다 (외부 .bat 이 바로 쓸 수 있게 고정 경로):
+#     (우선) %USERPROFILE%\.pickle-launcher\telegram.json
+#              (그 밖의 OS: ~/.pickle-launcher/telegram.json,
+#               환경변수 PICKLE_LAUNCHER_TELEGRAM 로 경로 변경)
+#     (기존) %APPDATA%\PickleLauncher\config.json   ← 예전부터 쓰던 키 그대로
+#   두 파일의 키 이름은 같다: "telegram_bot_token", "telegram_chat_id"
+#   ("bot_token"/"token", "chat_id" 도 읽어 준다. 값이 있는 파일이 이긴다.)
+#
+#   토큰은 코드·깃허브·로그·화면 캡처에 남기지 않는다 (공개 저장소!).
+# ──────────────────────────────────────────────────────────
+
+TELEGRAM_SETTINGS_FILENAME = "telegram.json"
+TELEGRAM_UPDATES_LIMIT = 100  # getUpdates 한 번에 받을 최대 개수
+TELEGRAM_LOOKUP_TIMEOUT = 20.0  # chat_id 찾기 요청 제한 시간 (초)
+TELEGRAM_START_HINT = "텔레그램에서 봇에게 /start 를 한 번 보낸 뒤 다시 시도해 주세요."
+TELEGRAM_CHAT_MESSAGE_KEYS = (
+    "message",
+    "edited_message",
+    "business_message",
+    "channel_post",
+    "edited_channel_post",
+    "my_chat_member",
+    "chat_member",
+    "my_chat_join_request",
+)
+
+
+@dataclass(frozen=True)
+class TelegramChatLookup:
+    """getUpdates 로 찾은 대화방 (또는 못 찾은 이유)."""
+
+    chat_id: str = ""
+    title: str = ""  # 사람 이름·그룹 이름 (있을 때만)
+    kind: str = ""  # private · group · supergroup · channel
+    error: str = ""  # 사람에게 그대로 보여 줄 안내문
+
+    @property
+    def ok(self) -> bool:
+        return bool(str(self.chat_id or "").strip())
+
+    @property
+    def label(self) -> str:
+        """'권기남 (개인 대화)' 처럼 사람이 읽을 이름."""
+        kinds = {"private": "개인 대화", "group": "그룹", "supergroup": "그룹", "channel": "채널"}
+        name = str(self.title or "").strip() or str(self.chat_id or "").strip()
+        kind = kinds.get(str(self.kind or ""), "")
+        return f"{name} ({kind})" if kind else name
+
+    def message(self) -> str:
+        """사용자에게 보여 줄 한 줄."""
+        if not self.ok:
+            return str(self.error or "텔레그램 대화방을 찾지 못했습니다.")
+        return f"텔레그램 대화방을 찾았습니다: {self.label} · chat_id {self.chat_id}"
+
+
+def telegram_settings_path() -> Path:
+    """텔레그램 설정의 **고정 경로** — 외부 .bat 파일이 토큰을 바로 써넣을 수 있다.
+
+    윈도우: `%USERPROFILE%\\.pickle-launcher\\telegram.json`
+    (환경변수 `PICKLE_LAUNCHER_TELEGRAM` 로 경로를 바꿀 수 있다 — 테스트·이식용)
+    """
+    override = str(os.environ.get("PICKLE_LAUNCHER_TELEGRAM") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return tunnel_home_dir() / TELEGRAM_SETTINGS_FILENAME
+
+
+def telegram_settings_paths(config_path: Optional[Path | str] = None) -> list[Path]:
+    """읽어 볼 텔레그램 설정 파일 — 앞에 있는 파일의 값이 이긴다."""
+    paths = [telegram_settings_path()]
+    try:
+        folder = Path(config_path).parent if config_path is not None else config_dir()
+    except (OSError, ValueError):  # pragma: no cover - 방어용
+        folder = None
+    if folder is not None and (folder / TELEGRAM_SETTINGS_FILENAME) not in paths:
+        paths.append(folder / TELEGRAM_SETTINGS_FILENAME)
+    return paths
+
+
+def mask_secret(value: object, *, keep: int = 6) -> str:
+    """토큰을 화면·폰에 보여 줄 때 가림 (`123456…`) — 비밀 부분은 끝까지 가린다."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= keep:
+        return "•" * len(text)
+    return f"{text[:keep]}…"
+
+
+def _first_text(*values: object) -> str:
+    """값들 중 처음으로 비어 있지 않은 것 → 문자열 (chat_id 숫자도 받는다)."""
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (str, int)):
+            text = str(value).strip()
+            if text:
+                return text
+    return ""
+
+
+def read_telegram_settings_file(path: Path | str) -> dict[str, str]:
+    """telegram.json 한 파일 → {'token': ..., 'chat_id': ...} (없거나 깨졌으면 빈 값).
+
+    받아들이는 형태 (외부 .bat 이 어떤 모양으로 써도 읽도록):
+        {"telegram_bot_token": "123:ABC", "telegram_chat_id": "987654321"}
+        {"bot_token": "123:ABC", "chat_id": 987654321}
+        {"telegram": {"token": "123:ABC", "chat_id": "987654321"}}
+    """
+    try:
+        raw = Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(data, Mapping):
+        return {}
+    sections: list[Mapping] = [data]
+    for key in ("telegram", "Telegram", "TELEGRAM"):
+        nested = data.get(key)
+        if isinstance(nested, Mapping):
+            sections.append(nested)
+    token = _first_text(
+        *(section.get(name) for section in sections for name in ("telegram_bot_token", "bot_token", "token"))
+    )
+    chat = _first_text(
+        *(section.get(name) for section in sections for name in ("telegram_chat_id", "chat_id", "chatId"))
+    )
+    result: dict[str, str] = {}
+    if token:
+        result["token"] = token
+    if chat:
+        result["chat_id"] = chat
+    return result
+
+
+def effective_telegram_settings(
+    config: Mapping[str, object], *, config_path: Optional[Path | str] = None
+) -> tuple[str, str]:
+    """지금 쓸 봇 토큰·chat_id — telegram.json(고정 경로) 이 config.json 보다 세다."""
+    token = str(config.get("telegram_bot_token") or "").strip()
+    chat = str(config.get("telegram_chat_id") or "").strip()
+    file_token = ""
+    file_chat = ""
+    for path in telegram_settings_paths(config_path):
+        data = read_telegram_settings_file(path)
+        file_token = file_token or data.get("token", "")
+        file_chat = file_chat or data.get("chat_id", "")
+        if file_token and file_chat:
+            break
+    return (file_token or token, file_chat or chat)
+
+
+def save_telegram_settings(
+    config: Mapping[str, object],
+    *,
+    config_path: Optional[Path | str] = None,
+    target: Optional[Path | str] = None,
+    token: Optional[str] = None,
+    chat_id: Optional[str] = None,
+) -> Path:
+    """토큰·chat_id 를 telegram.json 에 쓴다 (외부 .bat 과 같은 파일·같은 키, v1.6.10).
+
+    config.json 은 부르는 쪽이 저장한다(GUI 는 `_save_state`). 이 파일은 토큰만 담은
+    작은 파일이라 .bat 이 바로 덮어쓸 수 있고, 토큰은 깃허브·로그에 남지 않는다.
+    """
+    token_value = str(token if token is not None else config.get("telegram_bot_token") or "").strip()
+    chat_value = str(chat_id if chat_id is not None else config.get("telegram_chat_id") or "").strip()
+    path = Path(target) if target is not None else telegram_settings_path()
+    payload = {
+        "telegram_bot_token": token_value,
+        "telegram_chat_id": chat_value,
+        "_comment": (
+            "pickle-launcher 텔레그램 설정 — 이 파일은 이 PC 에만 두세요. "
+            "chat_id 를 비워 두면 런처가 getUpdates 로 직접 찾아 채웁니다."
+        ),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    _restrict_file(path)
+    return path
+
+
+def _telegram_chat_fields(value: object) -> tuple[str, str, str]:
+    """업데이트 안의 대화 정보 → (chat_id, 이름, 종류). 없으면 빈 값."""
+    if not isinstance(value, Mapping):
+        return "", "", ""
+    chat = value.get("chat")
+    if not isinstance(chat, Mapping):
+        chat = value  # my_chat_member 처럼 chat 정보가 바로 들어 있는 경우
+    chat_id = _first_text(chat.get("id"))
+    if not chat_id:
+        return "", "", ""
+    name = _first_text(chat.get("title"))
+    if not name:
+        parts = [str(part).strip() for part in (chat.get("first_name"), chat.get("last_name")) if str(part or "").strip()]
+        name = " ".join(parts) or _first_text(chat.get("username"))
+    return chat_id, name, _first_text(chat.get("type"))
+
+
+def telegram_chat_from_updates(payload: object) -> TelegramChatLookup:
+    """getUpdates 응답(JSON) → 가장 최근 대화방 (개인 대화를 우선, v1.6.10)."""
+    if not isinstance(payload, Mapping):
+        return TelegramChatLookup(error="텔레그램 응답을 이해하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+    if payload.get("ok") is False:
+        detail = str(payload.get("description") or "").strip()
+        head = "봇 토큰이 올바르지 않은 것 같습니다" if any(
+            word in detail.lower() for word in ("unauthorized", "not found", "token")
+        ) else "텔레그램이 요청을 거부했습니다"
+        return TelegramChatLookup(
+            error=head
+            + (f" ({detail})" if detail else "")
+            + " — @BotFather 에서 받은 토큰을 다시 확인해 주세요."
+        )
+    updates = payload.get("result")
+    if not isinstance(updates, list) or not updates:
+        return TelegramChatLookup(error="아직 봇과 대화한 기록이 없습니다. " + TELEGRAM_START_HINT)
+    candidates: list[tuple[int, str, str, str]] = []
+    for item in updates:
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            order = int(item.get("update_id") or 0)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            order = 0
+        chat_id, name, kind = "", "", ""
+        for key in TELEGRAM_CHAT_MESSAGE_KEYS:
+            if key in item:
+                chat_id, name, kind = _telegram_chat_fields(item.get(key))
+                break
+        if not chat_id:
+            callback = item.get("callback_query")
+            if isinstance(callback, Mapping):
+                chat_id, name, kind = _telegram_chat_fields(callback.get("message"))
+        if chat_id:
+            candidates.append((order, chat_id, name, kind))
+    if not candidates:
+        return TelegramChatLookup(
+            error="봇과 대화한 방을 찾지 못했습니다. " + TELEGRAM_START_HINT
+        )
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    chosen = next((item for item in candidates if item[3] == "private"), candidates[0])
+    return TelegramChatLookup(chat_id=chosen[1], title=chosen[2], kind=chosen[3])
+
+
+def telegram_get_updates_url(token: object, *, base_url: str = TELEGRAM_API_BASE, limit: int = TELEGRAM_UPDATES_LIMIT) -> str:
+    """getUpdates 주소 — 토큰이 들어 있으니 로그·화면에 절대 찍지 않는다."""
+    query = urlencode(
+        {
+            "offset": str(-abs(int(limit))),  # 마지막 N개 (최근 대화부터 본다)
+            "limit": str(int(limit)),
+            "timeout": "0",
+            "allowed_updates": json.dumps(list(TELEGRAM_CHAT_MESSAGE_KEYS) + ["callback_query"]),
+        }
+    )
+    return f"{str(base_url).rstrip('/')}/bot{str(token or '').strip()}/getUpdates?{query}"
+
+
+def telegram_detect_chat_id(
+    token: object,
+    *,
+    base_url: str = TELEGRAM_API_BASE,
+    limit: int = TELEGRAM_UPDATES_LIMIT,
+    timeout: float = TELEGRAM_LOOKUP_TIMEOUT,
+) -> TelegramChatLookup:
+    """봇 토큰만으로 `getUpdates` 를 조회해 **내 대화방 chat_id** 를 찾는다 (v1.6.10).
+
+    · 봇에게 /start 를 보낸 적이 있으면 `message.chat.id` 로 찾는다.
+    · 그룹에 봇을 넣은 경우는 `my_chat_member.chat.id` 로도 찾는다.
+    · 아직 대화가 없으면 "텔레그램에서 봇에게 /start 를 …" 안내를 돌려준다.
+    토큰·주소는 어떤 경우에도 오류 문구에 넣지 않는다.
+    """
+    bot = str(token or "").strip()
+    if not bot:
+        return TelegramChatLookup(error="텔레그램 봇 토큰을 먼저 넣어 주세요.")
+    request = urllib.request.Request(
+        telegram_get_updates_url(bot, base_url=base_url, limit=limit),
+        headers={"User-Agent": f"PickleLauncher/{APP_VERSION}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - https 텔레그램 API
+            payload = json.loads(response.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return TelegramChatLookup(
+                error="봇 토큰이 올바르지 않습니다 (HTTP 401). @BotFather 에서 받은 토큰을 다시 확인해 주세요."
+            )
+        if exc.code == 409:
+            return TelegramChatLookup(
+                error="같은 봇을 다른 프로그램이 쓰고 있습니다 (HTTP 409). 그 프로그램을 잠시 끄고 다시 시도해 주세요."
+            )
+        detail = ""
+        try:
+            detail = str(json.loads(exc.read().decode("utf-8", "replace")).get("description") or "")
+        except Exception:  # pragma: no cover - 방어용
+            detail = ""
+        return TelegramChatLookup(
+            error=f"텔레그램이 요청을 거부했습니다 (HTTP {exc.code})" + (f": {detail}" if detail else "") + "."
+        )
+    except (urllib.error.URLError, OSError) as exc:
+        return TelegramChatLookup(error=f"텔레그램에 연결하지 못했습니다: {exc}")
+    except (ValueError, TypeError):  # pragma: no cover - 깨진 응답
+        return TelegramChatLookup(error="텔레그램 응답을 이해하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+    return telegram_chat_from_updates(payload)
+
+
+def resolve_telegram_chat_id(
+    config: dict[str, object],
+    *,
+    config_path: Optional[Path | str] = None,
+    detect: Optional[Callable[[str], TelegramChatLookup]] = None,
+) -> TelegramChatLookup:
+    """토큰만 있고 chat_id 가 비어 있으면 getUpdates 로 찾아 **설정 파일에 저장**한다.
+
+    이미 chat_id 가 있으면 조회하지 않고 그대로 쓴다. 실패하면 error 를 담아 돌려주고,
+    부르는 쪽이 로그에 그 안내(예: "/start 를 보내 주세요")를 그대로 남긴다.
+    """
+    token, chat = effective_telegram_settings(config, config_path=config_path)
+    if chat:
+        return TelegramChatLookup(chat_id=chat, title=str(config.get("telegram_chat_name") or ""))
+    if not token:
+        return TelegramChatLookup(error="텔레그램 봇 토큰을 먼저 넣어 주세요.")
+    found = (detect or telegram_detect_chat_id)(token)
+    if not found.ok:
+        return found
+    config["telegram_bot_token"] = token
+    config["telegram_chat_id"] = found.chat_id
+    try:
+        save_telegram_settings(config, config_path=config_path)
+    except OSError:  # pragma: no cover - 디스크 오류 — 이번 전송은 찾은 값으로 한다
+        pass
+    return found
+
+
+def telegram_summary_lines(
+    path: Optional[Path | str] = None,
+    *,
+    config_path: Optional[Path | str] = None,
+) -> list[str]:
+    """--self-test·--telegram-info 에서 보여 줄 텔레그램 설정 요약 (토큰 값은 가림)."""
+    target = Path(path) if path is not None else telegram_settings_path()
+    config = load_config(config_path) if config_path is not None else load_config()
+    token, chat = effective_telegram_settings(config, config_path=config_path)
+    lines = [f"텔레그램      : {target}"]
+    lines.append(
+        "   봇 토큰    : " + (f"있음 ({mask_secret(token)})" if token else "없음")
+    )
+    lines.append("   chat_id    : " + (chat if chat else "비어 있음 (APK 를 보낼 때 자동으로 찾습니다)"))
+    lines.append(
+        "   APK 자동전송: "
+        + ("켜짐" if bool(config.get("apk_export_telegram", True)) and bool(token) else "꺼짐")
+    )
+    return lines
+
+
 def _multipart_body(fields: Mapping[str, str], file_field: str, file_path: Path) -> tuple[bytes, str]:
     """Bot API sendDocument 용 multipart/form-data 본문을 만든다 (표준 라이브러리만)."""
     boundary = "----PickleApk" + secrets.token_hex(12)
@@ -1477,7 +1849,7 @@ def telegram_send_document(
     except (urllib.error.URLError, OSError) as exc:
         return False, f"텔레그램에 연결하지 못했습니다: {exc}"
     if payload.get("ok"):
-        return True, f"텔레그램으로 APK 를 보냈습니다 ({size / (1024 * 1024):.1f}MB)."
+        return True, f"✔ 텔레그램으로 APK 전송 완료! ({size / (1024 * 1024):.1f}MB)"
     return False, "텔레그램 전송 실패: " + str(payload.get("description") or payload)
 
 
@@ -2486,7 +2858,7 @@ class TaskRunner(threading.Thread):
                 self.emit(("log", ("⚠ 텔레그램 설정을 읽지 못해 전송을 건너뜁니다.", "warn")))
             else:
                 ok, message = self.telegram(target, f"{target.stem}")
-                self.emit(("log", (("📨 " if ok else "⚠ ") + message, "ok" if ok else "warn")))
+                self.emit(("log", ((message if ok else "⚠ " + message), "ok" if ok else "warn")))
 
         try:
             reveal_in_folder(target)
@@ -4910,6 +5282,7 @@ PROJECT_MODE_LABELS: dict[str, str] = {
     "backend": "🖥️ PC 서버",
     "sync": "🔄 코드 받기",
     "check": "🛠️ 점검",
+    "export": "📦 공유 APK",
 }
 PROJECT_FIELDS = ("name", "slug", "repo_url", "target_dir", "mode", "last_updated_at")
 MAX_SAVED_PROJECTS = 30
@@ -5004,8 +5377,18 @@ def remove_project(config: dict[str, object], entry: Mapping[str, str]) -> list[
     return items
 
 
-def project_steps(entry: Mapping[str, str], device: Optional[str] = None, expose: bool = False) -> list[Step]:
-    """목록 한 줄의 [🔄 업데이트]가 실행할 작업 (폴더·저장소를 다시 고를 필요 없음)."""
+def project_steps(
+    entry: Mapping[str, str],
+    device: Optional[str] = None,
+    expose: bool = False,
+    *,
+    export_dir: str = "",
+    telegram: bool = False,
+) -> list[Step]:
+    """목록 한 줄의 [🔄 업데이트]가 실행할 작업 (폴더·저장소를 다시 고를 필요 없음).
+
+    mode="export" 는 [📦 공유용 APK 만들기] — 폰 리모콘에서도 같은 일을 한다 (v1.6.10).
+    """
     slug = str(entry.get("slug") or "")
     raw_dir = str(entry.get("target_dir") or "")
     if not slug or not raw_dir:
@@ -5014,6 +5397,13 @@ def project_steps(entry: Mapping[str, str], device: Optional[str] = None, expose
     mode = str(entry.get("mode") or "sync")
     if mode == "check":  # 점검은 업데이트 대상이 아니다 → 코드 받기로 대신한다
         mode = "sync"
+    if mode == "export":
+        return build_export_steps(
+            spec,
+            Path(raw_dir).expanduser(),
+            export_dir=export_dir,
+            telegram=bool(telegram),
+        )
     return build_steps(mode, spec, Path(raw_dir).expanduser(), device=device, expose=expose)
 
 
@@ -5058,10 +5448,12 @@ MOBILE_ACTIONS: tuple[str, ...] = (
     "sync",  # 최신 받기 (git pull)
     "web",  # PC 웹 실행
     "android",  # 안드로이드 폰(공기계) 설치
+    "export",  # 공유용 APK 만들기 + 텔레그램 전송 (v1.6.10)
     "watch_on",  # 자동 감시 ON
     "watch_off",  # 자동 감시 OFF
     "stop",  # 작업 중지
     "update",  # 런처 자체 업데이트
+    "restart",  # 런처 다시 시작 (업데이트 뒤 새 버전으로, v1.6.10)
     "stop_server",  # 실행 중인 서버 하나 중지
     "office_check",  # 사무실 서버 상태 지금 점검 (v1.6.0)
     "office_update",  # 사무실 서버에 업데이트 확인 지시 (v1.6.0)
@@ -5071,10 +5463,12 @@ MOBILE_ACTION_LABELS: dict[str, str] = {
     "sync": "최신 받기",
     "web": "PC 웹 실행",
     "android": "폰에 설치",
+    "export": "공유용 APK 만들기",
     "watch_on": "자동 감시 켜기",
     "watch_off": "자동 감시 끄기",
     "stop": "작업 중지",
     "update": "런처 업데이트",
+    "restart": "런처 다시 시작",
     "stop_server": "서버 중지",
     "office_check": "사무실 서버 점검",
     "office_update": "사무실 업데이트 지시",
@@ -6842,7 +7236,44 @@ class RemoteRouter:
             return self._action(payload)
         if route == "/api/pin":
             return self._change_pin(payload, token)
+        if route == "/api/telegram":
+            return self._save_telegram(payload)
+        if route == "/api/tunnel":
+            return self._save_tunnel(payload)
         return json_response({"ok": False, "error": "없는 주소입니다."}, 404)
+
+    # ── 폰에서 붙여넣은 설정 저장 (v1.6.10) ──
+    def _save_telegram(self, payload: Mapping[str, object]) -> RemoteResponse:
+        """폰 리모콘에서 봇 토큰을 저장하고 chat_id 를 자동으로 찾는다.
+
+        토큰 값은 응답·로그에 다시 담지 않는다 (상태만 돌려준다).
+        """
+        handler = getattr(self.controller, "save_telegram", None)
+        if handler is None:  # pragma: no cover - 방어용
+            return json_response({"ok": False, "error": "이 실행기는 텔레그램 설정을 받지 않습니다."}, 503)
+        result = handler(payload.get("bot_token"), payload.get("chat_id"))
+        return self._settings_response(result)
+
+    def _save_tunnel(self, payload: Mapping[str, object]) -> RemoteResponse:
+        """폰 리모콘에서 외부 터널 토큰을 저장한다 (tunnel_tokens.json)."""
+        handler = getattr(self.controller, "save_tunnel", None)
+        if handler is None:  # pragma: no cover - 방어용
+            return json_response({"ok": False, "error": "이 실행기는 터널 설정을 받지 않습니다."}, 503)
+        result = handler(payload.get("name"), payload.get("token"), payload.get("url"))
+        return self._settings_response(result)
+
+    def _settings_response(self, result: object) -> RemoteResponse:
+        if not isinstance(result, Mapping):  # pragma: no cover - 방어용
+            return json_response({"ok": False, "error": "설정을 저장하지 못했습니다."}, 500)
+        body: dict[str, object] = {
+            "ok": bool(result.get("ok")),
+            "message": str(result.get("message") or ""),
+            "error": str(result.get("error") or ""),
+        }
+        for key in ("chat_id", "chat_name", "has_token", "name", "url"):
+            if key in result:
+                body[key] = result[key]
+        return json_response(body, 200 if body["ok"] else 400)
 
     def _payload(self, body: bytes) -> dict[str, object]:
         if not body:
@@ -7161,6 +7592,13 @@ pre#log .err{color:var(--err);display:block} pre#log .ok{color:var(--ok);display
 pre#log .warn{color:var(--warn);display:block} pre#log .step{color:#c9b6ff;display:block}
 pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:block}
 .toggle{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px;font-weight:500}
+.field{margin-top:8px}
+.field label{display:block;color:var(--sub);font-size:12px;margin-bottom:4px}
+.field input{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:#0c0f15;color:var(--text);
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:15px;display:block;opacity:1}
+.field input:focus{outline:2px solid rgba(79,140,255,.55);border-color:var(--accent)}
+.field button{margin-top:8px}
+.field .hint{margin:8px 0 0}
 .toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);
   background:#222a3a;border:1px solid #33405a;color:var(--text);padding:11px 16px;border-radius:999px;
   font-size:13px;max-width:92vw;box-shadow:0 10px 30px rgba(0,0,0,.4);z-index:50}
@@ -7210,9 +7648,39 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     <div class="row">
       <button id="watchBtn">자동 감시</button>
       <button id="stopAllBtn" class="danger">작업 모두 중지</button>
-      <button id="updateBtn">런처 업데이트</button>
+      <button id="updateBtn">📦 런처 업데이트</button>
+      <button id="restartBtn" class="danger">🔁 런처 다시 시작</button>
     </div>
     <p class="hint" id="watchHint"></p>
+  </section>
+
+  <section class="card">
+    <h2>✈️ 텔레그램으로 APK 받기 <span class="badge" id="tgBadge">-</span></h2>
+    <div class="meta" id="tgInfo">불러오는 중…</div>
+    <div class="field">
+      <label for="tgToken">봇 토큰 (BotFather 가 준 값)</label>
+      <input id="tgToken" type="password" autocomplete="off" autocapitalize="off" autocorrect="off"
+             spellcheck="false" placeholder="123456789:AA...">
+      <button class="primary" id="tgSaveBtn" type="button">저장하고 내 대화방 찾기</button>
+      <p class="hint" id="tgHint">텔레그램에서 봇에게 /start 를 한 번 보낸 뒤 저장하면 대화방(chat_id)을 자동으로 찾습니다.</p>
+      <p class="hint">프로젝트 카드의 [📦 공유 APK] 를 누르면 PC 에서 빌드해 이 대화방으로 바로 보냅니다.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>🌐 외부 터널 <span class="badge" id="tnBadge">-</span></h2>
+    <div class="meta" id="tnInfo">불러오는 중…</div>
+    <div class="field">
+      <label for="tnName">프로젝트 이름</label>
+      <input id="tnName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ai-novel-st">
+      <label for="tnToken" style="margin-top:8px">터널 토큰 (Cloudflare)</label>
+      <input id="tnToken" type="password" autocomplete="off" autocapitalize="off" autocorrect="off"
+             spellcheck="false" placeholder="eyJhIjoi...">
+      <label for="tnUrl" style="margin-top:8px">고정 주소 (선택)</label>
+      <input id="tnUrl" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://novel.hancum.com">
+      <button class="primary" id="tnSaveBtn" type="button">터널 토큰 저장</button>
+      <p class="hint">저장해 두면 다음에 [🖥️ PC 서버] 를 켜를 때 cloudflared 가 함께 떠 LTE 로도 접속됩니다.</p>
+    </div>
   </section>
 
   <section class="card">
@@ -7320,6 +7788,7 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     if(p.supports_web) btn("🌐 PC 웹","web");
     else if(p.supports_backend) btn("🖥️ PC 서버","web");
     if(p.supports_android) btn("📱 폰 설치","android");
+    if(p.supports_android) btn("📦 공유 APK","export");
     if(p.busy){ var stop = el("button","danger","■ 중지"); stop.onclick=function(){ act("stop", p.key, "", "작업 중지"); }; row.appendChild(stop); }
     box.appendChild(row);
     return box;
@@ -7364,6 +7833,59 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     lines.forEach(function(line){ box.appendChild(el("div","meta", line)); });
   }
 
+  function renderTelegram(tg, ex){
+    tg = tg || {}; ex = ex || {};
+    var badge = $("tgBadge"), info = $("tgInfo");
+    badge.textContent = tg.has_token ? ("토큰 있음 " + (tg.token_hint || "")) : "토큰 없음";
+    var lines = [];
+    lines.push(tg.has_token ? ("봇 토큰 " + (tg.token_hint || "저장됨")) : "봇 토큰 없음 — BotFather 토큰을 넣어 주세요");
+    lines.push(tg.chat_id ? ("대화방 chat_id " + tg.chat_id) : "대화방 아직 없음 (저장하면 자동으로 찾습니다)");
+    lines.push("APK 자동 전송 " + (tg.auto_send ? "켜짐" : "꺼짐"));
+    if(ex.dir) lines.push("저장 폴더 " + ex.dir);
+    info.textContent = lines.join(" · ");
+  }
+
+  function renderTunnel(tn){
+    tn = tn || {};
+    var entries = tn.entries || [], badge = $("tnBadge"), info = $("tnInfo");
+    badge.textContent = entries.length ? (entries.length + "개 저장됨") : "없음";
+    info.textContent = entries.length
+      ? entries.map(function(e){ return e.name + (e.url ? " → " + e.url : ""); }).join(" · ")
+      : "터널 토큰이 없습니다 — 로컬 서버(:8000)는 그대로 켜집니다.";
+    if(!$("tnName").value && entries.length){ $("tnName").value = entries[0].name || ""; }
+  }
+
+  function postSetting(path, body, btn, busyText, doneText){
+    if(!btn) return;
+    btn.disabled = true; btn.textContent = busyText;
+    api(path, {method:"POST", body: JSON.stringify(body)})
+      .then(function(res){ return res.json().catch(function(){return {};}).then(function(data){
+        btn.disabled = false; btn.textContent = doneText;
+        if(res.status === 401){ saveToken(""); loggedOut(); toast("다시 로그인해 주세요.", true); return; }
+        if(data.ok){ toast(data.message || "저장했습니다."); }
+        else { toast(data.error || "저장하지 못했습니다.", true); }
+        refresh();
+      });})
+      .catch(function(){ btn.disabled = false; btn.textContent = doneText; toast("PC 에 요청을 보내지 못했습니다.", true); });
+  }
+
+  function saveTelegram(){
+    var value = ($("tgToken").value || "").trim();
+    if(!value){ toast("봇 토큰을 넣어 주세요.", true); $("tgToken").focus(); return; }
+    postSetting("/api/telegram", {bot_token: value}, $("tgSaveBtn"), "찾는 중…", "저장하고 내 대화방 찾기");
+    $("tgToken").value = "";
+  }
+
+  function saveTunnel(){
+    var name = ($("tnName").value || "").trim();
+    var value = ($("tnToken").value || "").trim();
+    var url = ($("tnUrl").value || "").trim();
+    if(!name){ toast("프로젝트 이름을 넣어 주세요 (예: ai-novel-st).", true); $("tnName").focus(); return; }
+    if(!value){ toast("터널 토큰을 넣어 주세요.", true); $("tnToken").focus(); return; }
+    postSetting("/api/tunnel", {name: name, token: value, url: url}, $("tnSaveBtn"), "저장 중…", "터널 토큰 저장");
+    $("tnToken").value = "";
+  }
+
   function render(data){
     state = data;
     setDot(true);
@@ -7375,6 +7897,12 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
     $("watchHint").textContent = watch.last_checked ? ("마지막 확인 " + watch.last_checked + (watch.last_result ? " · " + watch.last_result : "")) : "아직 확인 기록이 없습니다.";
     $("stopAllBtn").onclick = function(){ act("stop","","","작업 중지"); };
     $("updateBtn").onclick = function(){ act("update","","","런처 업데이트"); };
+    $("restartBtn").onclick = function(){
+      if(!window.confirm("런처를 다시 시작할까요?\n\n돌고 있는 서버·빌드는 멈추고, 5~10초 뒤 같은 주소로 새 버전이 뜹니다.")) return;
+      act("restart","","","런처 다시 시작");
+    };
+    renderTelegram(data.telegram, data.export);
+    renderTunnel(data.tunnel);
 
     var projects = data.projects || [], box = $("projects"); box.innerHTML = "";
     if(!projects.length){ box.appendChild(el("p","empty","아직 기록이 없습니다. PC 실행기에서 한 번 실행하면 여기에 남습니다.")); }
@@ -7416,6 +7944,8 @@ pre#log .cmd{color:#7fd1ff;display:block} pre#log .info{color:#8fa0b8;display:bl
 
   $("officeCheckBtn").onclick = function(){ act("office_check", "", "", "사무실 점검"); };
   $("officeUpdateBtn").onclick = function(){ act("office_update", "", "", "사무실 업데이트"); };
+  $("tgSaveBtn").onclick = saveTelegram;
+  $("tnSaveBtn").onclick = saveTunnel;
 
   $("loginBtn").onclick = login;
   $("loginBtn").type = "button";
@@ -9051,6 +9581,13 @@ class LauncherRemoteBridge:
         lines, next_seq = self.app.log_buffer.since(since, limit)
         return {"ok": True, "lines": lines, "next": next_seq}
 
+    # ── 폰에서 붙여넣은 토큰 저장 (v1.6.10) — 긴 네트워크 조회가 있어 Tk 스레드를 쓰지 않는다 ──
+    def save_telegram(self, bot_token: object = "", chat_id: object = "") -> dict:
+        return self.app.save_telegram_remote(bot_token, chat_id)
+
+    def save_tunnel(self, name: object = "", token: object = "", url: object = "") -> dict:
+        return self.app.save_tunnel_remote(name, token, url)
+
     def perform(self, action: str, project: str = "", target: str = "") -> tuple[bool, str]:
         app = self.app
         if threading.get_ident() == getattr(app, "_ui_thread", 0):
@@ -9074,6 +9611,16 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.root = root
         self.config = dict(config)
         self.config_path = Path(config_path)
+        # telegram.json(고정 경로)에 토큰만 넣어 둔 경우도 화면·내보내기에서 바로 쓰게 한다 (v1.6.10)
+        token, chat = effective_telegram_settings(self.config, config_path=self.config_path)
+        if token:
+            self.config["telegram_bot_token"] = token
+        if chat:
+            self.config["telegram_chat_id"] = chat
+        if not chat and not bool(self.config.get("apk_export_telegram", True)):
+            # v1.6.9 이하는 기본값이 False 라 한 번도 쓰지 않은 설정도 꺼져 있다 —
+            # chat_id 가 없는(=아직 텔레그램을 안 쓴) 설정은 "토큰만 넣으면 보내기"로 한 번만 켍다.
+            self.config["apk_export_telegram"] = True
         self.queue: "queue.Queue[Event]" = queue.Queue()
         self.jobs = JobBoard()  # 프로젝트별로 동시에 도는 작업들
         # 외부 터널(Cloudflare) — 로컬 서버를 https 주소로도 연다 (v1.6.9)
@@ -10353,19 +10900,65 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self._append(f"🖼 QR PNG 를 저장했습니다: {path}", "ok")
         open_target(str(path.parent))
 
+    def _telegram_lookup_async(
+        self,
+        token: str,
+        on_done: Callable[[TelegramChatLookup], None],
+        *,
+        widget: object = None,
+    ) -> None:
+        """`getUpdates` 조회를 백그라운드로 돌리고 Tk 스레드에서 결과를 받는다 (v1.6.10).
+
+        조회에 몇 초가 걸려도 창이 멈추지 않게 한다. on_done 은 항상 Tk 스레드에서 불린다.
+        """
+        holder: dict[str, object] = {}
+
+        def worker() -> None:
+            try:
+                holder["result"] = telegram_detect_chat_id(token)
+            except Exception as exc:  # pragma: no cover - 예상치 못한 오류
+                holder["result"] = TelegramChatLookup(error=f"대화방을 찾지 못했습니다: {exc}")
+
+        thread = threading.Thread(target=worker, name="pickle-telegram-lookup", daemon=True)
+        thread.start()
+        host = widget if widget is not None else self.root
+
+        def poll() -> None:
+            if thread.is_alive():
+                try:
+                    host.after(200, poll)  # type: ignore[attr-defined]
+                except Exception:  # pragma: no cover - 창이 닫힘
+                    pass
+                return
+            result = holder.get("result")
+            on_done(result if isinstance(result, TelegramChatLookup) else TelegramChatLookup(error="대화방을 찾지 못했습니다."))
+
+        try:
+            host.after(200, poll)  # type: ignore[attr-defined]
+        except Exception:  # pragma: no cover - 창이 닫힘
+            pass
+
     def _open_export_settings(self) -> None:
-        """APK 내보낼 폴더 · 텔레그램 봇 설정 창 (v1.6.4)."""
+        """APK 내보낼 폴더 · 텔레그램 설정 창 (v1.6.10).
+
+        **봇 토큰만** 넣으면 [🔎 자동으로 내 대화방 찾기] 로 chat_id 를 찾아 채운다.
+        저장하면 `config.json` 과 `%USERPROFILE%\\.pickle-launcher\\telegram.json` 에
+        같은 키(`telegram_bot_token` · `telegram_chat_id`)로 함께 쓴다 — 외부 .bat 과 같은 파일.
+        """
+        token_now, chat_now = effective_telegram_settings(self.config, config_path=self.config_path)
         try:
             win = tk.Toplevel(self.root)
         except Exception:  # pragma: no cover - 창을 못 여는 환경
             messagebox.showinfo(
                 APP_NAME,
                 "내보낼 폴더: " + str(export_dir_from(self.config.get("apk_export_dir"))) + "\n"
-                "텔레그램은 설정 파일(config.json)의 telegram_bot_token · telegram_chat_id 로 켑니다.",
+                "· 텔레그램 봇 토큰은 아래 파일에 넣어도 됩니다:\n"
+                + str(telegram_settings_path())
+                + '\n  { "telegram_bot_token": "123456:ABC…" }',
                 parent=self.root,
             )
             return
-        win.title("APK 내보내기 설정")
+        win.title("APK 내보내기 · 텔레그램 설정")
         try:
             win.transient(self.root)
             win.resizable(False, False)
@@ -10377,12 +10970,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         body.columnconfigure(1, weight=1)
 
         folder_var = tk.StringVar(value=str(self.config.get("apk_export_dir") or ""))
-        token_var = tk.StringVar(value=str(self.config.get("telegram_bot_token") or ""))
-        chat_var = tk.StringVar(value=str(self.config.get("telegram_chat_id") or ""))
-        send_var = tk.BooleanVar(value=bool(self.config.get("apk_export_telegram")))
+        token_var = tk.StringVar(value=token_now)
+        chat_var = tk.StringVar(value=chat_now)
+        send_var = tk.BooleanVar(value=bool(self.config.get("apk_export_telegram", True)))
+        status_var = tk.StringVar(
+            value=("✔ 대화방: chat_id " + chat_now) if chat_now else "텔레그램에서 봇에게 /start 를 한 번 보내면 아래 [🔎 자동으로 내 대화방 찾기] 로 찾을 수 있습니다."
+        )
 
         ttk.Label(body, text="APK 를 저장할 폴더").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        folder_entry = ttk.Entry(body, textvariable=folder_var, width=40)
+        folder_entry = ttk.Entry(body, textvariable=folder_var, width=44)
         folder_entry.grid(row=0, column=1, sticky="ew")
         ttk.Button(
             body,
@@ -10398,33 +10994,78 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         ttk.Checkbutton(
             body,
-            text="만든 APK 를 텔레그램으로도 보내기",
+            text="APK 를 만들면 텔레그램으로도 보내기 (봇 토큰만 있으면 자동)",
             variable=send_var,
         ).grid(row=3, column=0, columnspan=3, sticky="w")
         ttk.Label(body, text="봇 토큰 (BotFather)").grid(row=4, column=0, sticky="w", pady=(8, 0), padx=(0, 8))
-        ttk.Entry(body, textvariable=token_var, width=40).grid(row=4, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Entry(body, textvariable=token_var, width=44, show="•").grid(
+            row=4, column=1, columnspan=2, sticky="ew", pady=(8, 0)
+        )
         ttk.Label(body, text="채팅 ID").grid(row=5, column=0, sticky="w", pady=(6, 0), padx=(0, 8))
-        ttk.Entry(body, textvariable=chat_var, width=40).grid(row=5, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+        ttk.Entry(body, textvariable=chat_var, width=44).grid(row=5, column=1, sticky="ew", pady=(6, 0))
+        find_button = ttk.Button(
+            body,
+            text="🔎 자동으로 내 대화방 찾기",
+            style="Small.TButton",
+        )
+        find_button.grid(row=5, column=2, padx=(6, 0), pady=(6, 0))
+        ttk.Label(
+            body,
+            textvariable=status_var,
+            style="Sub.TLabel",
+            wraplength=470,
+            justify="left",
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Label(
             body,
             text=(
-                "· 텔레그램에서 @BotFather → /newbot → 토큰, @userinfobot 으로 내 채팅 ID 를 확인합니다.\n"
-                "· 봇에게 먼저 /start 를 보내야 합니다. 파일이 50MB 를 넘으면 전송하지 않고 폴더에만 저장합니다."
+                "· 텔레그램에서 @BotFather → /newbot → 토큰만 받아 오면 됩니다.\n"
+                "· 봇에게 /start 를 보낸 적이 있으면 채팅 ID 는 자동으로 찾아 저장합니다 (직접 넣어도 됩니다).\n"
+                "· 파일이 50MB 를 넘으면 전송하지 않고 폴더에만 저장합니다.\n"
+                "· 설정은 " + str(telegram_settings_path()) + " 에도 같은 이름으로 저장됩니다."
             ),
             style="Sub.TLabel",
-            wraplength=420,
+            wraplength=470,
             justify="left",
-        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=7, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        buttons.grid(row=8, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        save_button = ttk.Button(buttons, text="저장", style="Small.TButton")
 
-        def save() -> None:
+        def find_chat() -> None:
+            token_value = token_var.get().strip()
+            if not token_value:
+                status_var.set("⚠ 봇 토큰을 먼저 넣어 주세요.")
+                return
+            status_var.set("🔎 텔레그램에서 내 대화방을 찾는 중…")
+            find_button.configure(state="disabled")
+
+            def done(found: TelegramChatLookup) -> None:
+                try:
+                    find_button.configure(state="normal")
+                except Exception:  # pragma: no cover - 창이 닫힘
+                    return
+                if found.ok:
+                    chat_var.set(found.chat_id)
+                    status_var.set("✔ " + found.message())
+                else:
+                    status_var.set("⚠ " + found.error)
+
+            self._telegram_lookup_async(token_value, done, widget=win)
+
+        find_button.configure(command=find_chat)
+
+        def finish(final_chat: str, note: str = "", bad: bool = False) -> None:
             self.config["apk_export_dir"] = folder_var.get().strip()
             self.config["telegram_bot_token"] = token_var.get().strip()
-            self.config["telegram_chat_id"] = chat_var.get().strip()
+            self.config["telegram_chat_id"] = str(final_chat or "").strip()
             self.config["apk_export_telegram"] = bool(send_var.get())
             self._save_state()
+            try:
+                save_telegram_settings(self.config, config_path=self.config_path)
+            except OSError as exc:  # pragma: no cover - 디스크 오류
+                self._append(f"⚠ 텔레그램 설정 파일을 쓰지 못했습니다: {exc}", "warn")
             self._append(
                 "📦 APK 내보내기 설정을 저장했습니다 — 폴더: "
                 + str(export_dir_from(self.config.get("apk_export_dir")))
@@ -10432,9 +11073,40 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 + ("켜짐" if self.export_telegram_enabled() else "꺼짐"),
                 "ok",
             )
+            if note:
+                self._append(note, "warn" if bad else "ok")
+            self._refresh_export_hint()
             self._close_dialog(win)
 
-        ttk.Button(buttons, text="저장", style="Small.TButton", command=save).grid(row=0, column=0)
+        def save() -> None:
+            token_value = token_var.get().strip()
+            chat_value = chat_var.get().strip()
+            if not token_value:
+                finish(chat_value)
+                return
+            if chat_value:
+                finish(chat_value)
+                return
+            # 토큰만 있고 채팅 ID 가 비었으면 — 저장하면서 getUpdates 로 찾는다
+            status_var.set("🔎 대화방을 찾는 중… (텔레그램에서 봇에게 /start 를 보낸 적이 있어야 합니다)")
+            save_button.configure(state="disabled")
+
+            def done(found: TelegramChatLookup) -> None:
+                try:
+                    save_button.configure(state="normal")
+                except Exception:  # pragma: no cover - 창이 닫힘
+                    return
+                if found.ok:
+                    chat_var.set(found.chat_id)
+                    finish(found.chat_id, "✔ " + found.message())
+                    return
+                status_var.set("⚠ " + found.error)
+                finish("", "⚠ " + found.error + " (봇 토큰은 저장했습니다 — APK 를 보낼 때 다시 찾습니다.)", bad=True)
+
+            self._telegram_lookup_async(token_value, done, widget=win)
+
+        save_button.configure(command=save)
+        save_button.grid(row=0, column=0)
         ttk.Button(buttons, text="취소", style="Small.TButton", command=lambda: self._close_dialog(win)).grid(
             row=0, column=1, padx=(6, 0)
         )
@@ -10598,18 +11270,28 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             pass
 
     def export_telegram_enabled(self) -> bool:
-        return bool(self.config.get("apk_export_telegram")) and telegram_configured(
-            self.config.get("telegram_bot_token"), self.config.get("telegram_chat_id")
-        )
+        """[📦 공유용 APK 만들기] 가 끝나면 텔레그램으로도 보낼지 (v1.6.10 — 봇 토큰만 있으면 된다)."""
+        token, _chat = effective_telegram_settings(self.config, config_path=self.config_path)
+        return bool(self.config.get("apk_export_telegram")) and bool(token)
 
     def _telegram_send(self, path: Path, caption: str = "") -> tuple[bool, str]:
-        """작업 스레드에서 부른다 — 설정에 저장한 봇 토큰·채팅 ID 로 APK 를 보낸다."""
-        return telegram_send_document(
-            self.config.get("telegram_bot_token"),
-            self.config.get("telegram_chat_id"),
-            path,
-            caption,
+        """작업 스레드에서 부른다 — 봇 토큰만 있으면 대화방(chat_id)을 스스로 찾아 APK 를 보낸다 (v1.6.10).
+
+        chat_id 가 비어 있으면 `getUpdates` 로 내 대화방을 찾아 설정 파일에 저장한다.
+        찾지 못하면 "텔레그램에서 봇에게 /start 를 …" 안내를 돌려주고 APK 는 폴더에 그대로 둔다.
+        """
+        token, chat = effective_telegram_settings(self.config, config_path=self.config_path)
+        if not token:
+            return False, "텔레그램 봇 토큰이 없습니다. [⚙ 내보내기 설정]이나 폰 리모콘에서 토큰을 넣어 두면 다음부터 자동으로 보냅니다."
+        found = TelegramChatLookup(chat_id=chat) if chat else resolve_telegram_chat_id(
+            self.config, config_path=self.config_path
         )
+        if not found.ok:
+            return False, found.error
+        ok, message = telegram_send_document(token, found.chat_id, path, caption)
+        if ok and found.title:
+            message = f"{message} · {found.title}"
+        return ok, message
 
     def _mobile_help(self) -> None:
         messagebox.showinfo(APP_NAME, MOBILE_HELP_TEXT, parent=self.root)
@@ -10648,6 +11330,64 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return backend_in_repo(target, spec.slug) is not None
         except Exception:  # pragma: no cover - 방어용
             return False
+
+    # ── 폰 리모콘에서 붙여넣은 토큰 저장 (v1.6.10) ──
+    #
+    #   HTTP 스레드에서 부르므로 Tk 위젯은 만지지 않는다 (파일 쓰기·dict 만).
+    #   화면 반영은 queue 이벤트('telegram_saved'·'tunnel_saved')로 한다.
+    def save_telegram_remote(self, bot_token: object = "", chat_id: object = "") -> dict:
+        """폰에서 받은 봇 토큰을 저장하고, chat_id 가 비어 있으면 getUpdates 로 찾는다."""
+        token = str(bot_token or "").strip()
+        chat = str(chat_id or "").strip()
+        if not token:
+            current, _chat = effective_telegram_settings(self.config, config_path=self.config_path)
+            token = current
+        if not token:
+            return {"ok": False, "error": "봇 토큰을 입력해 주세요. (@BotFather → /newbot)"}
+        found = TelegramChatLookup(chat_id=chat)
+        if not chat:
+            found = telegram_detect_chat_id(token)
+        try:
+            save_telegram_settings(
+                self.config, config_path=self.config_path, token=token, chat_id=found.chat_id
+            )
+        except OSError as exc:  # pragma: no cover - 디스크 오류
+            return {"ok": False, "error": f"설정 파일을 쓰지 못했습니다: {exc}"}
+        if not found.ok:
+            # 토큰은 저장해 두고 chat_id 만 나중에 다시 찾는다
+            self.queue.put(("telegram_saved", {"token": token, "chat_id": ""}))
+            return {"ok": False, "error": found.error, "has_token": True, "chat_id": ""}
+        self.queue.put(("telegram_saved", {"token": token, "chat_id": found.chat_id}))
+        return {
+            "ok": True,
+            "message": "✅ " + found.message() + " — 이제 [📦 공유용 APK 만들기] 를 누르면 텔레그램으로 보냅니다.",
+            "has_token": True,
+            "chat_id": found.chat_id,
+            "chat_name": found.label,
+        }
+
+    def save_tunnel_remote(self, name: object = "", token: object = "", url: object = "") -> dict:
+        """폰에서 받은 외부 터널 토큰을 tunnel_tokens.json 에 저장한다."""
+        label = str(name or "").strip()
+        if not label:
+            return {"ok": False, "error": "터널을 쓸 프로젝트 이름을 넣어 주세요 (예: ai-novel-st)."}
+        secret = str(token or "").strip()
+        if not secret:
+            return {"ok": False, "error": "터널 토큰을 넣어 주세요. (Cloudflare 대시보드의 터널 토큰)"}
+        try:
+            save_tunnel_token(label, secret, url)
+        except LauncherError as exc:
+            return {"ok": False, "error": str(exc)}
+        except OSError as exc:  # pragma: no cover - 디스크 오류
+            return {"ok": False, "error": f"터널 설정 파일을 쓰지 못했습니다: {exc}"}
+        saved_url = normalize_tunnel_url(url)
+        self.queue.put(("tunnel_saved", {"name": label, "url": saved_url}))
+        return {
+            "ok": True,
+            "message": f"✅ 터널 토큰을 저장했습니다: {label}" + (f" → {saved_url}" if saved_url else ""),
+            "name": label,
+            "url": saved_url,
+        }
 
     def mobile_snapshot(self, host: str = "") -> dict:
         """폰 화면에 보여 줄 현재 상태 (HTTP 스레드에서 읽는다 — Tk 위젯은 만지지 않는다)."""
@@ -10699,11 +11439,29 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             {"key": job.key, "label": job.label, "title": job.title, "elapsed": job.elapsed_text}
             for job in self.jobs.jobs()
         ]
+        # 폰 리모콘의 설정 카드 (v1.6.10) — 토큰 원문은 절대 보내지 않는다
+        telegram_token, telegram_chat = effective_telegram_settings(
+            self.config, config_path=self.config_path
+        )
+        tunnel_entries: list[dict[str, object]] = []
+        try:
+            for entry_name, entry_value in sorted(load_tunnel_tokens(config_path=self.config_path).items()):
+                tunnel_entries.append({"name": entry_name, "url": str(entry_value.get("url") or "")})
+        except Exception:  # pragma: no cover - 방어용
+            tunnel_entries = []
         return {
             "ok": True,
             "app": APP_NAME,
             "version": APP_VERSION,
             "time": format_timestamp(),
+            "telegram": {
+                "has_token": bool(telegram_token),
+                "token_hint": mask_secret(telegram_token),
+                "chat_id": telegram_chat,
+                "auto_send": bool(self.config.get("apk_export_telegram", True)),
+            },
+            "tunnel": {"entries": tunnel_entries},
+            "export": {"dir": str(export_dir_from(self.config.get("apk_export_dir")))},
             "mobile": {
                 "on": bool(self.mobile_server is not None and self.mobile_server.running),
                 "port": port,
@@ -10729,10 +11487,23 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         action = str(action or "").strip()
         if action not in MOBILE_ACTIONS:
             return False, f"허용되지 않은 동작입니다: {action or '(없음)'}"
-        if action in ("sync", "web", "android"):
+        if action in ("sync", "web", "android", "export"):
             entry = self._entry_for_key(str(project or ""))
             if entry is None:
                 return False, "그 프로젝트를 찾을 수 없습니다. PC 화면에서 한 번 실행해 [내 프로젝트]에 남겨 주세요."
+            if action == "export":
+                slug = str(entry.get("slug") or "")
+                try:
+                    spec = spec_for_slug(slug)
+                except LauncherError as exc:  # pragma: no cover - 방어용
+                    return False, str(exc)
+                if not can_try_android(spec):
+                    return False, f"'{spec.label}' 은(는) APK 를 만드는 프로젝트가 아닙니다."
+                ok, message = self._run_saved_project(entry, mode="export", quiet=True)
+                if ok:
+                    telegram = "텔레그램으로도 보냅니다" if self.export_telegram_enabled() else "텔레그램은 꺼져 있습니다"
+                    message = f"📦 공유용 APK 만들기를 시작했습니다 — {telegram}. 진행 상황은 아래 로그에 보입니다."
+                return ok, message
             return self._run_saved_project(entry, mode=action, quiet=True)
         if action == "stop":
             stopped = self._stop(str(project or "") or None)
@@ -10750,7 +11521,16 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 return False, "이미 런처 업데이트를 확인하는 중입니다."
             self._remote_update = True
             self._self_update()
-            return True, "런처 업데이트를 확인합니다. 새 버전이면 자동으로 설치하며, 다시 시작은 PC 화면에서 눌러 주세요."
+            return True, (
+                "런처 업데이트를 확인합니다. 새 버전이면 확인 창 없이 바로 설치하고, "
+                "설치가 끝나면 2초 뒤 저절로 새 버전으로 다시 시작합니다 — 잠시 뒤 폰 화면을 새로고침하고 같은 PIN 으로 연결해 주세요."
+            )
+        if action == "restart":
+            # v1.6.10 — 폰에서 업데이트를 끝냈을 때 PC 앞에 가지 않고 새 버전으로 다시 뜨게 한다.
+            # 응답이 폰에 닿은 뒤(0.8초) 다시 시작해야 브라우저가 '연결 끊김'을 잡지 않는다.
+            self._append("🔁 폰에서 요청한 런처 다시 시작 — 새 버전으로 뜨면 폰 화면을 새로고칠해 주세요.", "ok")
+            self.root.after(800, lambda: self._restart_launcher(Path(__file__).resolve().parent))
+            return True, "런처를 다시 시작합니다. 5~10초 뒤 폰 화면을 새로고침하고 같은 PIN 으로 다시 연결해 주세요."
         if action == "stop_server":
             record = self.servers.get(str(target or project or ""))
             if record is None or not record.running:
@@ -11702,7 +12482,13 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
 
         device = self._device_map.get(self.device_var.get(), "")
         try:
-            steps = project_steps(chosen, device=device or None, expose=self.mobile_enabled())
+            steps = project_steps(
+                chosen,
+                device=device or None,
+                expose=self.mobile_enabled(),
+                export_dir=str(self.config.get("apk_export_dir") or ""),
+                telegram=self.export_telegram_enabled(),
+            )
         except LauncherError as exc:
             if quiet:
                 self._append(f"⚠ {exc}", "warn")
@@ -11711,6 +12497,11 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return False, str(exc)
 
         extra = [f"저장된 프로젝트 · {slug}", f"작업 폴더: {work_dir}"]
+        if str(chosen.get("mode")) == "export":
+            extra.append(f"내보낼 폴더: {export_dir_from(self.config.get('apk_export_dir'))}")
+            extra.append(
+                "텔레그램 전송: " + ("켜짐" if self.export_telegram_enabled() else "꺼짐 (설정에서 켈 수 있습니다)")
+            )
         if chosen.get("mode") == "android" and not device:
             steps = project_without_device_steps(steps)
             extra.append("연결된 기기가 없어 APK 만 만듭니다.")
@@ -11818,8 +12609,8 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         )
         if remote:
             # 폰에서 누른 업데이트 — 물어보지 않고 그대로 설치한다 (다시 시작은 PC에서).
-            self._append("• 폰에서 요청한 업데이트라 확인 창 없이 설치합니다.", "info")
-            self._install_update(result, ask_restart=False)
+            self._append("• 폰에서 요청한 업데이트라 확인 창 없이 설치하고, 설치가 끝나면 2초 뒤 새 버전으로 다시 시작합니다.", "info")
+            self._install_update(result, ask_restart=False, remote_restart=True)
             return
         if not messagebox.askyesno(
             APP_NAME,
@@ -11834,7 +12625,9 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
             return
         self._install_update(result)
 
-    def _install_update(self, result: "LauncherUpdate", ask_restart: bool = True) -> None:
+    def _install_update(
+        self, result: "LauncherUpdate", ask_restart: bool = True, remote_restart: bool = False
+    ) -> None:
         base = Path(__file__).resolve().parent
         try:
             installed = install_launcher_update(result.files, target_dir=base)
@@ -11856,6 +12649,15 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
         self.status_var.set("✅ 런처 업데이트 완료")
         self._append(f"✅ 런처를 v{version} 로 업데이트했습니다.", "ok")
         if not ask_restart:
+            if remote_restart:
+                # v1.6.10 — 폰에서 올린 업데이트는 2초 뒤 새 버전으로 **저절로** 다시 시작한다
+                # (PC 앞에 가지 않아도 새 화면·새 기능이 바로 뜨게).
+                self._append(
+                    "  · 폰에서 요청한 업데이트라 2초 뒤 새 버전으로 다시 시작합니다 — 잠시 뒤 폰 화면을 새로고침하고 같은 PIN 으로 다시 연결해 주세요.",
+                    "info",
+                )
+                self.root.after(2000, lambda: self._restart_launcher(base))
+                return
             self._append("  · 폰에서 요청한 업데이트 — PC 화면의 [🔄 런처 업데이트]나 실행하기.bat 로 다시 시작하면 새 버전으로 뜨던 리모콘도 새로 열립니다.", "info")
             return
         if messagebox.askyesno(
@@ -11971,6 +12773,33 @@ class LauncherApp:  # pragma: no cover - 화면 코드는 GUI 환경에서만 �
                 elif kind == "update":
                     event, data = payload  # type: ignore[misc]
                     self._apply_update_event(str(event), data)
+                elif kind == "telegram_saved":
+                    # 폰에서 저장한 토큰·chat_id 를 PC 설정에도 반영한다 (v1.6.10)
+                    info = payload if isinstance(payload, dict) else {}
+                    if info.get("token"):
+                        self.config["telegram_bot_token"] = str(info.get("token"))
+                    if info.get("chat_id"):
+                        self.config["telegram_chat_id"] = str(info.get("chat_id"))
+                    self.config["apk_export_telegram"] = True
+                    try:
+                        save_config(self.config, self.config_path)
+                    except OSError as exc:  # pragma: no cover - 디스크 오류
+                        self._append(f"⚠ 설정을 저장하지 못했습니다: {exc}", "warn")
+                    try:
+                        self._refresh_export_hint()
+                    except Exception:  # pragma: no cover - 화면을 만들기 전
+                        pass
+                    if info.get("chat_id"):
+                        self._append(f"✈️ 폰에서 텔레그램 설정을 저장했습니다 — chat_id {info.get('chat_id')}", "ok")
+                    else:
+                        self._append("✈️ 폰에서 텔레그램 봇 토큰을 저장했습니다 — 대화방은 APK 를 보낼 때 다시 찾습니다.", "info")
+                elif kind == "tunnel_saved":
+                    info = payload if isinstance(payload, dict) else {}
+                    self._append(
+                        f"🌐 폰에서 외부 터널 토큰을 저장했습니다: {info.get('name') or '?'}"
+                        + (f" → {info.get('url')}" if info.get("url") else ""),
+                        "ok",
+                    )
                 elif kind == "done":
                     ok, message = payload  # type: ignore[misc]
                     self._finish(bool(ok), str(message), key=key)
@@ -12152,6 +12981,8 @@ def cli_self_test() -> int:  # pragma: no cover - 콘솔 진단용
     console_print(f"감시 기록  : {auto_watch_log_path(resolve_config_path())}")
     for line in tunnel_summary_lines():  # 외부 터널(Cloudflare) — 토큰 값은 찍지 않는다 (v1.6.9)
         console_print(line)
+    for line in telegram_summary_lines(config_path=resolve_config_path(Path(__file__).resolve().parent)):
+        console_print(line)  # 텔레그램(APK 전송) — 토큰은 가려서 보여 준다 (v1.6.10)
     mobile_info_lines()
     config = load_config()
     office_url = normalize_office_url(config.get("office_server_url")) or "미설정 (⚪)"
@@ -12195,6 +13026,40 @@ def mobile_info_lines(path: Optional[Path | str] = None) -> None:  # pragma: no 
         console_print("접속 주소    : 찾지 못함 — 네트워크 연결을 확인해 주세요")
 
 
+def telegram_find_chat_cli(path: Optional[Path | str] = None) -> int:  # pragma: no cover - 콘솔 진단용
+    """`--telegram-find-chat` — 봇 토큰만으로 getUpdates 에서 chat_id 를 찾아 설정에 저장한다 (v1.6.10).
+
+    외부 .bat 이 토큰을 `telegram.json` 에 넣은 뒤 이 명령을 한 번 부르면 chat_id 까지 끝난다.
+    """
+    make_console_safe()
+    config_path = Path(path) if path is not None else resolve_config_path(Path(__file__).resolve().parent)
+    config = load_config(config_path)
+    token, chat = effective_telegram_settings(config, config_path=config_path)
+    if not token:
+        console_print("⚠ 텔레그램 봇 토큰이 없습니다. 먼저 아래 파일의 telegram_bot_token 에 넣어 주세요:")
+        console_print("   " + str(telegram_settings_path()))
+        return 1
+    if chat:
+        console_print(f"이미 chat_id 가 있습니다: {chat}")
+        return 0
+    found = telegram_detect_chat_id(token)
+    if not found.ok:
+        console_print("⚠ " + found.error)
+        return 1
+    config["telegram_bot_token"] = token
+    config["telegram_chat_id"] = found.chat_id
+    try:
+        save_config(config, config_path)
+    except OSError as exc:  # pragma: no cover - 디스크 오류
+        console_print(f"⚠ config.json 에 쓰지 못했습니다: {exc}")
+    try:
+        save_telegram_settings(config, config_path=config_path)
+    except OSError as exc:  # pragma: no cover - 디스크 오류
+        console_print(f"⚠ telegram.json 에 쓰지 못했습니다: {exc}")
+    console_print("✔ " + found.message())
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # 한글 윈도우 콘솔(cp949)에서 --version 의 기호·이모지가 죽이지 않게 (v1.6.7)
@@ -12211,6 +13076,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for line in tunnel_summary_lines(config_path=resolve_config_path(Path(__file__).resolve().parent)):
             console_print(line)
         return 0
+    if "--telegram-info" in argv:
+        make_console_safe()
+        for line in telegram_summary_lines(config_path=resolve_config_path(Path(__file__).resolve().parent)):
+            console_print(line)
+        return 0
+    if "--telegram-find-chat" in argv:
+        return telegram_find_chat_cli()
     if "--self-test" in argv or "--check" in argv:
         return cli_self_test()
 

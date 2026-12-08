@@ -5399,7 +5399,7 @@ def test_telegram_send_document_posts_multipart_with_the_file(tmp_path):
         ok, message = pl.telegram_send_document(
             "123:ABC", "777", apk, "새 APK", base_url=f"http://127.0.0.1:{stub.port}"
         )
-    assert ok is True and "보냈습니다" in message
+    assert ok is True and "텔레그램으로 APK 전송 완료!" in message
     request = stub.requests[0]
     assert request["path"] == "/bot123:ABC/sendDocument"
     assert str(request["type"]).startswith("multipart/form-data; boundary=")
@@ -6089,7 +6089,7 @@ class VersionProc:
 
 def test_backend_port_state_uses_health_to_tell_our_server_from_another_program():
     """포트가 열려 있어도 /health 가 200 이면 '우리 서버', 아니면 '다른 프로그램' (v1.6.7)."""
-    assert str(pl.APP_VERSION) == "1.6.9"
+    assert str(pl.APP_VERSION) == "1.6.10"
     assert pl.backend_port_state(8000, listen=lambda _p: False) == pl.BACKEND_PORT_FREE
 
     seen: list[str] = []
