@@ -92,6 +92,8 @@ class BackgroundMusicController extends ChangeNotifier implements GameAmbient {
   }
 
   Future<void> _start() async {
+    // 게임 화면에 머무는 동안에는 게임 BGM과 겹치지 않게 켜지 않습니다.
+    if (_duckedByGame) return;
     try {
       final player = _player ??= AudioPlayer();
       await player.setReleaseMode(ReleaseMode.loop);
