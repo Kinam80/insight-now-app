@@ -108,8 +108,8 @@ def free_port() -> int:
 # ──────────────────────────────────────────────────────────────
 
 
-def test_version_is_1_6_11():
-    assert pl.APP_VERSION == "1.6.11"
+def test_version_is_1_6_12():
+    assert pl.APP_VERSION == "1.6.12"
 
 
 def test_record_exported_apk_keeps_path_name_size_time_project(tmp_path):
