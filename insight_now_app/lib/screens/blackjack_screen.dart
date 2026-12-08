@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
+import '../services/game_audio.dart';
 import '../services/session.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bet_controls.dart';
@@ -19,10 +21,14 @@ class BlackjackScreen extends StatefulWidget {
     super.key,
     required this.initialChips,
     this.onBalanceChanged,
+    this.audio,
   });
 
   final int initialChips;
   final ValueChanged<int>? onBalanceChanged;
+
+  /// 테스트에서 소리를 끄거나 가짜로 바꿀 때만 넘깁니다(앱에서는 null → 공용 인스턴스).
+  final GameAudio? audio;
 
   @override
   State<BlackjackScreen> createState() => _BlackjackScreenState();
@@ -39,6 +45,11 @@ class _BlackjackScreenState extends State<BlackjackScreen>
   static const _mint = Color(0xFF4FD1C5);
   static const _rose = Color(0xFFFB7185);
 
+  // 라이트 바탕(카드·버튼·안내) 위의 글자는 진한 톤을 씁니다.
+  static const _goldInk = AppColors.amber;
+  static const _mintInk = AppColors.teal;
+  static const _roseInk = AppColors.rose;
+
   static const _bets = <int>[1, 5, 10, 20, 50];
   // 서버 상한(app/services/arcade_engine.py BLACKJACK_MAX_WAGER=50)
   static const BetRules _betRules = BetRules(min: 1, max: kTechnicalMaxWager);
@@ -52,6 +63,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
 
   late final AnimationController _dealController;
   late final AnimationController _resultController;
+  late final GameAudio _audio = widget.audio ?? GameAudio.instance;
 
   @override
   void initState() {
@@ -66,6 +78,8 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       vsync: this,
       duration: const Duration(milliseconds: 620),
     );
+    unawaited(_audio.init());
+    unawaited(_audio.playBgm(GameBgm.arcade));
     _syncDealAnimation();
     _loadChips();
   }
@@ -133,7 +147,9 @@ class _BlackjackScreenState extends State<BlackjackScreen>
     if (game.state == 'player') {
       _syncDealAnimation();
       HapticFeedback.lightImpact();
+      unawaited(_audio.playSfx(GameSfx.cardDeal));
     } else {
+      unawaited(_audio.playSfx(GameSfx.cardFlip));
       _dealController.duration = _skipAnimation
           ? const Duration(milliseconds: 1)
           : const Duration(milliseconds: 520);
@@ -145,6 +161,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
         _resultController.forward(from: 0);
       }
       _playResultHaptic(game.result);
+      unawaited(_audio.playSettle(game.net, jackpot: game.result == 'blackjack'));
     }
   }
 
@@ -184,8 +201,11 @@ class _BlackjackScreenState extends State<BlackjackScreen>
   Future<void> _start() {
     if (_wager > _chips) {
       setState(() => _notice = '칩이 부족합니다. 베팅을 낮추거나 무료 칩을 받아 보세요.');
+      unawaited(_audio.playSfx(GameSfx.error));
       return Future<void>.value();
     }
+    unawaited(_audio.playSfx(GameSfx.chipBet));
+    unawaited(_audio.playSfx(GameSfx.cardShuffle));
     return _run(() => _post('game/blackjack/start', {'wager': _wager}));
   }
 
@@ -749,17 +769,17 @@ class _BlackjackScreenState extends State<BlackjackScreen>
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
       decoration: BoxDecoration(
-        color: (positive ? _mint : _rose).withValues(alpha: 0.12),
+        color: (positive ? _mintInk : _roseInk).withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(13),
         border: Border.all(
-          color: (positive ? _mint : _rose).withValues(alpha: 0.4),
+          color: (positive ? _mintInk : _roseInk).withValues(alpha: 0.35),
         ),
       ),
       child: Text(
         _notice ?? '',
         textAlign: TextAlign.center,
         style: TextStyle(
-          color: positive ? _mint : const Color(0xFFFECDD3),
+          color: positive ? _mintInk : _roseInk,
           fontSize: 12,
           fontWeight: FontWeight.w700,
         ),
@@ -778,7 +798,7 @@ class _BlackjackScreenState extends State<BlackjackScreen>
             balance: _chips,
             wager: _wager,
             presets: _bets,
-            accent: _gold,
+            accent: _goldInk,
             enabled: !_busy,
             onChanged: (value) => setState(() => _wager = value),
           ),
@@ -812,10 +832,16 @@ class _BlackjackScreenState extends State<BlackjackScreen>
               padding: const EdgeInsets.only(top: 8),
               child: TextButton.icon(
                 onPressed: _busy ? null : _claimDailyChips,
-                icon: const Icon(Icons.card_giftcard_rounded, color: _mint),
+                icon: const Icon(
+                  Icons.card_giftcard_rounded,
+                  color: _mintInk,
+                ),
                 label: const Text(
                   '무료 칩 200개 받기',
-                  style: TextStyle(color: _mint, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: _mintInk,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ),
@@ -835,8 +861,8 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                 child: FilledButton(
                   onPressed: _busy || !game.canHit ? null : _hit,
                   style: FilledButton.styleFrom(
-                    backgroundColor: _mint,
-                    foregroundColor: _feltDark,
+                    backgroundColor: _mintInk,
+                    foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(15),
                     ),
@@ -855,8 +881,9 @@ class _BlackjackScreenState extends State<BlackjackScreen>
                 child: FilledButton(
                   onPressed: _busy || !game.canStand ? null : _stand,
                   style: FilledButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: _background,
+                    backgroundColor: AppColors.surfaceAlt,
+                    foregroundColor: AppColors.ink,
+                    side: const BorderSide(color: AppColors.borderStrong),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(15),
                     ),
@@ -877,8 +904,8 @@ class _BlackjackScreenState extends State<BlackjackScreen>
           child: OutlinedButton(
             onPressed: _busy || !doubleAffordable ? null : _double,
             style: OutlinedButton.styleFrom(
-              foregroundColor: _gold,
-              side: BorderSide(color: _gold.withValues(alpha: 0.55)),
+              foregroundColor: _goldInk,
+              side: BorderSide(color: _goldInk.withValues(alpha: 0.55)),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(15),
               ),

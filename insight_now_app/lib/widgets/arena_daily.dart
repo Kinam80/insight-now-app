@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
 import 'arena_art.dart';
 
-/// 아레나 색상 팔레트(화면과 위젯이 같은 값을 씁니다).
+/// 어두운 전투 무대(스프라이트 위 HUD·밤하늘 캔버스)에서 쓰는 색.
+///
+/// 라이트 테마 화면의 카드에서는 [ArenaInk]를 씁니다. 파스텔 값은 어두운
+/// 배경 위에서만 대비가 맞습니다.
 class ArenaPalette {
   const ArenaPalette._();
   static const surface = Color(0xFF0D1F30);
@@ -12,6 +16,25 @@ class ArenaPalette {
   static const rose = Color(0xFFFB7185);
   static const violet = Color(0xFFC084FC);
   static const blue = Color(0xFF60A5FA);
+}
+
+/// 라이트 테마(흰 카드·오프화이트 바탕) 위에서 쓰는 색.
+///
+/// 예전에는 어두운 테마 기준의 파스텔·흰 글자를 그대로 써서 흰 카드 위에
+/// 글자가 보이지 않았습니다. 앱 공통 토큰을 그대로 받아 대비를 보장합니다.
+class ArenaInk {
+  const ArenaInk._();
+  static const ink = AppColors.ink;
+  static const ink2 = AppColors.ink2;
+  static const ink3 = AppColors.ink3;
+  static const gold = AppColors.amber;
+  static const mint = AppColors.teal;
+  static const rose = AppColors.rose;
+  static const violet = AppColors.violet;
+  static const blue = AppColors.sky;
+  static const line = AppColors.border;
+  static const fill = AppColors.surfaceAlt;
+  static const sunk = AppColors.surfaceSunken;
 }
 
 /// 서버가 내려 주는 "오늘 남은 아레나 도전 횟수" 상태.
@@ -119,7 +142,7 @@ class ArenaDailyQuotaBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final warn = quota.exhausted;
-    final color = warn ? ArenaPalette.rose : ArenaPalette.gold;
+    final color = warn ? ArenaInk.rose : ArenaInk.gold;
     final progress = quota.limit <= 0
         ? 0.0
         : (quota.remaining / quota.limit).clamp(0.0, 1.0).toDouble();
@@ -128,9 +151,9 @@ class ArenaDailyQuotaBar extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
+        color: color.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
+        border: Border.all(color: color.withValues(alpha: 0.32)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -141,7 +164,7 @@ class ArenaDailyQuotaBar extends StatelessWidget {
                 child: Text(
                   quota.badgeLabel,
                   style: TextStyle(
-                    color: warn ? ArenaPalette.rose : Colors.white,
+                    color: color,
                     fontSize: 14,
                     fontWeight: FontWeight.w900,
                   ),
@@ -150,12 +173,12 @@ class ArenaDailyQuotaBar extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.06),
+                  color: ArenaInk.fill,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
                   quota.refillCountLabel,
-                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                  style: const TextStyle(color: ArenaInk.ink2, fontSize: 10),
                 ),
               ),
             ],
@@ -166,14 +189,14 @@ class ArenaDailyQuotaBar extends StatelessWidget {
             child: LinearProgressIndicator(
               value: progress,
               minHeight: 6,
-              backgroundColor: Colors.white.withValues(alpha: 0.08),
+              backgroundColor: ArenaInk.sunk,
               valueColor: AlwaysStoppedAnimation<Color>(color),
             ),
           ),
           const SizedBox(height: 8),
           Text(
             quota.hint,
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5, height: 1.4),
+            style: const TextStyle(color: ArenaInk.ink2, fontSize: 10.5, height: 1.4),
           ),
           const SizedBox(height: 10),
           SizedBox(
@@ -187,14 +210,14 @@ class ArenaDailyQuotaBar extends StatelessWidget {
                       height: 14,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: ArenaPalette.gold,
+                        color: ArenaInk.gold,
                       ),
                     )
                   : const Icon(Icons.play_circle_fill_rounded, size: 18),
               style: OutlinedButton.styleFrom(
-                foregroundColor: ArenaPalette.gold,
+                foregroundColor: ArenaInk.gold,
                 side: BorderSide(
-                  color: ArenaPalette.gold.withValues(alpha: canRefill ? 0.6 : 0.2),
+                  color: ArenaInk.gold.withValues(alpha: canRefill ? 0.55 : 0.2),
                 ),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
@@ -260,7 +283,7 @@ class ArenaEquipSlotCard extends StatelessWidget {
             ? (equipped['enhance_level'] as num).toInt()
             : int.tryParse('${equipped['enhance_level']}') ?? 0);
     final bonus = equipped?['total_stats'] ?? equipped?['bonus'];
-    final color = equipped == null ? Colors.white24 : ArenaPalette.mint;
+    final color = equipped == null ? ArenaInk.ink3 : ArenaInk.mint;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -268,7 +291,7 @@ class ArenaEquipSlotCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withValues(alpha: equipped == null ? 0.25 : 0.45)),
+        border: Border.all(color: color.withValues(alpha: equipped == null ? 0.22 : 0.4)),
       ),
       child: Row(
         children: [
@@ -282,20 +305,20 @@ class ArenaEquipSlotCard extends StatelessWidget {
                   children: [
                     Text(
                       label,
-                      style: const TextStyle(color: Colors.white54, fontSize: 10),
+                      style: const TextStyle(color: ArenaInk.ink3, fontSize: 10),
                     ),
                     if (equipped != null && level > 0) ...[
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                         decoration: BoxDecoration(
-                          color: ArenaPalette.gold.withValues(alpha: 0.16),
+                          color: ArenaInk.gold.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(7),
                         ),
                         child: Text(
                           '+$level',
                           style: const TextStyle(
-                            color: ArenaPalette.gold,
+                            color: ArenaInk.gold,
                             fontSize: 9,
                             fontWeight: FontWeight.w900,
                           ),
@@ -308,7 +331,7 @@ class ArenaEquipSlotCard extends StatelessWidget {
                 Text(
                   equipped == null ? '비어 있음' : '${equipped['name']}',
                   style: TextStyle(
-                    color: equipped == null ? Colors.white38 : Colors.white,
+                    color: equipped == null ? ArenaInk.ink3 : ArenaInk.ink,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
                   ),
@@ -316,7 +339,7 @@ class ArenaEquipSlotCard extends StatelessWidget {
                 if (equipped != null && bonus is Map && bonus.isNotEmpty)
                   Text(
                     _bonusText(Map<String, dynamic>.from(bonus)),
-                    style: const TextStyle(color: Colors.white54, fontSize: 10),
+                    style: const TextStyle(color: ArenaInk.ink2, fontSize: 10),
                   ),
               ],
             ),
@@ -325,7 +348,7 @@ class ArenaEquipSlotCard extends StatelessWidget {
             TextButton(
               onPressed: onOpenShop,
               style: TextButton.styleFrom(
-                foregroundColor: ArenaPalette.gold,
+                foregroundColor: ArenaInk.gold,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 minimumSize: const Size(0, 32),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -417,12 +440,8 @@ class ArenaShopItemCard extends StatelessWidget {
     final affordable = chips >= price;
     // 보스 드롭 장비는 등급 색(신화=금)을, 상점 장비는 티어 색을 씁니다.
     final color = dropOnly
-        ? arenaRarityColor(rarity)
-        : tier >= 3
-        ? ArenaPalette.violet
-        : tier == 2
-        ? ArenaPalette.blue
-        : ArenaPalette.mint;
+        ? arenaRarityInkColor(rarity)
+        : arenaTierInkColor(tier);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -453,7 +472,7 @@ class ArenaShopItemCard extends StatelessWidget {
                             '${item['name']}',
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: Colors.white,
+                              color: ArenaInk.ink,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w900,
                             ),
@@ -464,7 +483,7 @@ class ArenaShopItemCard extends StatelessWidget {
                           Text(
                             '+$level',
                             style: const TextStyle(
-                              color: ArenaPalette.gold,
+                              color: ArenaInk.gold,
                               fontSize: 12,
                               fontWeight: FontWeight.w900,
                             ),
@@ -493,7 +512,7 @@ class ArenaShopItemCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       _statsText(item['total_stats']),
-                      style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                      style: const TextStyle(color: ArenaInk.ink2, fontSize: 10.5),
                     ),
                   ],
                 ),
@@ -513,7 +532,7 @@ class ArenaShopItemCard extends StatelessWidget {
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
+                color: ArenaInk.fill,
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
@@ -533,9 +552,9 @@ class ArenaShopItemCard extends StatelessWidget {
               child: OutlinedButton(
                 onPressed: busy ? null : onBuy,
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: affordable ? ArenaPalette.gold : Colors.white38,
+                  foregroundColor: affordable ? ArenaInk.gold : ArenaInk.ink3,
                   side: BorderSide(
-                    color: (affordable ? ArenaPalette.gold : Colors.white24)
+                    color: (affordable ? ArenaInk.gold : ArenaInk.line)
                         .withValues(alpha: 0.55),
                   ),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -556,9 +575,9 @@ class ArenaShopItemCard extends StatelessWidget {
                     child: OutlinedButton(
                       onPressed: busy ? null : onEquip,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: equipped ? Colors.white54 : ArenaPalette.mint,
+                        foregroundColor: equipped ? ArenaInk.ink3 : ArenaInk.mint,
                         side: BorderSide(
-                          color: (equipped ? Colors.white24 : ArenaPalette.mint)
+                          color: (equipped ? ArenaInk.line : ArenaInk.mint)
                               .withValues(alpha: 0.55),
                         ),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -579,9 +598,9 @@ class ArenaShopItemCard extends StatelessWidget {
                       onPressed: busy || level >= 10 ? null : onEnhance,
                       style: OutlinedButton.styleFrom(
                         foregroundColor:
-                            level >= 10 ? Colors.white24 : ArenaPalette.violet,
+                            level >= 10 ? ArenaInk.ink3 : ArenaInk.violet,
                         side: BorderSide(
-                          color: (level >= 10 ? Colors.white24 : ArenaPalette.violet)
+                          color: (level >= 10 ? ArenaInk.line : ArenaInk.violet)
                               .withValues(alpha: 0.55),
                         ),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -604,7 +623,7 @@ class ArenaShopItemCard extends StatelessWidget {
               child: Text(
                 '⚠️ +4부터 강화 실패 시 장비가 파괴될 수 있습니다. '
                 '이번 도전 파괴 확률 ${(breakRate * 100).toStringAsFixed(1)}% · 파괴되면 파편(칩)만 남습니다.',
-                style: const TextStyle(color: ArenaPalette.rose, fontSize: 9.5, height: 1.4),
+                style: const TextStyle(color: ArenaInk.rose, fontSize: 9.5, height: 1.4),
               ),
             ),
         ],
@@ -620,17 +639,17 @@ class ArenaShopItemCard extends StatelessWidget {
     bool dropOnly = false,
   }) {
     final (label, badgeColor) = !owned
-        ? (dropOnly ? ('보스 드롭 전용', ArenaPalette.violet) : ('미보유 · 구매 가능', Colors.white38))
+        ? (dropOnly ? ('보스 드롭 전용', ArenaInk.violet) : ('미보유 · 구매 가능', ArenaInk.ink3))
         : equipped
-            ? ('장착 중', ArenaPalette.mint)
-            : ('보유 · 미장착', ArenaPalette.gold);
+            ? ('장착 중', ArenaInk.mint)
+            : ('보유 · 미장착', ArenaInk.gold);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
           decoration: BoxDecoration(
-            color: badgeColor.withValues(alpha: 0.16),
+            color: badgeColor.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(

@@ -7,6 +7,7 @@ import 'package:insight_now_app/auth_provider.dart';
 import 'package:insight_now_app/navigation.dart';
 import 'package:insight_now_app/services/ad_service.dart';
 import 'package:insight_now_app/services/background_music_controller.dart';
+import 'package:insight_now_app/services/game_audio.dart';
 import 'package:insight_now_app/tabs/games_tab.dart';
 import 'package:insight_now_app/tabs/market_index_tab.dart';
 import 'package:insight_now_app/theme/app_theme.dart';
@@ -105,6 +106,26 @@ void main() {
     expect(find.textContaining('캐릭터 아레나'), findsNothing);
     expect(find.textContaining('아케이드'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('게임 배경음은 앱 시작이 아니라 게임 탭에 들어올 때만 흐른다', (tester) async {
+    final audio = GameAudio.instance;
+    await audio.init();
+    await audio.stopBgm();
+
+    await pumpApp(tester, const MainNavigationScreen());
+    // 앱을 켜자마자(지수 탭) 게임 음악이 저절로 흐르면 안 됩니다.
+    expect(audio.currentBgm, isNull);
+
+    await tester.tap(find.byKey(const Key('nav-game-center')));
+    await _settle(tester);
+    expect(audio.currentBgm, GameBgm.arcade);
+
+    // 다른 탭으로 나가면 깔끔히 멈춥니다.
+    await tester.tap(find.byKey(const Key('nav-1')));
+    await _settle(tester);
+    expect(audio.currentBgm, isNull);
+    expect(audio.pendingBgm, isNull);
   });
 }
 

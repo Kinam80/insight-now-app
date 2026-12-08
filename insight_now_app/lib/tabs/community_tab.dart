@@ -22,8 +22,10 @@ import '../screens/login_screen.dart';
 import '../screens/oddeven_screen.dart';
 import '../services/ad_service.dart';
 import '../services/api_http.dart';
+import '../services/game_audio.dart';
 import '../services/session.dart';
 import '../widgets/bet_controls.dart';
+import '../widgets/game_sound_button.dart';
 import '../theme/app_theme.dart';
 
 class CommunityTab extends StatefulWidget {
@@ -2260,6 +2262,7 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
   static const _purple = AppColors.violet;
 
   late final String _nickname;
+  final GameAudio _audio = GameAudio.instance;
   _CommunityProfile _profile = const _CommunityProfile.empty();
   int _chipBalance = 0;
   bool _claimingChips = false;
@@ -2313,6 +2316,7 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
       vsync: this,
       duration: const Duration(milliseconds: 420),
     );
+    unawaited(_audio.init());
     _loadProfile();
   }
 
@@ -2422,6 +2426,10 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
       milliseconds: _game == 'dropball' ? 1900 : 1650,
     );
     _motionController.stop();
+    // 게임별 시작음 — 슬롯은 릴 회전, 드랍볼은 공이 떨어지는 소리.
+    unawaited(
+      _audio.playSfx(_game == 'dropball' ? GameSfx.ballDrop : GameSfx.reelSpin),
+    );
     var settled = false;
     try {
       late final Map<String, dynamic> game;
@@ -2488,8 +2496,14 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
       settled = true;
       if (_winningLine.isNotEmpty || net > 0) {
         HapticFeedback.mediumImpact();
+        if (_game == 'slot777' && _slotPayout >= _wager * 5) {
+          unawaited(_audio.playSfx(GameSfx.jackpot));
+        } else {
+          unawaited(_audio.playSfx(GameSfx.coin));
+        }
       } else {
         HapticFeedback.selectionClick();
+        unawaited(_audio.playSfx(GameSfx.lose));
       }
     } catch (error) {
       if (mounted) setState(() => _message = _cleanError(error));
@@ -2513,6 +2527,7 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
     }
     _runnerController.stop();
     _runnerController.value = 0;
+    unawaited(_audio.playSfx(GameSfx.runStart));
     setState(() {
       _spinning = true;
       _message = '출발! 첫 상자를 향해 달립니다.';
@@ -2553,6 +2568,7 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
       _message = '상자를 여는 중…';
     });
     HapticFeedback.selectionClick();
+    unawaited(_audio.playSfx(GameSfx.footstep));
     if (!_skipAnimation) {
       _runnerController.repeat(reverse: true);
       await Future<void>.delayed(const Duration(milliseconds: 620));
@@ -2595,10 +2611,13 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
       });
       if (bust) {
         HapticFeedback.heavyImpact();
+        unawaited(_audio.playSfx(GameSfx.defeat));
       } else if (game['auto_cashout'] == true) {
         HapticFeedback.mediumImpact();
+        unawaited(_audio.playSfx(GameSfx.jackpot));
       } else {
         HapticFeedback.lightImpact();
+        unawaited(_audio.playSfx(GameSfx.coin));
       }
     } catch (error) {
       if (mounted) setState(() => _message = _cleanError(error));
@@ -2634,6 +2653,7 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
             '💰 ${game['opened'] ?? _runnerOpened}개 통과 정산 · ${payout}P 회수';
       });
       HapticFeedback.mediumImpact();
+      unawaited(_audio.playSfx(GameSfx.cashout));
     } catch (error) {
       if (mounted) setState(() => _message = _cleanError(error));
     } finally {
@@ -2692,6 +2712,10 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
     _slotBoard = finalBoard;
     _motionController.duration = const Duration(milliseconds: 1650);
     _motionController.forward(from: 0);
+    // 릴이 한 칸씩 멈추는 소리(연출 스킵이면 내지 않습니다).
+    _animationTimer = Timer(const Duration(milliseconds: 1500), () {
+      unawaited(_audio.playSfx(GameSfx.reelStop));
+    });
   }
 
   Future<void> _startAuto() async {
@@ -2733,6 +2757,8 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
   }
 
   void _selectGame(String game) {
+    // 게임 카드를 누를 때의 짧은 선택음(음소거면 재생되지 않습니다).
+    unawaited(_audio.playSfx(GameSfx.uiSelect));
     if (game == 'blackjack') {
       _openBlackjack();
       return;
@@ -2821,6 +2847,8 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
             ),
           ),
         ),
+        // 게임 소리(배경음 + 효과음) 한 번에 끄기 — 아레나와 같은 설정을 씁니다.
+        GameSoundButton(audio: _audio, activeColor: _purple),
       ],
     );
   }

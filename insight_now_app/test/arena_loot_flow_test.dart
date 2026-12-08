@@ -14,7 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:insight_now_app/screens/arena_screen.dart';
-import 'package:insight_now_app/services/arena_audio.dart';
+import 'package:insight_now_app/services/game_audio.dart';
 import 'package:insight_now_app/services/session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -497,7 +497,7 @@ Future<void> _pumpArena(WidgetTester tester, _FakeLootServer server) async {
       home: ArenaScreen(
         initialChips: server.chips,
         httpClient: server.client,
-        audio: ArenaAudio(enabled: false),
+        audio: GameAudio(enabled: false),
         stageAdWatcher: () async => true,
       ),
     ),
