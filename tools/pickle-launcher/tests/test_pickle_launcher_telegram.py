@@ -414,7 +414,7 @@ def test_export_steps_flag_telegram(tmp_path):
 
 def test_export_mode_has_label():
     assert pl.PROJECT_MODE_LABELS["export"]
-    assert pl.MOBILE_ACTION_LABELS["export"] == "공유용 APK 만들기"
+    assert pl.MOBILE_ACTION_LABELS["export"] == "APK 파일 만들기"
 
 
 def test_mobile_actions_allow_export_and_restart():

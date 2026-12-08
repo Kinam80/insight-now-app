@@ -88,7 +88,7 @@ def tokens_file(tmp_path: Path, payload: object) -> Path:
 
 
 def test_version_is_1_6_12():
-    assert pl.APP_VERSION == "1.6.12"
+    assert pl.APP_VERSION == "1.6.13"
 
 
 def test_tunnel_paths_are_fixed_under_user_profile(tmp_path, monkeypatch):

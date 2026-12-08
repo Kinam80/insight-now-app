@@ -1,4 +1,4 @@
-"""pickle-launcher v1.6.11 — 폰 리모콘에서 공유 APK 를 바로 내려받는 테스트.
+"""pickle-launcher v1.6.13 — 폰 리모콘에서 만든 APK 파일을 바로 내려받는 테스트.
 
 검증 범위
 - [📦 공유용 APK] 결과를 런처 상태(config.json)에 남기는지 (경로·파일명·크기·시각·프로젝트명)
@@ -109,7 +109,7 @@ def free_port() -> int:
 
 
 def test_version_is_1_6_12():
-    assert pl.APP_VERSION == "1.6.12"
+    assert pl.APP_VERSION == "1.6.13"
 
 
 def test_record_exported_apk_keeps_path_name_size_time_project(tmp_path):
@@ -272,7 +272,7 @@ def test_download_404_when_nothing_recorded(tmp_path):
     assert response.status == 404
     payload = json.loads(response.body.decode("utf-8"))
     assert payload["ok"] is False
-    assert "공유 APK" in payload["error"]
+    assert "APK 파일" in payload["error"]
 
 
 def test_download_404_when_file_deleted(tmp_path):

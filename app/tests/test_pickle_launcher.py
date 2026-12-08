@@ -4288,7 +4288,7 @@ def test_custom_repo_web_run_still_points_to_android_and_sync(tmp_path):
     with pytest.raises(pl.LauncherError) as excinfo:
         pl.build_web_steps(spec, tmp_path)
     message = str(excinfo.value)
-    assert "안드로이드" in message and "최신 코드만 받기" in message
+    assert "USB 폰 설치" in message and "최신 코드만 받기" in message
 
 
 def test_android_ready_decides_the_phone_button(tmp_path):
@@ -5294,7 +5294,7 @@ def test_export_step_copies_the_apk_and_reveals_it(tmp_path, monkeypatch):
     target = folder / "AI_소설_스튜디오_20261206_2310.apk"
     assert target.is_file() and target.read_bytes() == b"PK\x03\x04payload"
     logs = [payload[0] for kind, payload in events if kind == "log"]
-    assert any("📦 공유용 APK를 저장했습니다" in line for line in logs)
+    assert any("📦 APK 파일을 저장했습니다" in line for line in logs)
     exported = [payload for kind, payload in events if kind == "apk_exported"]
     assert exported and exported[0][0] == str(target)
     assert revealed == [str(target)]
@@ -5440,7 +5440,7 @@ def test_gui_has_the_apk_export_buttons(tmp_path, monkeypatch):
     config["work_dir"] = str(tmp_path)
     app = pl.LauncherApp(fake_tk.FakeRoot(), config, tmp_path / "config.json")
 
-    assert "공유용 APK 만들기" in app.export_button.cget("text")
+    assert "APK 파일 만들기" in app.export_button.cget("text")
     assert "내보내기 설정" in app.export_settings_button.cget("text")
     # 작업 버튼은 4개(2열 × 2줄) 그대로 — 칩·버튼이 겹치지 않게 줄을 나눠 놓았다
     cells = [button.grid_info for button in app._action_buttons]
@@ -6089,7 +6089,7 @@ class VersionProc:
 
 def test_backend_port_state_uses_health_to_tell_our_server_from_another_program():
     """포트가 열려 있어도 /health 가 200 이면 '우리 서버', 아니면 '다른 프로그램' (v1.6.7)."""
-    assert str(pl.APP_VERSION) == "1.6.12"
+    assert str(pl.APP_VERSION) == "1.6.13"
     assert pl.backend_port_state(8000, listen=lambda _p: False) == pl.BACKEND_PORT_FREE
 
     seen: list[str] = []
