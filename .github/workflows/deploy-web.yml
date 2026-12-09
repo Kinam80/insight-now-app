@@ -1,0 +1,72 @@
+name: Deploy Flutter Web
+
+# main에 머지될 때마다 앱(insight_now_app)을 웹으로 빌드해 GitHub Pages에 올립니다.
+# 형님이 APK를 빌드·설치하지 않아도 브라우저에서 바로 최신 화면을 볼 수 있습니다.
+#   https://kinam80.github.io/insight-now-app/
+on:
+  push:
+    branches: [main]
+    paths:
+      - "insight_now_app/**"
+      - ".github/workflows/deploy-web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 배포는 한 번에 하나만. 새 푸시가 오면 진행 중인 배포는 취소합니다.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.44.0"
+  BASE_HREF: /insight-now-app/
+
+jobs:
+  build:
+    name: Flutter Web 빌드
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: insight_now_app
+    steps:
+      - name: 저장소 받기
+        uses: actions/checkout@v4
+
+      - name: Flutter 설치
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 패키지 받기
+        run: flutter pub get
+
+      - name: 웹 빌드(릴리스)
+        run: flutter build web --release --base-href "$BASE_HREF"
+
+      - name: 새로고침·하위 경로 대비(404 → index)
+        run: cp build/web/index.html build/web/404.html
+
+      - name: Pages 배포 파일 묶기
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: insight_now_app/build/web
+
+  deploy:
+    name: GitHub Pages 배포
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 배포
+        id: deployment
+        uses: actions/deploy-pages@v4
