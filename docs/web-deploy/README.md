@@ -7,27 +7,26 @@
 - 빌드 대상: `insight_now_app/` (Flutter 앱)
 - 트리거: `main` 푸시 중 `insight_now_app/**` 또는 이 워크플로 파일이 바뀐 경우 + 수동 실행(`workflow_dispatch`)
 
-## 지금 상태 (2026-12-09)
+## 지금 상태 (2026-12-09 — 가동 중)
 
-- 코드 쪽 웹 호환성 작업은 끝났습니다 — `flutter analyze` 0건, `flutter test` 149개 통과,
-  `flutter build web --release --base-href /insight-now-app/` 성공, 390px 브라우저 렌더링·API 로딩 확인.
-- 남은 것은 **딱 두 가지 수동 설정**입니다. Pickle의 GitHub 앱 권한으로는
-  `.github/workflows/` 파일 쓰기와 Pages 켜기가 막혀 있습니다(HTTP 403).
+- 라이브: <https://kinam80.github.io/insight-now-app/> (HTTP 200)
+- 첫 배포: 커밋 `4948bb68` → [Actions 실행 48203510111](https://github.com/Kinam80/insight-now-app/actions/runs/48203510111) 빌드·배포 모두 성공
+- Pages 설정: **Source = GitHub Actions**, HTTPS 적용
+- 검증: `flutter analyze` 0건, `flutter test` 149개 통과(PR #94),
+  `flutter build web --release --base-href /insight-now-app/` 성공,
+  390px 브라우저에서 홈(지수)·뉴스·게임·머니톡·ETF 렌더링과 `api.hancum.com` 데이터 로딩 확인
+  (pageerror 0건, 실패 요청 0건).
 
-### 1) 워크플로 파일 추가 (1회)
+### 한 번만 하면 됐던 설정 (완료)
 
-이 폴더의 `deploy-web.yml` 내용을 `.github/workflows/deploy-web.yml`로 넣습니다.
+Pickle의 GitHub 앱에는 `workflows` 쓰기 권한과 Pages 관리 권한이 없어(HTTP 403) 아래 두 가지를
+사용자가 직접 했습니다. 워크플로 파일은 이 폴더의 `deploy-web.yml`과 같은 내용입니다.
 
-- GitHub 화면에서 새 파일: <https://github.com/Kinam80/insight-now-app/new/main?filename=.github/workflows/deploy-web.yml>
-- 위 주소로 열고, 이 폴더의 `deploy-web.yml` 내용을 붙여 넣은 뒤 **Commit changes**.
+1. `.github/workflows/deploy-web.yml` 추가 (커밋 `4948bb68`)
+2. <https://github.com/Kinam80/insight-now-app/settings/pages> → Source = **GitHub Actions**
 
-### 2) Pages 켜기 (1회)
-
-<https://github.com/Kinam80/insight-now-app/settings/pages> → **Build and deployment → Source**를
-**GitHub Actions**로 선택하고 저장합니다.
-
-두 가지가 끝나면 다음 `main` 푸시부터 자동으로 빌드·배포되고, Actions 탭에서
-"Deploy Flutter Web"을 눌러 바로 한 번 돌려볼 수도 있습니다.
+이제 `main`에 머지될 때마다 자동으로 빌드·배포됩니다. 바로 한 번 돌려보려면
+Actions 탭에서 **Deploy Flutter Web → Run workflow**.
 
 ## 웹에서 동작하는 범위
 
