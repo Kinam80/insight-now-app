@@ -200,7 +200,10 @@ class GameAudio extends ChangeNotifier with WidgetsBindingObserver {
   int get sfxRequests => _sfxRequests;
 
   static bool _deviceAudioAvailable() {
-    if (kIsWeb) return false;
+    // 웹 미리보기에서도 게임 소리를 냅니다 — audioplayers의 웹 구현이 있고,
+    // 브라우저 정책상 첫 터치(게임 탭 진입)·재생 버튼 뒤에 소리가 납니다.
+    // 재생 실패는 아래 playBgm/playSfx의 try/catch가 조용히 삼킵니다.
+    if (kIsWeb) return true;
     try {
       // 위젯 테스트(flutter test)는 오디오 플러그인이 없으므로 조용히 꺼 둡니다.
       if (Platform.environment.containsKey('FLUTTER_TEST')) return false;

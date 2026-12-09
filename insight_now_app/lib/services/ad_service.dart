@@ -1,11 +1,17 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 class AdService {
   /// 테스트·미리보기 환경에서 광고 SDK 호출을 끄는 스위치.
   /// (위젯 테스트에서는 광고 플러그인이 없어 호출이 예외로 이어집니다.)
-  static bool enabled = true;
+  ///
+  /// 광고 SDK는 Android/iOS 전용이라 웹 미리보기에서는 처음부터 꺼 둡니다.
+  /// 이렇게 하면 웹에서 [loadRewardedAd]·[loadInterstitialAd]가 플러그인을
+  /// 건드리지 않고 바로 null을 돌려주며, 화면은 "지금은 광고를 불러올 수
+  /// 없습니다" 안내만 보여 줍니다(포인트·보상 지급은 그대로 안전).
+  static bool enabled = !kIsWeb;
 
   InterstitialAd? _interstitialAd;
   bool _isLoading = false;

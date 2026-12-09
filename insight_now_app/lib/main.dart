@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:provider/provider.dart';
@@ -25,7 +26,17 @@ void main() async {
 
   // 4. 앱 실행 전 Supabase를 먼저 연결합니다.
   await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseKey);
-  await MobileAds.instance.initialize();
+
+  // 광고 SDK(google_mobile_ads)는 Android/iOS 전용입니다.
+  // 웹 미리보기에서는 플러그인이 없어 초기화가 실패하고, 실패하면 runApp까지
+  // 가지 못해 화면이 비어 버리므로 웹에서는 건너뜁니다.
+  if (!kIsWeb) {
+    try {
+      await MobileAds.instance.initialize();
+    } catch (error) {
+      debugPrint('MobileAds 초기화를 건너뜁니다: $error');
+    }
+  }
 
   // 게임 소리(허브·아레나·미니게임)와 앱 공통 배경음이 겹치지 않도록 연결합니다.
   // 게임 오디오는 화면에 들어가기 전에는 아무것도 재생하지 않습니다.
