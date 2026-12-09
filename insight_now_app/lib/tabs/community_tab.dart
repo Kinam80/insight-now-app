@@ -2330,10 +2330,22 @@ class _ArcadeGameHubState extends State<ArcadeGameHub>
   }
 
   Future<void> _loadProfile() async {
+    // 로그인 전에는 닉네임이 비어 있어 주소가 .../game/profile/ 로 끝나고
+    // 서버가 404를 돌려줍니다. 그 요청을 보내지 않고 안내만 남깁니다.
+    final nickname = _nickname.trim();
+    if (nickname.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _message = '로그인하면 게임 침과 내 기록을 불러옵니다.';
+        });
+      }
+      return;
+    }
     try {
       final response = await ApiHttp.get(
         Uri.parse(
-          '${ApiConstants.baseUrl}/api/chat/community/game/profile/${Uri.encodeComponent(_nickname)}',
+          '${ApiConstants.baseUrl}/api/chat/community/game/profile/${Uri.encodeComponent(nickname)}',
         ),
         headers: Session.headers(),
       ).timeout(const Duration(seconds: 15));
