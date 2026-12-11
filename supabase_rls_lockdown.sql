@@ -167,14 +167,22 @@ begin
     join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public'
   loop
-    execute format(
-      'revoke all on function public.%I(%s) from anon, authenticated, public',
-      r.proname, r.args
-    );
-    execute format(
-      'grant execute on function public.%I(%s) to service_role',
-      r.proname, r.args
-    );
+    -- 함수·집계 함수·프로시저를 한꺼번에 다루기 위해 ROUTINE 을 씁니다.
+    -- (회수와 부여는 한 묶음으로: 하나가 실패하면 둘 다 되돌려 서버 권한이 사라지지 않게)
+    begin
+      execute format(
+        'revoke all on routine public.%I(%s) from anon, authenticated, public',
+        r.proname, r.args
+      );
+      execute format(
+        'grant execute on routine public.%I(%s) to service_role',
+        r.proname, r.args
+      );
+    exception
+      when others then
+        -- 확장이 만든 특수 객체처럼 ROUTINE 문법으로 다룰 수 없는 경우는 건너뜁니다.
+        null;
+    end;
   end loop;
 end
 $$;
