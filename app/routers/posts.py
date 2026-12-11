@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from typing import Optional
 from app.core.auth import get_active_account, get_optional_account
 from app.core.security import decode_access_token
-from app.database import supabase
+from app.database import supabase_admin as supabase
 from app.services import point_pass, points, post_access
 from app.services.points import Account
 from datetime import datetime

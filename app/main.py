@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel
 # 기존 import문들 아래에 추가
-from app.database import FRIENDLY_TRANSIENT_MESSAGE, supabase
+from app.database import FRIENDLY_TRANSIENT_MESSAGE, supabase_admin as supabase
 from pathlib import Path
 
 # 서비스 함수 임포트

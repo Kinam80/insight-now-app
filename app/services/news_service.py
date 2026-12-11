@@ -1,4 +1,4 @@
-from app.database import supabase
+from app.database import supabase_admin as supabase
 from datetime import datetime, timezone, timedelta
 
 # 한국 시간대(KST) 설정

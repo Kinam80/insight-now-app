@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel
 from typing import Optional
 from app.core.auth import get_active_account, get_current_account
-from app.database import supabase
+from app.database import supabase_admin as supabase
 from app.core.security import decode_access_token
 from app.services import entitlements as entitlements_service
 from app.services import point_pass, points

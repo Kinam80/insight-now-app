@@ -394,6 +394,9 @@ class _RetryingClient:
         return getattr(self._client(), name)
 
 
+# `supabase`(공개 키 클라이언트)는 Supabase Auth 로그인·비밀번호 재설정 같은
+# `auth` 스키마 호출에만 씁니다. public 테이블은 RLS 로 anon 권한을 전면 차단했으므로
+# (supabase_rls_lockdown.sql) 데이터 읽기·쓰기는 반드시 `supabase_admin`(서버 전용 키)을 쓰세요.
 supabase = _RetryingClient("supabase")
 supabase_admin = _RetryingClient("supabase_admin")
 
