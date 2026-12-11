@@ -234,6 +234,7 @@ class _SettingsTabState extends State<SettingsTab> {
               const SizedBox(height: 8),
               if (loggedIn)
                 _buildActionTile(
+                  actionKey: const Key('settings-logout-button'),
                   icon: Icons.logout_rounded,
                   iconColor: AppColors.danger,
                   title: '로그아웃',
@@ -540,10 +541,12 @@ class _SettingsTabState extends State<SettingsTab> {
     required String subtitle,
     required VoidCallback? onTap,
     Widget? trailing,
+    Key? actionKey,
   }) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
+        key: actionKey,
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
         child: Ink(

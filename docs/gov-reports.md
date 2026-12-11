@@ -85,8 +85,10 @@ KDI 월간 경제동향을 받아 **한국어 브리핑 + 투자자 관점 주�
 
 - **잠긴 보고서는 `content`가 없습니다**. 열려 있으면 `content`(마크다운, 주석 포함)가
   들어갑니다. 과거 카드는 `access_type="free"`, `point_cost=0`, `content` 포함입니다.
-- 앱(`gov_stats_tab.dart`)은 지금 인증 헤더 없이 이 API를 부릅니다. 2단계에서
-  헤더를 붙이고 `is_locked`면 잠금 카드(맛보기 + `3P로 열기`)를 그려야 합니다.
+- 앱(`gov_stats_tab.dart`, 2026-12-11 2단계)은 `Authorization` 헤더를 붙여 이 API를 부르고,
+  `is_locked`(본문 없음)면 **맛보기 + `3P로 열기`** 카드로 그린 뒤
+  `POST /api/gov-stats/{id}/unlock`으로 엽니다. 과거 무료 보고서는 예전처럼 바로 펼칩니다.
+  본문은 `BriefingBody`로 그려 `## 투자자 관점 주석`이 별도 카드로 보입니다.
 
 `POST /api/gov-stats/{report_id}/unlock` (로그인 필요)
 

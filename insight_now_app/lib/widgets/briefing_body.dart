@@ -11,14 +11,43 @@ import '../theme/app_theme.dart';
 ///  - 표는 칸을 잘라내지 않고 **행마다 라벨–값 카드**로 바꿔
 ///  - 마크다운 잔재(`[cite: 1]`, 짝이 안 맞는 `**`, 표 구분선)는 지워서
 /// 보여 줍니다.
-class BriefingBody extends StatelessWidget {
-  const BriefingBody({super.key, required this.markdown});
+///
+/// 상세 화면을 위해 세 가지를 더 지원합니다(모두 기본값은 꺼짐 — 정부 보고서 탭처럼
+/// 그대로 읽기만 하는 곳에서는 예전과 똑같이 그립니다).
+///  - [highlightKeyPoints]: '30초 요약'·'오늘의 결론 3줄' 같은 3줄 요약을 맨 위
+///    **핵심 3줄** 카드로 강조하고, 본문에서는 그 섹션을 건너뜁니다(중복 방지).
+///  - [showToc]: 섹션 목차 칩. 누르면 해당 섹션으로 스크롤합니다.
+///  - [textScale]: 글자 크기 배율(1.0 = 기본). 모든 글자를 한 번에 확대·축소합니다.
+class BriefingBody extends StatefulWidget {
+  const BriefingBody({
+    super.key,
+    required this.markdown,
+    this.highlightKeyPoints = false,
+    this.showToc = false,
+    this.textScale = 1.0,
+  });
 
   final String markdown;
+  final bool highlightKeyPoints;
+  final bool showToc;
+  final double textScale;
+
+  @override
+  State<BriefingBody> createState() => _BriefingBodyState();
+}
+
+class _BriefingBodyState extends State<BriefingBody> {
+  /// 3줄 요약으로 강조할 섹션 이름(회차 프롬프트의 '30초 요약'·'오늘의 결론 3줄').
+  static bool _isKeyPointHeading(String text) =>
+      text.contains('30초 요약') ||
+      text.contains('핵심 3줄') ||
+      text.contains('결론 3줄');
 
   @override
   Widget build(BuildContext context) {
-    final blocks = parseBriefingBlocks(sanitizeReportMarkdown(markdown));
+    final blocks = parseBriefingBlocks(
+      sanitizeReportMarkdown(widget.markdown),
+    );
     if (blocks.isEmpty) {
       return const Text(
         '내용이 준비되지 않았습니다.',
@@ -26,19 +55,56 @@ class BriefingBody extends StatelessWidget {
       );
     }
 
-    final children = <Widget>[];
+    // 강조할 3줄 요약 섹션의 위치와 끝(다음 제목 앞까지)을 찾습니다.
+    var highlightAt = -1;
+    if (widget.highlightKeyPoints) {
+      for (var i = 0; i < blocks.length; i++) {
+        final block = blocks[i];
+        if (block is BriefingHeading && _isKeyPointHeading(block.text)) {
+          highlightAt = i;
+          break;
+        }
+      }
+    }
+    var highlightEnd = blocks.length;
+    if (highlightAt >= 0) {
+      for (var i = highlightAt + 1; i < blocks.length; i++) {
+        if (blocks[i] is BriefingHeading) {
+          highlightEnd = i;
+          break;
+        }
+      }
+    }
+
+    final sections = <Widget>[];
+    final tocLabels = <String>[];
+    final tocKeys = <GlobalKey>[];
     var index = 0;
     while (index < blocks.length) {
+      if (index == highlightAt) {
+        index = highlightEnd;
+        continue;
+      }
       final block = blocks[index];
       if (block is BriefingHeading) {
         final body = <Widget>[];
         var cursor = index + 1;
         while (cursor < blocks.length && blocks[cursor] is! BriefingHeading) {
-          body.addAll(_renderBlock(blocks[cursor]));
+          if (cursor < highlightAt || cursor >= highlightEnd) {
+            body.addAll(_renderBlock(blocks[cursor]));
+          }
           cursor++;
         }
-        children.add(
-          _SectionCard(title: block.text, level: block.level, children: body),
+        final sectionKey = GlobalKey();
+        tocLabels.add(block.text);
+        tocKeys.add(sectionKey);
+        sections.add(
+          _SectionCard(
+            key: sectionKey,
+            title: block.text,
+            level: block.level,
+            children: body,
+          ),
         );
         index = cursor;
         continue;
@@ -48,16 +114,194 @@ class BriefingBody extends StatelessWidget {
       final body = <Widget>[];
       var cursor = index;
       while (cursor < blocks.length && blocks[cursor] is! BriefingHeading) {
-        body.addAll(_renderBlock(blocks[cursor]));
+        if (cursor < highlightAt || cursor >= highlightEnd) {
+          body.addAll(_renderBlock(blocks[cursor]));
+        }
         cursor++;
       }
-      children.add(_SectionCard(title: null, level: 2, children: body));
+      sections.add(_SectionCard(title: null, level: 2, children: body));
       index = cursor;
     }
 
-    return Column(
+    final children = <Widget>[];
+    if (widget.showToc && tocLabels.length > 1) {
+      children.add(_buildToc(tocLabels, tocKeys));
+    }
+    if (highlightAt >= 0) {
+      children.add(_buildKeyPoints(blocks, highlightAt, highlightEnd));
+    }
+    children.addAll(sections);
+
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
+    );
+
+    final media = MediaQuery.maybeOf(context);
+    if (media == null || widget.textScale == 1.0) return content;
+    return MediaQuery(
+      data: media.copyWith(
+        textScaler: TextScaler.linear(widget.textScale),
+      ),
+      child: content,
+    );
+  }
+
+  /// 섹션 목차 칩 — 누르면 해당 섹션 카드가 화면 맨 위로 옵니다.
+  Widget _buildToc(List<String> labels, List<GlobalKey> keys) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            ActionChip(
+              key: Key('briefing-toc-$i'),
+              visualDensity: VisualDensity.compact,
+              label: Text(
+                _shortLabel(labels[i]),
+                style: const TextStyle(fontSize: 11.5),
+              ),
+              onPressed: () {
+                final target = keys[i].currentContext;
+                if (target == null) return;
+                Scrollable.ensureVisible(
+                  target,
+                  duration: const Duration(milliseconds: 260),
+                  curve: Curves.easeOut,
+                  alignment: 0.02,
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _shortLabel(String text) {
+    final clean = text.replaceAll(RegExp(r'[*_`]'), '').trim();
+    return clean.length <= 16 ? clean : '${clean.substring(0, 16)}…';
+  }
+
+  /// 3줄 요약 섹션의 문장만 뽑습니다(불릿 → 문단 순, 최대 3줄).
+  List<String> _keyPointLines(
+    List<BriefingBlock> blocks,
+    int start,
+    int end,
+  ) {
+    final lines = <String>[];
+    for (var i = start + 1; i < end; i++) {
+      if (lines.length >= 3) break;
+      final block = blocks[i];
+      if (block is BriefingList) {
+        for (final item in block.items) {
+          if (lines.length >= 3) break;
+          if (item.trim().isNotEmpty) lines.add(item.trim());
+        }
+      } else if (block is BriefingParagraph) {
+        if (block.text.trim().isNotEmpty) lines.add(block.text.trim());
+      }
+    }
+    return lines;
+  }
+
+  /// 맨 위 **핵심 3줄** 강조 카드.
+  Widget _buildKeyPoints(
+    List<BriefingBlock> blocks,
+    int start,
+    int end,
+  ) {
+    final lines = _keyPointLines(blocks, start, end);
+    if (lines.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 15),
+      decoration: BoxDecoration(
+        color: AppColors.primarySoft,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(
+          color: AppColors.primary.withValues(alpha: 0.20),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.bolt_rounded,
+                color: AppColors.primary,
+                size: 19,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                '핵심 3줄',
+                style: TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.2,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${lines.length}줄 요약',
+                style: const TextStyle(
+                  color: AppColors.ink3,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 11),
+          for (var i = 0; i < lines.length; i++)
+            Padding(
+              padding: EdgeInsets.only(
+                bottom: i == lines.length - 1 ? 0 : 9,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 17,
+                    height: 17,
+                    margin: const EdgeInsets.only(top: 2),
+                    alignment: Alignment.center,
+                    decoration: const BoxDecoration(
+                      color: AppColors.primary,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '${i + 1}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text.rich(
+                      inlineSpans(
+                        lines[i],
+                        base: const TextStyle(
+                          color: AppColors.ink,
+                          fontSize: 13.5,
+                          height: 1.55,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -209,9 +453,7 @@ class BriefingBody extends StatelessWidget {
                                 inlineSpans(
                                   table.rows[r][c],
                                   base: TextStyle(
-                                    color: c == 0 && headers.length == 1
-                                        ? AppColors.ink
-                                        : AppColors.ink,
+                                    color: AppColors.ink,
                                     fontSize: 13,
                                     height: 1.55,
                                     fontWeight: c == 0
@@ -236,6 +478,7 @@ class BriefingBody extends StatelessWidget {
 /// 제목 + 본문을 담는 카드. 제목이 없으면 여백만 있는 안내 카드가 됩니다.
 class _SectionCard extends StatelessWidget {
   const _SectionCard({
+    super.key,
     required this.title,
     required this.level,
     required this.children,

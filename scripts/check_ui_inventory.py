@@ -169,17 +169,79 @@ REQUIREMENTS: tuple[Requirement, ...] = (
     ),
     Requirement(
         screen="머니톡",
-        why="포인트 적립·기프티콘·라운지는 머니톡의 핵심 동작입니다(포인트 카드는 홈으로 옮겨도 적립 수단은 남아야 함).",
-        files=("tabs/community_tab.dart",),
+        why="포인트 적립·기프티콘·라운지는 머니톡의 핵심 동작입니다(포인트 카드는 홈으로 옮겨도 적립 수단은 앱 어디엔가 남아야 함).",
+        files=("tabs/community_tab.dart", "widgets/point_earn_card.dart"),
         must_have=(
             "'기프티콘'",
         ),
         any_of=(
-            ("광고를 불러올 수 없습니다", "광고 보고", "rewarded_ad"),
-            ("출석", "checkin"),
+            ("광고를 불러올 수 없습니다", "광고 보고", "rewarded_ad", "home-reward-ad-button"),
+            ("출석", "checkin", "home-checkin-button"),
             ("라운지", "lounge"),
         ),
-        keys=("community-checkin-button", "community-reward-ad-button"),
+        keys=("home-checkin-button", "home-reward-ad-button"),
+    ),
+    Requirement(
+        screen="홈 · 포인트 적립 카드",
+        why="출석·광고·월 패스는 홈 카드 하나에서 동작해야 합니다(웹은 출석, 앱은 광고까지).",
+        files=("widgets/point_earn_card.dart", "tabs/market_index_tab.dart"),
+        must_have=(
+            "'머니 포인트 모으기'",
+            "'출석 체크",
+            "'포인트 월 패스'",
+            "communityCheckinEndpoint",
+            "pointPassEndpoint",
+            "AdService.enabled",
+        ),
+        keys=(
+            "home-checkin-button",
+            "home-reward-ad-button",
+            "home-point-pass-button",
+        ),
+    ),
+    Requirement(
+        screen="일일 레포트 목록",
+        why="날짜 그룹·회차 필터·더보기가 사라지면 레포트가 한 덩어리로만 보입니다.",
+        files=("tabs/market_index_tab.dart",),
+        must_have=(
+            "_buildDayHeader",
+            "_buildRoundFilter",
+            "report-filter-",
+            "report-load-more-button",
+            "'더보기",
+            "약 $readMinutes분",
+        ),
+        keys=("report-load-more-button", "report-filter-"),
+    ),
+    Requirement(
+        screen="일일 레포트 상세 · 읽기 도구",
+        why="핵심 3줄·목차·글자 크기·공유는 상세 화면의 읽기 경험을 만드는 요소입니다.",
+        files=("screens/detail_screen.dart", "widgets/briefing_body.dart"),
+        must_have=(
+            "'핵심 3줄'",
+            "showToc",
+            "textScale",
+            "'카톡'",
+            "Clipboard.setData",
+        ),
+        keys=(
+            "briefing-share-kakao-button",
+            "briefing-share-link-button",
+            "briefing-font-increase-button",
+            "briefing-font-decrease-button",
+        ),
+    ),
+    Requirement(
+        screen="기초 지식 데이터",
+        why="기초 지식은 JSON 자산에서 읽고, 화면에는 카테고리 필터와 검색이 있어야 합니다.",
+        files=("tabs/market_index_tab.dart", "data/knowledge_items.dart"),
+        must_have=(
+            "_knowledgeItems",
+            "loadKnowledgeItems",
+            "knowledge-search-field",
+            "knowledge-category-",
+        ),
+        keys=("knowledge-search-field", "knowledge-category-"),
     ),
     Requirement(
         screen="설정",
@@ -376,7 +438,24 @@ def duplicate_keys(lib_dir: str) -> list[tuple[str, str, list[str]]]:
 
 
 def knowledge_count(lib_dir: str) -> int | None:
-    """기초 지식 항목 수(`'term':` 개수의 최댓값)를 참고용으로 셉니다."""
+    """기초 지식 항목 수를 참고용으로 셉니다.
+
+    `assets/data/knowledge_base.json`(2단계에서 도입)이 있으면 그 항목 수를,
+    없으면 예전처럼 Dart 소스의 `'term':` 개수를 셉니다.
+    """
+    asset = os.path.join(
+        os.path.dirname(lib_dir), "assets", "data", "knowledge_base.json"
+    )
+    if os.path.isfile(asset):
+        try:
+            with open(asset, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if isinstance(items, list) and items:
+                return len(items)
+        except (OSError, ValueError):
+            pass
+
     best: int | None = None
     for pattern in ("tabs/market_index_tab.dart", "data/knowledge_items.dart"):
         for path in _glob(lib_dir, pattern):

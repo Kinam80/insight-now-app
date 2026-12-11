@@ -105,6 +105,7 @@ class BriefingLockCard extends StatelessWidget {
             width: double.infinity,
             height: 52,
             child: FilledButton.icon(
+              key: const Key('briefing-unlock-button'),
               onPressed: isUnlocking ? null : onUnlock,
               style: FilledButton.styleFrom(
                 backgroundColor: AppColors.primary,

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../constants/ad_config.dart';
+import '../data/knowledge_items.dart';
 import '../models/economic_calendar.dart';
 import '../models/market_index.dart';
 import '../screens/detail_screen.dart';
@@ -14,6 +15,7 @@ import '../tabs/games_tab.dart';
 import '../tabs/gov_stats_tab.dart';
 import '../theme/app_theme.dart';
 import '../widgets/economic_calendar_card.dart';
+import '../widgets/point_earn_card.dart';
 
 /// 홈(지수) 화면.
 ///
@@ -32,62 +34,18 @@ class MarketIndexTab extends StatefulWidget {
 
 class _MarketIndexTabState extends State<MarketIndexTab>
     with SingleTickerProviderStateMixin {
-  static const List<Map<String, String>> _knowledgeItems = [
-    {
-      'term': 'PBR',
-      'subtitle': '주가순자산비율 · 기업 자산 대비 주가',
-      'definition':
-          'PBR(Price to Book Ratio)은 주가를 주당순자산가치(BPS)로 나눈 값입니다. 기업이 보유한 순자산과 비교해 시장이 해당 기업을 어느 정도로 평가하는지 가늠할 때 사용합니다.',
-      'formula': 'PBR = 주가 ÷ 주당순자산가치(BPS)',
-      'tip': '낮은 PBR만으로 저평가라고 단정할 수는 없습니다. 수익성·부채·산업 특성을 함께 확인하세요.',
-      'icon': 'PBR',
-    },
-    {
-      'term': 'PER',
-      'subtitle': '주가수익비율 · 이익 대비 주가',
-      'definition':
-          'PER(Price Earnings Ratio)은 주가를 주당순이익(EPS)으로 나눈 값입니다. 현재 이익 기준으로 투자자가 기업 가치에 몇 배를 지불하고 있는지 보여줍니다.',
-      'formula': 'PER = 주가 ÷ 주당순이익(EPS)',
-      'tip': '성장 산업은 PER이 높을 수 있습니다. 동일 업종과 이익 성장률을 함께 비교하는 것이 중요합니다.',
-      'icon': 'PER',
-    },
-    {
-      'term': 'ROE',
-      'subtitle': '자기자본이익률 · 자본 활용 효율',
-      'definition':
-          'ROE(Return on Equity)는 기업이 자기자본을 활용해 얼마나 효율적으로 이익을 냈는지 나타내는 지표입니다.',
-      'formula': 'ROE = 당기순이익 ÷ 자기자본 × 100',
-      'tip': '높은 ROE가 지속되는지, 부채를 과도하게 늘려 만든 수치인지 함께 점검해야 합니다.',
-      'icon': 'ROE',
-    },
-    {
-      'term': 'EPS',
-      'subtitle': '주당순이익 · 주식 1주당 이익',
-      'definition':
-          'EPS(Earnings Per Share)는 기업의 순이익을 발행 주식 수로 나눈 값입니다. 이익 규모를 주식 수 기준으로 비교할 수 있게 해줍니다.',
-      'formula': 'EPS = 당기순이익 ÷ 발행주식 수',
-      'tip': 'EPS 증가 여부는 실적 성장의 핵심 신호이지만, 자사주 매입으로도 변화할 수 있습니다.',
-      'icon': 'EPS',
-    },
-    {
-      'term': '배당수익률',
-      'subtitle': '배당금이 현재 주가에서 차지하는 비율',
-      'definition':
-          '배당수익률은 1년 동안 받는 주당 배당금을 현재 주가로 나눈 값입니다. 현금흐름 관점에서 종목을 살펴볼 때 유용합니다.',
-      'formula': '배당수익률 = 주당배당금 ÷ 주가 × 100',
-      'tip': '높은 배당수익률은 주가 하락의 결과일 수도 있으므로 배당성향과 현금흐름을 함께 보세요.',
-      'icon': 'DIV',
-    },
-    {
-      'term': 'ETF',
-      'subtitle': '상장지수펀드 · 여러 자산에 분산 투자',
-      'definition':
-          'ETF(Exchange Traded Fund)는 특정 지수·산업·채권·원자재 등을 추종하며 거래소에서 주식처럼 매매하는 펀드입니다.',
-      'formula': '확인 항목 = 추종지수 · 총보수 · 거래량 · 분배정책',
-      'tip': '같은 테마 ETF라도 편입 종목과 보수가 다를 수 있으니 투자 전 구성과 추적 방식을 확인하세요.',
-      'icon': 'ETF',
-    },
-  ];
+  // 기초 지식은 assets/data/knowledge_base.json에서 읽습니다(29개 항목).
+  // 항목을 늘릴 때 화면 코드는 건드리지 않고 JSON만 고칩니다.
+  List<KnowledgeItem> _knowledgeItems = const <KnowledgeItem>[];
+  bool _knowledgeLoading = true;
+  String _knowledgeCategory = '전체';
+  String _knowledgeQuery = '';
+  final TextEditingController _knowledgeSearch = TextEditingController();
+
+  /// 일일 레포트 목록 상태 — 회차 필터와 '더보기(20개씩)' 페이지 수.
+  static const List<String> _roundFilters = ['전체', '장전', '장중', '마감', '휴장'];
+  String _roundFilter = '전체';
+  int _visibleReports = 20;
 
   late Future<List<MarketIndex>> _marketData;
   late Future<List<MarketIndex>> _cryptoData;
@@ -110,6 +68,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     _cryptoData = ApiService.fetchMarketCrypto();
     _postsData = ApiService.fetchDailyReports();
     _calendarData = EconomicCalendar.load();
+    _loadKnowledgeBase();
     _tabController = TabController(length: 3, vsync: this);
     _adService = AdService();
     _adService.loadInterstitialAd(AdConfig.interstitialAdUnitId);
@@ -135,6 +94,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     _adService.dispose();
     _scrollController.dispose();
     _cryptoScrollController.dispose();
+    _knowledgeSearch.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -183,9 +143,9 @@ class _MarketIndexTabState extends State<MarketIndexTab>
               controller: _tabController,
               dividerColor: AppColors.border,
               tabs: const [
-                Tab(text: '일일 레포트'),
-                Tab(text: '기초 지식'),
-                Tab(text: '정부 보고서'),
+                Tab(key: Key('home-subtab-report'), text: '일일 레포트'),
+                Tab(key: Key('home-subtab-knowledge'), text: '기초 지식'),
+                Tab(key: Key('home-subtab-gov'), text: '정부 보고서'),
               ],
             ),
             Expanded(
@@ -537,6 +497,12 @@ class _MarketIndexTabState extends State<MarketIndexTab>
   ///
   /// 목록을 불러오지 못하거나 비어 있어도 **홈 상단(지수·게임·캘린더)은 그대로**
   /// 보이도록, 헤더를 목록의 첫 칸에 두고 상태 안내는 그 아래에 붙입니다.
+  /// 일일 레포트 탭.
+  ///
+  /// 목록을 불러오지 못하거나 비어 있어도 **홈 상단(지수·게임·캘린더)** 과 포인트
+  /// 적립 카드는 그대로 보이도록, 헤더를 목록의 첫 칸에 두고 상태 안내는 그 아래에
+  /// 붙입니다. 목록은 날짜별로 묶고(오늘·어제 표시), 회차 필터와 '더보기(20개씩)'로
+  /// 나눠 읽습니다.
   Widget _buildDailyReportTimeline() {
     return FutureBuilder<List<dynamic>>(
       future: _postsData,
@@ -548,63 +514,207 @@ class _MarketIndexTabState extends State<MarketIndexTab>
         if (reports.any((item) => _hasPostDate(item))) {
           reports.sort((a, b) => _postDate(b).compareTo(_postDate(a)));
         }
+        final filtered = _filterReportsByRound(reports);
+        final visible = filtered.take(_visibleReports).toList();
         final hasError = snapshot.hasError;
-        final showStatus = !loading && (hasError || reports.isEmpty);
+        final showStatus = !loading && (hasError || filtered.isEmpty);
+
+        final children = <Widget>[
+          _homeHeader(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: PointEarnCard(),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 6),
+            child: Text(
+              '일일 브리핑',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: AppColors.ink2,
+              ),
+            ),
+          ),
+          if (!loading && !hasError) _buildRoundFilter(),
+        ];
+
+        if (showStatus) {
+          children.add(
+            _buildRetryState(
+              hasError
+                  ? '레포트를 불러오지 못했습니다. 다시 시도해 주세요.'
+                  : reports.isEmpty
+                  ? '발행된 일일 레포트가 없습니다.'
+                  : '선택한 회차(${_roundFilter})의 레포트가 없습니다. 다른 회차를 눌러 보세요.',
+              showRefresh: !loading,
+            ),
+          );
+        } else {
+          String? lastDay;
+          for (final item in visible) {
+            final date = _postDate(item);
+            final dayKey = '${date.year}-${date.month}-${date.day}';
+            if (dayKey != lastDay) {
+              lastDay = dayKey;
+              children.add(_buildDayHeader(date));
+            }
+            children.add(
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: _buildTimelineReport(item),
+              ),
+            );
+          }
+          if (filtered.length > visible.length) {
+            children.add(
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+                child: OutlinedButton.icon(
+                  key: const Key('report-load-more-button'),
+                  onPressed: () => setState(() => _visibleReports += 20),
+                  icon: const Icon(Icons.expand_more_rounded, size: 18),
+                  label: Text('더보기 · ${filtered.length - visible.length}개 남음'),
+                ),
+              ),
+            );
+          }
+        }
 
         return RefreshIndicator(
           onRefresh: _reloadPosts,
-          child: ListView.builder(
+          child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.only(bottom: 28),
-            itemCount: 1 + (showStatus ? 1 : reports.length),
-            itemBuilder: (context, index) {
-              if (index == 0) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _homeHeader(),
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(20, 10, 20, 8),
-                      child: Text(
-                        '일일 브리핑',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.ink2,
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              }
-              if (showStatus) {
-                return _buildRetryState(
-                  loading
-                      ? '레포트를 불러오는 중입니다.'
-                      : hasError
-                      ? '레포트를 불러오지 못했습니다. 다시 시도해 주세요.'
-                      : '발행된 일일 레포트가 없습니다.',
-                  showRefresh: !loading,
-                );
-              }
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: _buildTimelineReport(reports[index - 1]),
-              );
-            },
+            children: children,
           ),
         );
       },
     );
   }
 
+  /// 날짜 그룹 헤더 — '2026년 12월 11일 (금)' + 오늘/어제 표시.
+  Widget _buildDayHeader(DateTime date) {
+    const weekdays = ['월', '화', '수', '목', '금', '토', '일'];
+    final weekday = weekdays[(date.weekday - 1) % 7];
+    final now = DateTime.now();
+    final isToday = DateUtils.isSameDay(date, now);
+    final isYesterday = DateUtils.isSameDay(
+      date,
+      now.subtract(const Duration(days: 1)),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 6, 18, 8),
+      child: Row(
+        children: [
+          Text(
+            '${date.year}년 ${date.month}월 ${date.day}일 ($weekday)',
+            style: const TextStyle(
+              color: AppColors.ink2,
+              fontSize: 12,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(width: 7),
+          if (isToday)
+            const AppPill(label: '오늘', color: AppColors.primary)
+          else if (isYesterday)
+            const AppPill(label: '어제', color: AppColors.ink3),
+        ],
+      ),
+    );
+  }
+
+  /// 회차 필터 — 전체 / 장전 / 장중 / 마감 / 휴장.
+  Widget _buildRoundFilter() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Row(
+        children: [
+          for (final label in _roundFilters)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                key: Key('report-filter-$label'),
+                label: Text(label),
+                selected: _roundFilter == label,
+                onSelected: (_) => setState(() {
+                  _roundFilter = label;
+                  _visibleReports = 20;
+                }),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 제목 접두사로 회차를 읽습니다(서버는 category='레포트' 하나로만 저장합니다).
+  static String _roundOf(String title) {
+    if (title.contains('[장시작 전]')) return '장전';
+    if (title.contains('[장중]')) return '장중';
+    if (title.contains('[장마감]')) return '마감';
+    if (title.contains('[휴장일')) return '휴장';
+    return '기타';
+  }
+
+  Color _roundColor(String round) {
+    switch (round) {
+      case '장전':
+        return AppColors.sky;
+      case '장중':
+        return AppColors.primary;
+      case '마감':
+        return AppColors.violet;
+      case '휴장':
+        return AppColors.amber;
+      default:
+        return AppColors.ink3;
+    }
+  }
+
+  List<dynamic> _filterReportsByRound(List<dynamic> reports) {
+    if (_roundFilter == '전체') return reports;
+    return reports
+        .where(
+          (item) => _roundOf((item['title'] ?? '').toString()) == _roundFilter,
+        )
+        .toList();
+  }
+
+  /// 예상 읽기 시간. 본문이 오면 길이로 계산하고(한국어 분당 약 500자),
+  /// 피드 응답처럼 본문이 없으면 회차 본문(2,000~3,000자) 기준 4~5분으로 안내합니다.
+  int _estimateReadMinutes(dynamic item) {
+    final content = (item['content'] ?? '').toString();
+    if (content.isNotEmpty) {
+      final minutes = (content.length / 500).round();
+      return minutes < 1 ? 1 : minutes;
+    }
+    final preview = (item['preview'] ?? item['summary'] ?? '').toString();
+    return preview.length > 180 ? 5 : 4;
+  }
+
+  String _clockLabel(dynamic item) {
+    final date = _postDate(item);
+    if (date.year < 2000) return '';
+    final hour = date.hour.toString().padLeft(2, '0');
+    final minute = date.minute.toString().padLeft(2, '0');
+    return '$hour:$minute';
+  }
+
   Widget _buildTimelineReport(dynamic item) {
     final date = _postDate(item);
     final postId = item['id']?.toString();
+    final title = (item['title'] ?? '제목 없음').toString();
     final preview = (item['preview'] ?? item['summary'] ?? '').toString();
     final isLocked = item['is_locked'] == true;
     final isUnlocked = item['is_unlocked'] == true;
     final pointCost = (item['point_cost'] as num?)?.toInt() ?? 0;
+    final round = _roundOf(title);
+    final clock = _clockLabel(item);
+    final readMinutes = _estimateReadMinutes(item);
+    const metaStyle = TextStyle(color: AppColors.ink3, fontSize: 10);
 
     return AppCard(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
@@ -647,15 +757,13 @@ class _MarketIndexTabState extends State<MarketIndexTab>
               children: [
                 Row(
                   children: [
-                    const Icon(
-                      Icons.auto_awesome_rounded,
-                      color: AppColors.primary,
-                      size: 14,
-                    ),
-                    const SizedBox(width: 4),
+                    AppPill(label: round, color: _roundColor(round)),
+                    const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
                         '데일리 마켓 노트',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: AppColors.ink3,
                           fontSize: 10,
@@ -676,7 +784,7 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  (item['title'] ?? '제목 없음').toString(),
+                  title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -699,6 +807,29 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                     ),
                   ),
                 ],
+                const SizedBox(height: 7),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.schedule_rounded,
+                      size: 11,
+                      color: AppColors.ink3,
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      clock.isEmpty ? '발행 시각 미상' : '$clock 발행',
+                      style: metaStyle,
+                    ),
+                    const SizedBox(width: 8),
+                    const Icon(
+                      Icons.menu_book_rounded,
+                      size: 11,
+                      color: AppColors.ink3,
+                    ),
+                    const SizedBox(width: 3),
+                    Text('약 $readMinutes분', style: metaStyle),
+                  ],
+                ),
               ],
             ),
           ),
@@ -718,103 +849,208 @@ class _MarketIndexTabState extends State<MarketIndexTab>
     );
   }
 
-  Widget _buildBasicKnowledge() {
-    return ListView.separated(
-      padding: const EdgeInsets.only(bottom: 28),
-      itemCount: _knowledgeItems.length + 2,
-      separatorBuilder: (context, index) => const SizedBox(height: 10),
-      itemBuilder: (context, index) {
-        if (index == 0) return _homeHeader();
-        if (index == 1) {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: AppCard(
-              color: AppColors.tealSoft,
-              borderColor: AppColors.teal.withValues(alpha: 0.18),
-              shadow: false,
-              child: const Row(
-                children: [
-                  Icon(Icons.school_rounded, color: AppColors.teal, size: 20),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      '투자를 시작하기 전, 용어의 뜻과 해석 방법을 짧고 명확하게 익혀보세요.',
-                      style: TextStyle(
-                        color: AppColors.ink2,
-                        fontSize: 12,
-                        height: 1.5,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
+  Future<void> _loadKnowledgeBase() async {
+    final items = await loadKnowledgeItems();
+    if (!mounted) return;
+    setState(() {
+      _knowledgeItems = items;
+      _knowledgeLoading = false;
+    });
+  }
 
-        final item = _knowledgeItems[index - 2];
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: AppCard(
-            padding: const EdgeInsets.all(14),
-            shadow: false,
-            onTap: () => _showKnowledgeDetail(item),
-            child: Row(
-              children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: AppColors.tealSoft,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    item['icon']!,
-                    style: const TextStyle(
-                      color: AppColors.teal,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w900,
-                    ),
+  Widget _buildBasicKnowledge() {
+    final items = filterKnowledgeItems(
+      _knowledgeItems,
+      category: _knowledgeCategory,
+      query: _knowledgeQuery,
+    );
+    final categories = ['전체', ...knowledgeCategories(_knowledgeItems)];
+
+    final children = <Widget>[
+      _homeHeader(),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: AppCard(
+          color: AppColors.tealSoft,
+          borderColor: AppColors.teal.withValues(alpha: 0.18),
+          shadow: false,
+          child: const Row(
+            children: [
+              Icon(Icons.school_rounded, color: AppColors.teal, size: 20),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '투자를 시작하기 전, 용어의 뜻과 해석 방법을 짧고 명확하게 익혀보세요.',
+                  style: TextStyle(
+                    color: AppColors.ink2,
+                    fontSize: 12,
+                    height: 1.5,
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item['term']!,
+              ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: TextField(
+          key: const Key('knowledge-search-field'),
+          controller: _knowledgeSearch,
+          onChanged: (value) => setState(() => _knowledgeQuery = value),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hintText: '용어·계산식으로 찾기 (예: PER, 분배금)',
+            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+            suffixIcon: _knowledgeQuery.isEmpty
+                ? null
+                : IconButton(
+                    key: const Key('knowledge-search-clear-button'),
+                    onPressed: () {
+                      _knowledgeSearch.clear();
+                      setState(() => _knowledgeQuery = '');
+                    },
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                  ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 10),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            for (final category in categories)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  key: Key('knowledge-category-$category'),
+                  label: Text(category),
+                  selected: _knowledgeCategory == category,
+                  onSelected: (_) =>
+                      setState(() => _knowledgeCategory = category),
+                ),
+              ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
+    ];
+
+    if (_knowledgeLoading) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 32),
+          child: Center(
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.2),
+            ),
+          ),
+        ),
+      );
+    } else if (items.isEmpty) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.fromLTRB(28, 26, 28, 26),
+          child: Text(
+            '검색 결과가 없습니다. 다른 용어로 찾아보세요.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.ink2, height: 1.5),
+          ),
+        ),
+      );
+    } else {
+      for (final item in items) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: _buildKnowledgeCard(item),
+          ),
+        );
+      }
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
+          child: Text(
+            '총 ${items.length}개 항목 · 카테고리 ${categories.length - 1}개',
+            style: const TextStyle(color: AppColors.ink3, fontSize: 10.5),
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 28),
+      children: children,
+    );
+  }
+
+  Widget _buildKnowledgeCard(KnowledgeItem item) {
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      shadow: false,
+      onTap: () => _showKnowledgeDetail(item),
+      child: Row(
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: AppColors.tealSoft,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              item.icon,
+              style: const TextStyle(
+                color: AppColors.teal,
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        item.term,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: AppColors.ink,
                           fontSize: 15.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        item['subtitle']!,
-                        style: const TextStyle(
-                          color: AppColors.ink3,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 6),
+                    AppPill(label: item.category, color: AppColors.teal),
+                  ],
                 ),
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  color: AppColors.inkDisabled,
+                const SizedBox(height: 3),
+                Text(
+                  item.subtitle,
+                  style: const TextStyle(color: AppColors.ink3, fontSize: 11.5),
                 ),
               ],
             ),
           ),
-        );
-      },
+          const Icon(Icons.chevron_right_rounded, color: AppColors.inkDisabled),
+        ],
+      ),
     );
   }
 
-  void _showKnowledgeDetail(Map<String, String> item) {
+  void _showKnowledgeDetail(KnowledgeItem item) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -844,25 +1080,31 @@ class _MarketIndexTabState extends State<MarketIndexTab>
                 ),
               ),
               const SizedBox(height: 24),
-              Text(
-                item['term']!,
-                style: const TextStyle(
-                  color: AppColors.teal,
-                  fontSize: 26,
-                  fontWeight: FontWeight.w900,
-                ),
+              Row(
+                children: [
+                  Text(
+                    item.term,
+                    style: const TextStyle(
+                      color: AppColors.teal,
+                      fontSize: 26,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  AppPill(label: item.category, color: AppColors.teal),
+                ],
               ),
               const SizedBox(height: 5),
               Text(
-                item['subtitle']!,
+                item.subtitle,
                 style: const TextStyle(color: AppColors.ink2, fontSize: 13.5),
               ),
               const SizedBox(height: 22),
-              _knowledgeSection('무엇인가요?', item['definition']!),
+              _knowledgeSection('무엇인가요?', item.definition),
               const SizedBox(height: 14),
-              _knowledgeSection('계산식·확인 항목', item['formula']!, highlight: true),
+              _knowledgeSection('계산식·확인 항목', item.formula, highlight: true),
               const SizedBox(height: 14),
-              _knowledgeSection('실전 해석 팁', item['tip']!),
+              _knowledgeSection('실전 해석 팁', item.tip),
             ],
           ),
         ),

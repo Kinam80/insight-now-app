@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../constants/api_constants.dart';
 import '../services/api_http.dart';
@@ -27,11 +28,18 @@ class DetailScreen extends StatefulWidget {
 }
 
 class _DetailScreenState extends State<DetailScreen> {
+  /// 공유 링크(웹 미리보기). 앱 상세는 URL 라우팅이 없어 앱 첫 화면으로 엽니다.
+  static const String shareUrl = 'https://kinam80.github.io/insight-now-app/';
+
+  static const double _minTextScale = 0.9;
+  static const double _maxTextScale = 1.5;
+
   Map<String, dynamic>? _data;
   bool _isLoading = true;
   bool _isUnlocking = false;
   String? _errorMessage;
   String? _unlockError;
+  double _textScale = 1.0;
 
   @override
   void initState() {
@@ -117,6 +125,85 @@ class _DetailScreenState extends State<DetailScreen> {
     });
   }
 
+  void _stepTextScale(double delta) {
+    final next = double.parse((_textScale + delta).toStringAsFixed(1));
+    setState(() {
+      _textScale = next < _minTextScale
+          ? _minTextScale
+          : (next > _maxTextScale ? _maxTextScale : next);
+    });
+  }
+
+  /// 카톡·링크 공유 — `share_plus`를 새로 넣지 않고 클립보드로 복사합니다.
+  /// 웹(`kIsWeb`)에서도 `Clipboard`는 동작하므로 같은 코드로 미리보기에서 확인할 수 있습니다.
+  Future<void> _shareBriefing({required bool forKakao}) async {
+    final data = _data;
+    if (data == null) return;
+    final title = (data['title'] ?? '인사이트나우 일일 브리핑').toString();
+    final buffer = StringBuffer(title);
+    final summary = (data['summary'] ?? data['preview'] ?? '').toString().trim();
+    if (summary.isNotEmpty) buffer.write('\n$summary');
+    if (!forKakao) buffer.write('\n$shareUrl');
+
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          forKakao
+              ? '브리핑 제목과 요약을 복사했습니다. 카카오톡 대화창에 붙여넣어 보내세요.'
+              : '브리핑 제목·요약과 링크를 복사했습니다. 붙여넣어 공유하세요.',
+        ),
+      ),
+    );
+  }
+
+  /// 글자 크기 조절 + 카톡/링크 공유 줄.
+  Widget _buildBriefingToolbar() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          IconButton(
+            key: const Key('briefing-font-decrease-button'),
+            tooltip: '글자 작게',
+            visualDensity: VisualDensity.compact,
+            onPressed: _textScale <= _minTextScale
+                ? null
+                : () => _stepTextScale(-0.1),
+            icon: const Icon(Icons.text_decrease_rounded, size: 19),
+          ),
+          IconButton(
+            key: const Key('briefing-font-increase-button'),
+            tooltip: '글자 크게',
+            visualDensity: VisualDensity.compact,
+            onPressed: _textScale >= _maxTextScale
+                ? null
+                : () => _stepTextScale(0.1),
+            icon: const Icon(Icons.text_increase_rounded, size: 19),
+          ),
+          Text(
+            '${(_textScale * 100).round()}%',
+            style: const TextStyle(color: AppColors.ink3, fontSize: 11),
+          ),
+          const Spacer(),
+          TextButton.icon(
+            key: const Key('briefing-share-kakao-button'),
+            onPressed: () => _shareBriefing(forKakao: true),
+            icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
+            label: const Text('카톡', style: TextStyle(fontSize: 12)),
+          ),
+          TextButton.icon(
+            key: const Key('briefing-share-link-button'),
+            onPressed: () => _shareBriefing(forKakao: false),
+            icon: const Icon(Icons.link_rounded, size: 15),
+            label: const Text('링크', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isEtf = widget.etfData != null || widget.ticker != null;
@@ -198,6 +285,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     )
                   else
                     _buildReportHeader(data),
+                  if (!isEtf) _buildBriefingToolbar(),
                   const SizedBox(height: 4),
                   if (isEtf)
                     BriefingBody(markdown: description)
@@ -207,6 +295,10 @@ class _DetailScreenState extends State<DetailScreen> {
                           (data['content'] ?? '').toString().trim().isEmpty
                           ? '내용이 준비되지 않았습니다.'
                           : data['content'].toString(),
+                      // 맨 위 '핵심 3줄' 강조 + 섹션 목차 칩 + 글자 크기 반영.
+                      highlightKeyPoints: true,
+                      showToc: true,
+                      textScale: _textScale,
                     ),
                   const SizedBox(height: 6),
                   const Padding(

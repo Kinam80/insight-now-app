@@ -189,6 +189,7 @@ class _MyPageScreenState extends State<MyPageScreen>
             const SizedBox(height: 12),
             if (loggedIn)
               _actionTile(
+                actionKey: const Key('my-page-logout-button'),
                 icon: Icons.logout_rounded,
                 title: '로그아웃',
                 subtitle: '이 기기에서 안전하게 로그아웃합니다.',
@@ -466,10 +467,12 @@ class _MyPageScreenState extends State<MyPageScreen>
     Widget? trailing,
     Color color = AppColors.ink,
     VoidCallback? onTap,
+    Key? actionKey,
   }) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
+        key: actionKey,
         borderRadius: BorderRadius.circular(18),
         onTap: onTap,
         child: Ink(

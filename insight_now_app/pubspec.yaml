@@ -73,6 +73,8 @@ flutter:
     - assets/images/market_hero.png
     # 금융 캘린더(지표·실적·금리 발표 일정) — KST 기준으로 정리한 발표 일정
     - assets/data/
+    # 기초 지식 사전(29개: 지표·재무·거시·ETF·리스크) — 화면은 이 JSON만 읽습니다.
+    - assets/data/knowledge_base.json
     # 아레나 도트 스프라이트(CC0) — scripts/arena_sprites_build.py 로 원본 팩에서 잘라 냅니다.
     - assets/sprites/
     # 게임 배경음악·효과음 — 전부 CC0(퍼블릭 도메인) 실사 에셋.

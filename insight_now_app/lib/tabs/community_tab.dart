@@ -10,9 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../auth_provider.dart';
-import '../constants/ad_config.dart';
 import '../constants/api_constants.dart';
-import '../models/ad_reward.dart';
 import '../screens/arena_screen.dart';
 import '../screens/blackjack_screen.dart';
 import '../screens/diceduel_screen.dart';
@@ -20,7 +18,6 @@ import '../screens/highlow_screen.dart';
 import '../screens/legal_info_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/oddeven_screen.dart';
-import '../services/ad_service.dart';
 import '../services/api_http.dart';
 import '../services/game_audio.dart';
 import '../services/session.dart';
@@ -57,13 +54,6 @@ class _CommunityTabState extends State<CommunityTab>
   int _chipBalance = 0;
   String? _honorTitle;
   String? _honorFrame;
-  late final AdService _adService;
-  AdRewardPolicy _adPolicy = const AdRewardPolicy.fallback();
-  int _adUsedPoints = 0;
-  DateTime? _adEarnedAt;
-  bool _adBusy = false;
-  final ValueNotifier<int> _adCooldown = ValueNotifier<int>(0);
-  Timer? _adCooldownTimer;
   AuthProvider? _auth;
 
   /// 지금 로그인한 계정이 있는지. 게스트면 포인트·칩 대신 로그인 안내를 보입니다.
@@ -73,10 +63,8 @@ class _CommunityTabState extends State<CommunityTab>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _adService = AdService();
     _snapshot = _fetchFeed();
     _initializeLiveLounge();
-    _loadAdPolicy();
     _refreshTimer = Timer.periodic(const Duration(seconds: 45), (_) {
       if (mounted) _reload(silent: true);
     });
@@ -124,9 +112,6 @@ class _CommunityTabState extends State<CommunityTab>
     _liveSubscription?.cancel();
     _liveChannel?.sink.close();
     _liveInput.dispose();
-    _adService.dispose();
-    _adCooldownTimer?.cancel();
-    _adCooldown.dispose();
     super.dispose();
   }
 
@@ -260,160 +245,6 @@ class _CommunityTabState extends State<CommunityTab>
     } catch (_) {
       // 포인트 카드 오류가 실시간 라운지 이용을 막지 않도록 조용히 재시도합니다.
     }
-  }
-
-  /// 보상형 광고 정책(1회 5P·30초 간격·하루 25P)과 오늘 사용량을 서버에서 읽습니다.
-  Future<void> _loadAdPolicy() async {
-    await Future.wait([_fetchAdPolicy(), _fetchAdStatus()]);
-  }
-
-  Future<void> _fetchAdPolicy() async {
-    try {
-      final response = await ApiHttp.get(
-        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/policy'),
-        headers: Session.headers(),
-      ).timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200) return;
-      final body = jsonDecode(utf8.decode(response.bodyBytes));
-      if (body is! Map) return;
-      if (mounted) {
-        setState(
-          () => _adPolicy = AdRewardPolicy.fromJson(
-            Map<String, dynamic>.from(body),
-          ),
-        );
-      }
-    } catch (_) {
-      // 정책을 못 읽어도 기본값으로 광고 버튼은 그대로 쓸 수 있게 둡니다.
-    }
-  }
-
-  /// 오늘 광고로 받은 포인트를 읽어 남은 한도를 미리 맞춥니다.
-  Future<void> _fetchAdStatus() async {
-    if (!Session.hasToken) return;
-    try {
-      final response = await ApiHttp.get(
-        Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/status'),
-        headers: Session.headers(),
-      ).timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200) return;
-      final body = jsonDecode(utf8.decode(response.bodyBytes));
-      if (body is! Map) return;
-      final status = AdRewardStatus.fromJson(Map<String, dynamic>.from(body));
-      if (mounted) {
-        setState(() => _adUsedPoints = status.dailyUsed);
-      }
-    } catch (_) {
-      // 사용량을 못 읽으면 0에서 시작합니다(서버가 한도를 다시 검사합니다).
-    }
-  }
-
-  int get _adCooldownRemaining {
-    final last = _adEarnedAt;
-    if (last == null) return 0;
-    final passed = DateTime.now().difference(last).inSeconds;
-    final left = _adPolicy.cooldownSeconds - passed;
-    return left > 0 ? left : 0;
-  }
-
-  /// 적립 직후부터 남은 쿨다운을 1초마다 버튼 아래 안내에 다시 그립니다.
-  void _startAdCooldown() {
-    _adEarnedAt = DateTime.now();
-    _adCooldownTimer?.cancel();
-    _adCooldown.value = _adPolicy.cooldownSeconds;
-    _adCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      final left = _adCooldownRemaining;
-      _adCooldown.value = left;
-      if (left <= 0) timer.cancel();
-    });
-  }
-
-  /// 📺 보상형 광고 1편을 틀고, 끝까지 보면 서버에 적립을 요청합니다.
-  Future<void> _watchRewardAd() async {
-    if (_adBusy) return;
-    if (!Session.hasToken) {
-      await _openLogin();
-      return;
-    }
-    final cooldown = _adCooldownRemaining;
-    if (cooldown > 0) {
-      _showMessage('광고 적립은 $cooldown초 후에 다시 가능합니다.');
-      return;
-    }
-    if (_adUsedPoints >= _adPolicy.dailyCapPoints) {
-      _showMessage(
-        '오늘 광고 포인트(${_adPolicy.dailyLimit}회·${_adPolicy.dailyCapPoints}P)는 모두 받았습니다. 내일 다시 만나요!',
-      );
-      return;
-    }
-
-    setState(() => _adBusy = true);
-    final adUnitId = AdConfig.rewardedAdUnitId;
-    try {
-      final ad = await _adService.loadRewardedAd(adUnitId);
-      if (!mounted) return;
-      if (ad == null) {
-        _showMessage('지금은 광고를 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.');
-        return;
-      }
-      final earned = await _adService.showRewardedAd(ad);
-      if (!mounted) return;
-      if (!earned) {
-        _showMessage('광고를 끝까지 보지 않아 포인트가 적립되지 않았습니다.');
-        return;
-      }
-      await _submitAdReward(adUnitId);
-    } catch (_) {
-      if (mounted) {
-        _showMessage('광고 적립을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.');
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _adBusy = false);
-      }
-      // 다음 광고를 미리 받아 둡니다.
-      unawaited(_adService.loadRewardedAd(adUnitId));
-    }
-  }
-
-  /// 서버에 광고 시청 완료를 알리고 잔액·한도를 갱신합니다.
-  Future<void> _submitAdReward(String adUnitId) async {
-    final response = await ApiHttp.post(
-      Uri.parse('${ApiConstants.baseUrl}/api/chat/community/ads/reward'),
-      headers: Session.headers(json: true),
-      body: jsonEncode({'ad_session': newAdSessionId(), 'ad_unit': adUnitId}),
-    ).timeout(const Duration(seconds: 15));
-    final body = jsonDecode(utf8.decode(response.bodyBytes));
-    if (!mounted) return;
-
-    if (response.statusCode == 200 && body is Map) {
-      final claim = AdRewardClaim.fromJson(Map<String, dynamic>.from(body));
-      setState(() {
-        _startAdCooldown();
-        _adUsedPoints = claim.dailyUsed;
-        final profile = claim.profile;
-        if (profile != null) {
-          _profile = _CommunityProfile.fromJson(profile);
-        }
-      });
-      _showMessage(claim.feedbackText(_adPolicy));
-      return;
-    }
-
-    final detail = body is Map ? body['detail']?.toString() : null;
-    if (response.statusCode == 429) {
-      // 서버가 쿨다운을 걸었으면 지금부터 다시 세도록 맞춰 둡니다.
-      setState(_startAdCooldown);
-      _showMessage(
-        detail ?? '광고 적립은 ${_adPolicy.cooldownSeconds}초 간격으로 가능합니다.',
-      );
-      return;
-    }
-    _showMessage(detail ?? '광고 적립을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.');
   }
 
   Future<void> _loadLiveHistory() async {
@@ -750,8 +581,8 @@ class _CommunityTabState extends State<CommunityTab>
                   const SizedBox(height: 14),
                   _buildLiveLounge(loggedIn),
                   const SizedBox(height: 14),
-                  _buildRewardAdCard(loggedIn),
-                  const SizedBox(height: 14),
+                  // 포인트 적립 카드는 홈(일일 브리핑 위)으로 옮겼습니다.
+                  // 머니톡에는 같은 카드를 두 번 그리지 않습니다(MISTAKES 규칙 1).
                   _buildGiftCardWalletCard(loggedIn),
                   const SizedBox(height: 14),
                   _buildLegalEntryCard(),
@@ -1164,136 +995,6 @@ class _CommunityTabState extends State<CommunityTab>
       builder: (_) => const _GiftCardWalletSheet(),
     );
     if (mounted) await _loadProfile();
-  }
-
-  Widget _buildRewardAdCard(bool loggedIn) {
-    final remaining = (_adPolicy.dailyCapPoints - _adUsedPoints).clamp(
-      0,
-      _adPolicy.dailyCapPoints,
-    );
-    final quotaText = remaining > 0
-        ? '오늘 ${_adUsedPoints}P/${_adPolicy.dailyCapPoints}P 적립 · 남은 ${remaining}P'
-        : '오늘 한도(${_adPolicy.dailyCapPoints}P)를 모두 채웠습니다';
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: _surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: _gold.withValues(alpha: 0.32)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _gold.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: const Text('📺', style: TextStyle(fontSize: 19)),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '머니 포인트 모으기',
-                      style: TextStyle(
-                        color: AppColors.ink,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 14,
-                      ),
-                    ),
-                    Text(
-                      '짧은 광고 1편 · 회당 ${_adPolicy.rewardPoints}P 적립',
-                      style: const TextStyle(
-                        color: AppColors.ink3,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Text(
-                loggedIn ? '${_profile.points}P' : '로그인 필요',
-                style: TextStyle(
-                  color: _gold,
-                  fontWeight: FontWeight.w900,
-                  fontSize: loggedIn ? 15 : 12,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: _adBusy
-                  ? null
-                  : (loggedIn ? _watchRewardAd : _openLogin),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: _gold.withValues(alpha: 0.35),
-                disabledForegroundColor: AppColors.surface,
-                padding: const EdgeInsets.symmetric(vertical: 13),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              icon: _adBusy
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppColors.surface,
-                      ),
-                    )
-                  : Text(
-                      loggedIn ? '📺' : '🔑',
-                      style: const TextStyle(fontSize: 15),
-                    ),
-              label: Text(
-                loggedIn
-                    ? '광고 보고 ${_adPolicy.rewardPoints}P 받기'
-                    : '로그인하고 포인트 받기',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 14,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 7),
-          ValueListenableBuilder<int>(
-            valueListenable: _adCooldown,
-            builder: (context, cooldownLeft, _) {
-              final text = _adBusy
-                  ? '광고를 불러오는 중입니다…'
-                  : cooldownLeft > 0
-                  ? '다음 적립까지 $cooldownLeft초'
-                  : quotaText;
-              return Text(
-                text,
-                style: const TextStyle(color: AppColors.ink2, fontSize: 11),
-              );
-            },
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '하루 ${_adPolicy.dailyLimit}회 · 최대 ${_adPolicy.dailyCapPoints}P · 내가 누를 때만 나오는 보상형 광고입니다.',
-            style: const TextStyle(color: AppColors.ink3, fontSize: 10),
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildGiftCardWalletCard(bool loggedIn) {

@@ -181,14 +181,22 @@ flutter analyze && flutter test                # 가능한 환경에서 (CI 또�
 | 화면 | 필수 요소 | 파일 |
 | --- | --- | --- |
 | 하단 내비게이션 | 지수 · 뉴스 · 게임(가운데) · 머니톡 · ETF · 내 정보, `nav-*` Key | `lib/navigation.dart` |
-| 홈(지수) 탭 | 서브탭 `일일 레포트`·`기초 지식`·`정부 보고서`, `일일 브리핑` 목록, 게임 아케이드 바로가기, 금융 캘린더 | `lib/tabs/market_index_tab.dart` |
-| 기초 지식 | 지식 항목 목록(용어·계산식·실전 팁) | `lib/tabs/market_index_tab.dart` |
-| 정부 보고서 탭 | 목록·새로고침·다시 시도·본문 렌더 | `lib/tabs/gov_stats_tab.dart` |
-| 일일 레포트 상세 | 잠금 카드(`포인트로 지금 열기`), 다시 시도, 본문 렌더 | `lib/screens/detail_screen.dart`, `lib/widgets/briefing_lock_card.dart` |
-| 머니톡 | 포인트 적립 수단(광고/출석), 기프티콘, 라운지·랭킹 | `lib/tabs/community_tab.dart` |
+| 홈(지수) 탭 | 서브탭 `일일 레포트`·`기초 지식`·`정부 보고서`(`home-subtab-*` Key), `일일 브리핑` 목록, 게임 아케이드 바로가기, 금융 캘린더 | `lib/tabs/market_index_tab.dart` |
+| 홈 · 포인트 적립 카드 | `머니 포인트 모으기`(출석 체크·보상형 광고·포인트 월 패스), `home-checkin-button`·`home-reward-ad-button`·`home-point-pass-button` Key | `lib/widgets/point_earn_card.dart`, `lib/tabs/market_index_tab.dart` |
+| 일일 레포트 목록 | 날짜 그룹 헤더, 회차 배지(장전/장중/마감/휴장), 발행시각·예상 읽기 시간, 회차 필터(`report-filter-*`), 더보기(20개씩, `report-load-more-button`) | `lib/tabs/market_index_tab.dart` |
+| 기초 지식 | 지식 항목 목록(용어·계산식·실전 팁), 카테고리 필터(`knowledge-category-*`), 검색(`knowledge-search-field`) | `lib/tabs/market_index_tab.dart`, `lib/data/knowledge_items.dart`, `assets/data/knowledge_base.json` |
+| 정부 보고서 탭 | 목록·새로고침(`gov-refresh-button`)·다시 시도(`gov-retry-button`)·본문 렌더, 잠긴 보고서 `3P로 열기` | `lib/tabs/gov_stats_tab.dart` |
+| 일일 레포트 상세 | 잠금 카드(`포인트로 지금 열기`, `briefing-unlock-button`), 다시 시도, 본문 렌더, `핵심 3줄` 강조·섹션 목차 칩·글자 크기·카톡/링크 공유(`briefing-share-*`) | `lib/screens/detail_screen.dart`, `lib/widgets/briefing_body.dart`, `lib/widgets/briefing_lock_card.dart` |
+| 머니톡 | 기프티콘 보관함, 라운지·랭킹, 법적 고지·퀵액션 (포인트 적립 카드는 홈으로 이동 — 적립 수단은 `lib/widgets/point_earn_card.dart`에 있음) | `lib/tabs/community_tab.dart` |
 | 설정 | 로그아웃, 이용약관·개인정보, 화면 설정 초기화, 자동화 상태 | `lib/tabs/settings_tab.dart` |
 | 내 정보 | 로그인/회원가입, 로그아웃, 머니 포인트 | `lib/screens/my_page_screen.dart` |
 | 공통 | `kIsWeb` 가드, 서버 1순위(사무실 PC)·2순위(Render) 정의 | `lib/services/ad_service.dart`, `lib/services/server_failover.dart` |
 
 > 포인트 카드처럼 **위치가 바뀌는 요소**는 파일이 아니라 "앱 어디엔가 존재"로
 > 검사합니다(스크립트의 `files`에 여러 경로를 적으면 그중 하나에 있으면 통과).
+>
+> 2026-12-11 2단계: 머니톡의 '머니 포인트 모으기' 카드를 홈(일일 브리핑 위)으로 옮기고
+> 같은 카드를 머니톡에서 지웠습니다. **버튼은 사라진 것이 아니라 이동**했으므로
+> 위 표·`scripts/check_ui_inventory.py`·`widgets/point_earn_card.dart`를 같은 커밋에서
+> 함께 갱신했습니다. 적립 수단(출석·광고)은 `home-checkin-button`·`home-reward-ad-button`으로
+> 검사합니다.

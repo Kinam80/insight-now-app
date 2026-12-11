@@ -38,8 +38,15 @@ class ApiConstants {
   static String get postsUnlockEndpoint => '$baseUrl/api/posts/'; // + {id}/unlock
   static String get createPostEndpoint => '$baseUrl/api/posts/admin/create';
 
+  // --- 커뮤니티 포인트(출석·광고·내 프로필) ---
+  static String get communityMeEndpoint => '$baseUrl/api/chat/community/me';
+  static String get communityCheckinEndpoint =>
+      '$baseUrl/api/chat/community/checkin';
+
   // --- 결제 API ---
   static String get confirmPaymentEndpoint => '$baseUrl/api/payments/confirm';
+  // 포인트 월 패스(포인트 차감 · 현금 결제 아님)
+  static String get pointPassEndpoint => '$baseUrl/api/payments/point-pass';
   static String get getPaymentHistoryEndpoint =>
       '$baseUrl/api/payments/my'; // /api 추가
   static String get entitlementsEndpoint => '$baseUrl/api/payments/entitlements';
