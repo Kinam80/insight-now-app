@@ -20,6 +20,8 @@
 - 첫 방문 1회 500칩(시작 자금) — 게임을 한 번도 못 해 보는 일이 없도록.
 - 매일(KST) 1회 200칩 — `POST /community/chips/daily`.
 - 수익 인증 글 작성 시 하루 3회까지 30칩 보너스.
+- 매일(KST) 1회 출석 칩 10칩 — `POST /api/chat/community/checkin`
+  (2026-12-11 기태님 지시: 출석 보상을 리워드 포인트 → 게임 칩으로 변경).
 """
 
 from __future__ import annotations
@@ -46,6 +48,11 @@ STARTER_CHIPS = 500
 DAILY_CLAIM_CHIPS = 200
 BRAG_BONUS_CHIPS = 30
 BRAG_BONUS_DAILY_LIMIT = 3
+
+#: 출석 체크 보상(칩). 2026-12-11 이전에는 같은 숫자의 리워드 포인트(10P)였습니다.
+CHECKIN_CHIPS = 10
+CHECKIN_ACTION = "checkin"
+CHECKIN_DEDUPE_PREFIX = "chip_checkin"
 
 STARTER_DEDUPE_PREFIX = "chip_starter:v1"
 DAILY_DEDUPE_PREFIX = "chip_daily"
@@ -407,6 +414,70 @@ def claim_daily(account: Account) -> dict[str, Any]:
         "awarded": DAILY_CLAIM_CHIPS,
         "balance": outcome.balance,
         "claim": daily_status(account),
+    }
+
+
+def _kst_date(value: Any) -> date | None:
+    parsed = _parse_time(value)
+    return None if parsed is None else parsed.astimezone(KST).date()
+
+
+def _checkin_rows(account: Account, target: date) -> list[dict[str, Any]]:
+    if storage_mode() == MODE_LEDGER:
+        try:
+            rows = _ledger_rows(account.key, "id,delta,action,dedupe_key,created_at")
+        except Exception:  # noqa: BLE001
+            rows = []
+    else:
+        rows = list(_mem(account.key).rows)
+    return [
+        row
+        for row in rows
+        if str(row.get("action") or "") == CHECKIN_ACTION
+        and _kst_date(row.get("created_at")) == target
+    ]
+
+
+def checkin_status(account: Account, day: date | None = None) -> dict[str, Any]:
+    """해당 KST 날짜의 출석 상태를 돌려줍니다(칩 기준)."""
+    target = day or _today_kst()
+    rows = _checkin_rows(account, target)
+    return {
+        "date": target.isoformat(),
+        "timezone": "Asia/Seoul",
+        "currency": "chips",
+        "chips_per_checkin": CHECKIN_CHIPS,
+        "checked_in": bool(rows),
+        "entries": len(rows),
+        "chips": sum(int(row.get("delta") or 0) for row in rows),
+    }
+
+
+def checkin(account: Account, day: date | None = None) -> dict[str, Any]:
+    """KST 하루 1회 출석 칩을 지급합니다(이미 받았으면 DuplicateChipEntry).
+
+    리워드 포인트가 아니라 **게임 칩**을 줍니다. 칩 원장을 그대로 쓰므로
+    DB 스키마를 바꾸지 않고, dedupe_key가 하루 두 번 지급을 막습니다.
+    """
+    ensure_starter(account)
+    target = day or _today_kst()
+    outcome = append(
+        account,
+        CHECKIN_CHIPS,
+        CHECKIN_ACTION,
+        reason="일일 출석 체크",
+        dedupe_key=f"{CHECKIN_DEDUPE_PREFIX}:{account.key}:{target.isoformat()}",
+        metadata={"checkin_date": target.isoformat(), "timezone": "Asia/Seoul"},
+    )
+    return {
+        "date": target.isoformat(),
+        "timezone": "Asia/Seoul",
+        "currency": "chips",
+        "awarded": CHECKIN_CHIPS,
+        "balance": outcome.balance,
+        "entry_id": outcome.entry_id,
+        "held": False,
+        "checkin": checkin_status(account, target),
     }
 
 

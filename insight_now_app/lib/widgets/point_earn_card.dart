@@ -20,12 +20,13 @@ import '../theme/app_theme.dart';
 /// 머니톡 탭에 있던 카드를 홈(일일 레포트 목록의 '일일 브리핑' 바로 위)으로 옮기며
 /// 한 카드에서 세 가지를 함께 처리합니다.
 ///
-/// 1. **출석 체크** — 하루 10P(`POST /api/chat/community/checkin`). 광고 SDK가 없는
-///    웹(`kIsWeb`)에서도 적립이 되어, 웹 미리보기에서 포인트 흐름을 확인할 수 있습니다.
+/// 1. **출석 체크** — 하루 10칩(`POST /api/chat/community/checkin`). 2026-12-11부터
+///    보상이 리워드 포인트가 아니라 **게임 칩**입니다. 광고 SDK가 없는
+///    웹(`kIsWeb`)에서도 적립이 되어, 웹 미리보기에서 칩 흐름을 확인할 수 있습니다.
 /// 2. **보상형 광고** — 회당 5P(`POST /api/chat/community/ads/reward`). 광고는
 ///    Android/iOS 전용이라 `AdService.enabled`가 false인 웹에서는 버튼을 그리지 않고
 ///    출석으로 적립하라는 안내만 남깁니다(MISTAKES 규칙 2).
-/// 3. **포인트 월 패스** — 500P로 30일 동안 일일 레포트를 포인트 없이 읽는 이용권
+/// 3. **포인트 월 패스** — 1,000P로 30일 동안 일일 레포트를 포인트 없이 읽는 이용권
 ///    (`GET`/`POST /api/payments/point-pass`). **현금 결제가 아니라 포인트 차감**이며,
 ///    잔액이 모자라면 402 응답의 안내 문구를 그대로 보여 줍니다(MISTAKES 규칙 5-4).
 ///
@@ -226,6 +227,7 @@ class _PointEarnCardState extends State<PointEarnCard> {
             ? Map<String, dynamic>.from(checkin)
             : <String, dynamic>{};
         final awarded = (checkinMap['awarded'] as num?)?.toInt() ?? 0;
+        final chipsBalance = (checkinMap['chips'] as num?)?.toInt();
         final held = checkinMap['held'] == true;
         final profile = checkinMap['profile'];
         final profilePoints = profile is Map
@@ -234,11 +236,14 @@ class _PointEarnCardState extends State<PointEarnCard> {
         setState(() {
           _checkedInToday = true;
           _checkinHeld = held;
+          // 포인트 잔액은 그대로(출석은 칩 지급), 칩 잔액은 안내 문구에 씁니다.
           if (profilePoints != null) _balance = profilePoints;
           _notice = held
               ? '출석은 기록됐지만 이번 적립은 검토 후 지급됩니다.'
               : awarded > 0
-              ? '출석 체크 완료! 머니 포인트 +${awarded}P'
+              ? (chipsBalance != null
+                    ? '출석 체크 완료! 게임 칩 +${awarded}칩 (보유 $chipsBalance칩)'
+                    : '출석 체크 완료! 게임 칩 +${awarded}칩')
               : '오늘 출석을 기록했습니다.';
         });
         return;
@@ -470,17 +475,28 @@ class _PointEarnCardState extends State<PointEarnCard> {
 
   String get _passLabel {
     final pass = _pass;
-    if (pass == null) return '${_passCost}P / 30일';
+    if (pass == null) return '${_costLabel(_passCost)}P / 30일';
     final daysLeft = (pass['days_left'] as num?)?.toInt() ?? 0;
     if (pass['active'] == true) {
       return '이용 중 · $daysLeft일 남음';
     }
     final cost = (pass['cost'] as num?)?.toInt() ?? _passCost;
     final days = (pass['days'] as num?)?.toInt() ?? 30;
-    return '${cost}P / ${days}일';
+    return '${_costLabel(cost)}P / ${days}일';
   }
 
-  int get _passCost => (_pass?['cost'] as num?)?.toInt() ?? 500;
+  /// 금액 표시 — 1000 → `1,000` (월 패스 1,000P처럼 네 자리 값을 읽기 쉽게).
+  String _costLabel(int value) {
+    final digits = value.abs().toString();
+    final buffer = StringBuffer(value < 0 ? '-' : '');
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
+      buffer.write(digits[i]);
+    }
+    return buffer.toString();
+  }
+
+  int get _passCost => (_pass?['cost'] as num?)?.toInt() ?? 1000;
 
   int get _passDays => (_pass?['days'] as num?)?.toInt() ?? 30;
 
@@ -600,7 +616,7 @@ class _PointEarnCardState extends State<PointEarnCard> {
                           ? '출석 처리 중…'
                           : _checkedInToday
                           ? '오늘 출석 완료'
-                          : '출석 체크 +10P',
+                          : '출석 체크 +10칩',
                       style: const TextStyle(
                         fontWeight: FontWeight.w900,
                         fontSize: 13,
@@ -647,7 +663,7 @@ class _PointEarnCardState extends State<PointEarnCard> {
                     : _checkinHeld
                     ? '이번 출석 적립은 검토 후 지급됩니다.'
                     : AdService.enabled
-                    ? '출석은 하루 1회 10P · 광고는 회당 ${_adPolicy.rewardPoints}P(하루 ${_adPolicy.dailyCapPoints}P)입니다.'
+                    ? '출석은 하루 1회 10칩 · 광고는 회당 ${_adPolicy.rewardPoints}P(하루 ${_adPolicy.dailyCapPoints}P)입니다.'
                     : '웹에서는 광고를 틀 수 없습니다. 출석 체크로 적립해 주세요.';
                 return Text(
                   text,
@@ -683,7 +699,7 @@ class _PointEarnCardState extends State<PointEarnCard> {
                     Text(
                       loggedIn
                           ? '$_passLabel · 일일 레포트 30일 열람'
-                          : '$_passCost P로 30일 열람 · 현금 결제 아님',
+                          : '${_costLabel(_passCost)}P로 30일 열람 · 현금 결제 아님',
                       style: const TextStyle(
                         color: AppColors.ink3,
                         fontSize: 10.5,
@@ -693,7 +709,7 @@ class _PointEarnCardState extends State<PointEarnCard> {
                 ),
               ),
               AppPill(
-                label: passActive ? '사용 중' : '$_passCost P',
+                label: passActive ? '사용 중' : '${_costLabel(_passCost)}P',
                 color: passActive ? AppColors.teal : AppColors.violet,
                 icon: passActive
                     ? Icons.verified_rounded
@@ -718,8 +734,8 @@ class _PointEarnCardState extends State<PointEarnCard> {
                 _passBusy
                     ? '처리 중…'
                     : passActive
-                    ? '$_passDays일 연장 (포인트 $_passCost P)'
-                    : '포인트 $_passCost P로 $_passDays일 열기',
+                    ? '$_passDays일 연장 (포인트 ${_costLabel(_passCost)}P)'
+                    : '포인트 ${_costLabel(_passCost)}P로 $_passDays일 열기',
                 style: const TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 12.5,

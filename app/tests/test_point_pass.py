@@ -101,7 +101,7 @@ def _setup(monkeypatch):
     post_access.supabase = DB
     posts_router.supabase = DB
     post_access.reset_probe()
-    monkeypatch.setenv("REPORT_PASS_POINT_COST", "500")
+    monkeypatch.setenv("REPORT_PASS_POINT_COST", "1000")
     monkeypatch.setenv("REPORT_PASS_DAYS", "30")
 
 
@@ -111,7 +111,7 @@ def _setup(monkeypatch):
 def test_env_overrides_price_and_period(monkeypatch):
     monkeypatch.delenv("REPORT_PASS_POINT_COST", raising=False)
     monkeypatch.delenv("REPORT_PASS_DAYS", raising=False)
-    assert point_pass.pass_cost() == point_pass.DEFAULT_COST == 500
+    assert point_pass.pass_cost() == point_pass.DEFAULT_COST == 1000
     assert point_pass.pass_days() == point_pass.DEFAULT_DAYS == 30
 
     monkeypatch.setenv("REPORT_PASS_POINT_COST", "300")
@@ -129,18 +129,18 @@ def test_env_overrides_price_and_period(monkeypatch):
 
 
 def test_purchase_deducts_points_and_activates_pass():
-    user = make_account("패스구매자", balance=1200)
+    user = make_account("패스구매자", balance=2000)
 
     result = point_pass.purchase(user["account"])
 
     assert result["status"] == "purchased"
-    assert result["charged"] == 500
-    assert points.balance(user["account"]) == 700
+    assert result["charged"] == 1000
+    assert points.balance(user["account"]) == 1000
     assert result["pass"]["active"] is True
     assert result["pass"]["days_left"] == 30
     rows = pass_rows(user["account"])
     assert len(rows) == 1
-    assert rows[0]["delta"] == -500
+    assert rows[0]["delta"] == -1000
     assert rows[0]["metadata"]["days"] == 30
 
     state = point_pass.status(user["account"])
@@ -149,21 +149,21 @@ def test_purchase_deducts_points_and_activates_pass():
 
 
 def test_double_click_is_charged_once():
-    user = make_account("연타구매자", balance=1200)
+    user = make_account("연타구매자", balance=2000)
 
     first = point_pass.purchase(user["account"])
     second = point_pass.purchase(user["account"])
 
-    assert first["charged"] == 500
+    assert first["charged"] == 1000
     assert second["charged"] == 0
     assert second["status"] == "already_active"
-    assert points.balance(user["account"]) == 700
+    assert points.balance(user["account"]) == 1000
     assert len(pass_rows(user["account"])) == 1
 
 
 def test_buying_again_while_active_extends_from_expiry(monkeypatch):
     monkeypatch.setattr(point_pass, "PURCHASE_COOLDOWN_SECONDS", 0)
-    user = make_account("연장구매자", balance=2000)
+    user = make_account("연장구매자", balance=4000)
     now = datetime.now(timezone.utc)
 
     point_pass.purchase(user["account"], now)
@@ -194,7 +194,7 @@ def test_expired_pass_is_inactive():
             "id": len(DB.tables["point_ledger"]) + 1,
             "account_key": user["account"].key,
             "nickname": user["nickname"],
-            "delta": -500,
+            "delta": -1000,
             "action": point_pass.PASS_ACTION,
             "reason": "지난달 패스",
             "status": "posted",
@@ -217,7 +217,7 @@ def test_reversed_purchase_does_not_grant_pass():
             "id": len(DB.tables["point_ledger"]) + 1,
             "account_key": user["account"].key,
             "nickname": user["nickname"],
-            "delta": -500,
+            "delta": -1000,
             "action": point_pass.PASS_ACTION,
             "status": "reversed",
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -262,7 +262,7 @@ def test_expired_pass_locks_briefing_again():
             "id": len(DB.tables["point_ledger"]) + 1,
             "account_key": user["account"].key,
             "nickname": user["nickname"],
-            "delta": -500,
+            "delta": -1000,
             "action": point_pass.PASS_ACTION,
             "status": "posted",
             "dedupe_key": "expired-pass",
@@ -279,13 +279,13 @@ def test_expired_pass_locks_briefing_again():
 
 
 def test_api_reports_status_and_purchases():
-    user = make_account("API구매자", balance=800)
+    user = make_account("API구매자", balance=1300)
 
     status_response = client.get("/api/payments/point-pass", headers=user["headers"])
     assert status_response.status_code == 200
     body = status_response.json()
     assert body["active"] is False
-    assert body["cost"] == 500
+    assert body["cost"] == 1000
     assert body["days"] == 30
     assert body["can_purchase"] is True
 
@@ -293,7 +293,7 @@ def test_api_reports_status_and_purchases():
     assert buy.status_code == 200
     purchased = buy.json()
     assert purchased["status"] == "purchased"
-    assert purchased["charged"] == 500
+    assert purchased["charged"] == 1000
     assert purchased["pass"]["active"] is True
 
     after = client.get("/api/payments/point-pass", headers=user["headers"]).json()
@@ -310,9 +310,9 @@ def test_api_returns_402_when_points_are_short():
     assert response.status_code == 402
     detail = response.json()["detail"]
     assert detail["code"] == "INSUFFICIENT_POINTS"
-    assert detail["required_points"] == 500
+    assert detail["required_points"] == 1000
     assert detail["balance"] == 100
-    assert detail["shortage"] == 400
+    assert detail["shortage"] == 900
 
 
 def test_api_requires_login():
@@ -337,7 +337,7 @@ def test_feed_shows_pass_state_and_unlocked_by():
             "created_at": "2026-12-11T03:00:01+00:00",
         }
     )
-    user = make_account("피드독자", balance=800)
+    user = make_account("피드독자", balance=1800)
 
     before = client.get("/api/posts/feed/latest", headers=user["headers"]).json()
     assert before["reports"][0]["is_locked"] is True

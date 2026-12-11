@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.routers import admin as admin_router  # noqa: E402
 from app.routers import chat  # noqa: E402
-from app.services import arcade_engine, ledger_audit, points  # noqa: E402
+from app.services import arcade_engine, chips, ledger_audit, points  # noqa: E402
 from app.tests.fake_env import DB, reset  # noqa: E402
 
 app = FastAPI()
@@ -81,28 +81,34 @@ def _reset() -> None:
 
 
 def test_checkin_awards_once_per_day() -> None:
+    """출석 보상은 포인트가 아니라 게임 칩 10칩(2026-12-11 변경)."""
     account = make_account("출석개미")
 
     first = client.post("/api/chat/community/checkin", headers=account["headers"])
     assert first.status_code == 200, first.text
     body = first.json()["checkin"]
-    assert body["awarded"] == points.CHECKIN_POINTS
-    assert body["profile"]["points"] == points.CHECKIN_POINTS
+    assert body["awarded"] == chips.CHECKIN_CHIPS
+    assert body["currency"] == "chips"
+    # 리워드 포인트는 그대로 0 — 출석은 칩만 줍니다.
+    assert body["profile"]["points"] == 0
     assert body["held"] is False
 
     second = client.post("/api/chat/community/checkin", headers=account["headers"])
     assert second.status_code == 409, second.text
     assert "이미 출석" in second.json()["detail"]
-    assert balance_of(account) == points.CHECKIN_POINTS
+    assert balance_of(account) == 0
+    # 시작 칩 500 + 출석 10 = 510
+    assert chips.balance(account["account"]) == chips.STARTER_CHIPS + chips.CHECKIN_CHIPS
 
-    rows = [row for row in DB.ledger_rows(account["account"].key) if row["action"] == "checkin"]
+    rows = [row for row in DB.chip_rows(account["account"].key) if row["action"] == "checkin"]
     assert len(rows) == 1
-    assert rows[0]["status"] == "posted"
-    assert rows[0]["dedupe_key"].startswith(f"checkin:{account['account'].key}:")
+    assert rows[0]["dedupe_key"].startswith(f"chip_checkin:{account['account'].key}:")
+    assert rows[0]["delta"] == chips.CHECKIN_CHIPS
 
     status = client.get("/api/chat/community/checkin", headers=account["headers"]).json()["checkin"]
     assert status["checked_in"] is True
-    assert status["points"] == points.CHECKIN_POINTS
+    assert status["chips"] == chips.CHECKIN_CHIPS
+    assert status["chips_per_checkin"] == chips.CHECKIN_CHIPS
 
 
 def test_event_cooldown_expires(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,7 +344,7 @@ def test_admin_can_review_hold_and_unblock_account() -> None:
 
     # 다시 정상 적립이 됩니다(커뮤니티 일일 상한은 이미 소진되어 출석으로 확인).
     reward = client.post("/api/chat/community/checkin", headers=account["headers"]).json()["checkin"]
-    assert reward["awarded"] == points.CHECKIN_POINTS
+    assert reward["awarded"] == chips.CHECKIN_CHIPS
 
 
 def test_admin_audit_report_shape() -> None:
@@ -436,9 +442,10 @@ def test_legacy_mode_supports_checkin_and_blocking() -> None:
 
     first = client.post("/api/chat/community/checkin", headers=account["headers"])
     assert first.status_code == 200, first.text
-    assert first.json()["checkin"]["awarded"] == points.CHECKIN_POINTS
+    assert first.json()["checkin"]["awarded"] == chips.CHECKIN_CHIPS
     assert client.post("/api/chat/community/checkin", headers=account["headers"]).status_code == 409
-    assert balance_of(account) == points.CHECKIN_POINTS
+    assert balance_of(account) == 0
+    assert chips.balance(account["account"]) == chips.STARTER_CHIPS + chips.CHECKIN_CHIPS
 
     points.set_account_status(account_of(account), points.ACCOUNT_BLOCKED, "레거시 차단")
     blocked = client.post("/api/chat/community/checkin", headers=account["headers"])
@@ -460,7 +467,7 @@ def test_v1_ledger_schema_degrades_safely() -> None:
     first = client.post("/api/chat/community/checkin", headers=account["headers"])
     assert first.status_code == 200, first.text
     assert client.post("/api/chat/community/checkin", headers=account["headers"]).status_code == 409
-    assert balance_of(account) == points.CHECKIN_POINTS
+    assert chips.balance(account["account"]) == chips.STARTER_CHIPS + chips.CHECKIN_CHIPS
 
     game = client.post(
         "/api/chat/community/game/slot777", json={"wager": 1}, headers=account["headers"]
@@ -474,7 +481,8 @@ def test_health_reports_v2_policy() -> None:
     assert body["anomaly_rules"] is True
     assert body["account_status"] is True
     assert body["enforcement"] == "ledger"
-    assert body["checkin"]["points"] == points.CHECKIN_POINTS
+    assert body["checkin"]["chips"] == chips.CHECKIN_CHIPS
+    assert body["checkin"]["currency"] == "chips"
     assert body["checkin"]["cooldown"] == "until_kst_midnight"
     assert body["game_max_payouts"]["runner"] == points.GAME_MAX_PAYOUTS["runner"]
 

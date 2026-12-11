@@ -18,6 +18,12 @@ import '../theme/app_theme.dart';
 ///    **핵심 3줄** 카드로 강조하고, 본문에서는 그 섹션을 건너뜁니다(중복 방지).
 ///  - [showToc]: 섹션 목차 칩. 누르면 해당 섹션으로 스크롤합니다.
 ///  - [textScale]: 글자 크기 배율(1.0 = 기본). 모든 글자를 한 번에 확대·축소합니다.
+///
+/// 2026-12-11 수정: 정부 보고서 카드를 펼쳐도 제목만 보이고 본문이 사라지던
+/// 문제를 고쳤습니다. 원인은 본문을 "블록 객체 → 타입별 분기"로 그리던 경로였고
+/// (분기에 걸리지 않은 블록은 소리 없이 빈 목록이 되어 사라졌습니다), 이제는
+/// **원문 줄을 그대로 훑어** 제목·불릿·표·인용·문단을 그립니다. 어떤 줄도
+/// 빠지지 않도록, 해석하지 못한 줄은 일반 문단으로 반드시 남깁니다.
 class BriefingBody extends StatefulWidget {
   const BriefingBody({
     super.key,
@@ -45,92 +51,65 @@ class _BriefingBodyState extends State<BriefingBody> {
 
   @override
   Widget build(BuildContext context) {
-    final blocks = parseBriefingBlocks(
+    final sections = splitBriefingSections(
       sanitizeReportMarkdown(widget.markdown),
     );
-    if (blocks.isEmpty) {
+    if (sections.isEmpty) {
       return const Text(
         '내용이 준비되지 않았습니다.',
         style: TextStyle(color: AppColors.ink3, fontSize: 14),
       );
     }
 
-    // 강조할 3줄 요약 섹션의 위치와 끝(다음 제목 앞까지)을 찾습니다.
-    var highlightAt = -1;
+    // 강조할 3줄 요약 섹션(있으면)은 맨 위 카드로 빼고 본문에서는 건너뜁니다.
+    var highlight = -1;
     if (widget.highlightKeyPoints) {
-      for (var i = 0; i < blocks.length; i++) {
-        final block = blocks[i];
-        if (block is BriefingHeading && _isKeyPointHeading(block.text)) {
-          highlightAt = i;
+      for (var i = 0; i < sections.length; i++) {
+        final title = sections[i].title;
+        if (title != null && _isKeyPointHeading(title)) {
+          highlight = i;
           break;
         }
       }
-    }
-    var highlightEnd = blocks.length;
-    if (highlightAt >= 0) {
-      for (var i = highlightAt + 1; i < blocks.length; i++) {
-        if (blocks[i] is BriefingHeading) {
-          highlightEnd = i;
-          break;
-        }
-      }
-    }
-
-    final sections = <Widget>[];
-    final tocLabels = <String>[];
-    final tocKeys = <GlobalKey>[];
-    var index = 0;
-    while (index < blocks.length) {
-      if (index == highlightAt) {
-        index = highlightEnd;
-        continue;
-      }
-      final block = blocks[index];
-      if (block is BriefingHeading) {
-        final body = <Widget>[];
-        var cursor = index + 1;
-        while (cursor < blocks.length && blocks[cursor] is! BriefingHeading) {
-          if (cursor < highlightAt || cursor >= highlightEnd) {
-            body.addAll(_renderBlock(blocks[cursor]));
-          }
-          cursor++;
-        }
-        final sectionKey = GlobalKey();
-        tocLabels.add(block.text);
-        tocKeys.add(sectionKey);
-        sections.add(
-          _SectionCard(
-            key: sectionKey,
-            title: block.text,
-            level: block.level,
-            children: body,
-          ),
-        );
-        index = cursor;
-        continue;
-      }
-
-      // 제목 없이 시작하는 문단·리스트는 카드 하나로 묶습니다.
-      final body = <Widget>[];
-      var cursor = index;
-      while (cursor < blocks.length && blocks[cursor] is! BriefingHeading) {
-        if (cursor < highlightAt || cursor >= highlightEnd) {
-          body.addAll(_renderBlock(blocks[cursor]));
-        }
-        cursor++;
-      }
-      sections.add(_SectionCard(title: null, level: 2, children: body));
-      index = cursor;
     }
 
     final children = <Widget>[];
+    final tocLabels = <String>[];
+    final tocKeys = <GlobalKey>[];
+
+    if (widget.showToc) {
+      for (var i = 0; i < sections.length; i++) {
+        final title = sections[i].title;
+        if (i == highlight || title == null) continue;
+        tocLabels.add(title);
+        tocKeys.add(GlobalKey());
+      }
+    }
+
     if (widget.showToc && tocLabels.length > 1) {
       children.add(_buildToc(tocLabels, tocKeys));
     }
-    if (highlightAt >= 0) {
-      children.add(_buildKeyPoints(blocks, highlightAt, highlightEnd));
+    if (highlight >= 0) {
+      children.add(_buildKeyPoints(sections[highlight]));
     }
-    children.addAll(sections);
+
+    var tocAt = 0;
+    for (var i = 0; i < sections.length; i++) {
+      if (i == highlight) continue;
+      final section = sections[i];
+      GlobalKey? key;
+      if (widget.showToc && section.title != null) {
+        key = tocKeys[tocAt++];
+      }
+      children.add(
+        _SectionCard(
+          key: key,
+          title: section.title,
+          level: section.level,
+          children: renderBriefingLines(section.lines),
+        ),
+      );
+    }
 
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -140,9 +119,7 @@ class _BriefingBodyState extends State<BriefingBody> {
     final media = MediaQuery.maybeOf(context);
     if (media == null || widget.textScale == 1.0) return content;
     return MediaQuery(
-      data: media.copyWith(
-        textScaler: TextScaler.linear(widget.textScale),
-      ),
+      data: media.copyWith(textScaler: TextScaler.linear(widget.textScale)),
       child: content,
     );
   }
@@ -185,34 +162,28 @@ class _BriefingBodyState extends State<BriefingBody> {
   }
 
   /// 3줄 요약 섹션의 문장만 뽑습니다(불릿 → 문단 순, 최대 3줄).
-  List<String> _keyPointLines(
-    List<BriefingBlock> blocks,
-    int start,
-    int end,
-  ) {
+  List<String> _keyPointLines(ReportSection section) {
     final lines = <String>[];
-    for (var i = start + 1; i < end; i++) {
+    for (final line in section.lines) {
       if (lines.length >= 3) break;
-      final block = blocks[i];
-      if (block is BriefingList) {
-        for (final item in block.items) {
-          if (lines.length >= 3) break;
-          if (item.trim().isNotEmpty) lines.add(item.trim());
-        }
-      } else if (block is BriefingParagraph) {
-        if (block.text.trim().isNotEmpty) lines.add(block.text.trim());
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.startsWith('#') ||
+          trimmed.startsWith('|') ||
+          RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
+        continue;
       }
+      final bullet = RegExp(r'^([-*•·▪◦]|\d{1,2}[.)])\s+(.*)$')
+          .firstMatch(trimmed);
+      final value = (bullet == null ? trimmed : bullet.group(2)!.trim()).trim();
+      if (value.isNotEmpty) lines.add(value);
     }
     return lines;
   }
 
   /// 맨 위 **핵심 3줄** 강조 카드.
-  Widget _buildKeyPoints(
-    List<BriefingBlock> blocks,
-    int start,
-    int end,
-  ) {
-    final lines = _keyPointLines(blocks, start, end);
+  Widget _buildKeyPoints(ReportSection section) {
+    final lines = _keyPointLines(section);
     if (lines.isEmpty) return const SizedBox.shrink();
 
     return Container(
@@ -221,9 +192,7 @@ class _BriefingBodyState extends State<BriefingBody> {
       decoration: BoxDecoration(
         color: AppColors.primarySoft,
         borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(
-          color: AppColors.primary.withValues(alpha: 0.20),
-        ),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.20)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -259,9 +228,7 @@ class _BriefingBodyState extends State<BriefingBody> {
           const SizedBox(height: 11),
           for (var i = 0; i < lines.length; i++)
             Padding(
-              padding: EdgeInsets.only(
-                bottom: i == lines.length - 1 ? 0 : 9,
-              ),
+              padding: EdgeInsets.only(bottom: i == lines.length - 1 ? 0 : 9),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -297,175 +264,6 @@ class _BriefingBodyState extends State<BriefingBody> {
                       ),
                     ),
                   ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  List<Widget> _renderBlock(BriefingBlock block) {
-    if (block is BriefingHeading) return const [];
-    if (block is BriefingParagraph) {
-      return [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Text.rich(
-            inlineSpans(
-              block.text,
-              base: const TextStyle(
-                color: AppColors.ink,
-                fontSize: 14.5,
-                height: 1.66,
-              ),
-            ),
-          ),
-        ),
-      ];
-    }
-    if (block is BriefingList) {
-      final items = <Widget>[];
-      for (var i = 0; i < block.items.length; i++) {
-        items.add(
-          Padding(
-            padding: EdgeInsets.only(
-              bottom: i == block.items.length - 1 ? 8 : 7,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 7, right: 8),
-                  child: Container(
-                    width: 5,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: block.ordered
-                          ? AppColors.primary
-                          : AppColors.inkDisabled,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: Text.rich(
-                    inlineSpans(
-                      block.items[i],
-                      base: const TextStyle(
-                        color: AppColors.ink,
-                        fontSize: 14.5,
-                        height: 1.62,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      }
-      return items;
-    }
-    if (block is BriefingQuote) {
-      return [
-        Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          decoration: const BoxDecoration(
-            color: AppColors.surfaceAlt,
-            borderRadius: BorderRadius.only(
-              topRight: Radius.circular(10),
-              bottomRight: Radius.circular(10),
-            ),
-            border: Border(
-              left: BorderSide(color: AppColors.borderStrong, width: 3),
-            ),
-          ),
-          child: Text.rich(
-            inlineSpans(
-              block.text,
-              base: const TextStyle(
-                color: AppColors.ink2,
-                fontSize: 13.5,
-                height: 1.6,
-              ),
-            ),
-          ),
-        ),
-      ];
-    }
-    if (block is BriefingTable) {
-      return [_buildTable(block)];
-    }
-    return const [];
-  }
-
-  /// 표 — 칸을 잘라내지 않도록 행마다 '라벨: 값' 카드로 보여 줍니다.
-  Widget _buildTable(BriefingTable table) {
-    final headers = table.headers;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceAlt,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        children: [
-          for (var r = 0; r < table.rows.length; r++)
-            Container(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                border: r == 0
-                    ? null
-                    : const Border(top: BorderSide(color: AppColors.border)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var c = 0; c < table.rows[r].length; c++)
-                    if (table.rows[r][c].trim().isNotEmpty)
-                      Padding(
-                        padding: EdgeInsets.only(
-                          bottom: c == table.rows[r].length - 1 ? 0 : 4,
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (headers.length > 1)
-                              SizedBox(
-                                width: 74,
-                                child: Text(
-                                  c < headers.length && headers[c].isNotEmpty
-                                      ? headers[c]
-                                      : '항목',
-                                  style: const TextStyle(
-                                    color: AppColors.ink3,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1.5,
-                                  ),
-                                ),
-                              ),
-                            Expanded(
-                              child: Text.rich(
-                                inlineSpans(
-                                  table.rows[r][c],
-                                  base: TextStyle(
-                                    color: AppColors.ink,
-                                    fontSize: 13,
-                                    height: 1.55,
-                                    fontWeight: c == 0
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                 ],
               ),
             ),
@@ -554,8 +352,322 @@ class _SectionCard extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// 마크다운 정리 + 파싱
+// 마크다운 정리 + 섹션 나누기 + 줄 렌더링
 // ---------------------------------------------------------------------------
+
+/// 본문 한 섹션(제목 + 그 아래 원문 줄들).
+///
+/// 블록 객체로 한 번 바꿨다가 다시 그리면 해석이 어긋난 줄이 조용히 사라질 수
+/// 있어서, 화면은 **원문 줄을 그대로** 들고 그립니다.
+class ReportSection {
+  ReportSection({required this.title, required this.level, List<String>? lines})
+    : lines = lines ?? <String>[];
+
+  final String? title;
+  final int level;
+  final List<String> lines;
+
+  bool get isEmpty => title == null && !lines.any((line) => line.trim().isNotEmpty);
+}
+
+/// 정리된 본문을 제목 기준으로 나눕니다. 제목 앞에 있는 줄은 제목 없는 섹션이 됩니다.
+List<ReportSection> splitBriefingSections(String text) {
+  final sections = <ReportSection>[];
+  var current = ReportSection(title: null, level: 2);
+  for (final raw in text.split('\n')) {
+    final heading = RegExp(r'^(#{1,6})\s*(.+)$').firstMatch(raw.trim());
+    if (heading != null) {
+      if (!current.isEmpty) sections.add(current);
+      current = ReportSection(
+        title: _stripTrailingColon(heading.group(2)!),
+        level: heading.group(1)!.length,
+      );
+      continue;
+    }
+    current.lines.add(raw);
+  }
+  if (!current.isEmpty) sections.add(current);
+  return sections;
+}
+
+/// 한 섹션의 원문 줄들을 화면 위젯으로 바꿉니다.
+///
+/// 제목·불릿·표·인용·문단을 줄 단위로 처리하고, 해석하지 못한 줄도 문단으로
+/// 남겨 **어떤 줄도 사라지지 않게** 합니다.
+List<Widget> renderBriefingLines(List<String> lines) {
+  final widgets = <Widget>[];
+  final bullet = RegExp(r'^([-*•·▪◦]|\d{1,2}[.)])\s+(.*)$');
+  final divider = RegExp(r'^(-{3,}|\*{3,}|_{3,})$');
+  var i = 0;
+
+  while (i < lines.length) {
+    final raw = lines[i];
+    final trimmed = raw.trim();
+
+    if (trimmed.isEmpty) {
+      i++;
+      continue;
+    }
+
+    // 표: | 로 시작하는 연속 줄
+    if (trimmed.startsWith('|')) {
+      final tableLines = <String>[];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        tableLines.add(lines[i].trim());
+        i++;
+      }
+      final table = _parseTable(tableLines);
+      if (table != null) {
+        widgets.add(_buildTable(table));
+      } else {
+        widgets.add(_paragraph(tableLines.join(' ')));
+      }
+      continue;
+    }
+
+    // 구분선
+    if (divider.hasMatch(trimmed)) {
+      i++;
+      continue;
+    }
+
+    // 인용
+    if (trimmed.startsWith('>')) {
+      final buffer = <String>[];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        buffer.add(lines[i].trim().replaceFirst(RegExp(r'^>\s?'), ''));
+        i++;
+      }
+      final quote = buffer.join(' ').trim();
+      if (quote.isNotEmpty) widgets.add(_quote(quote));
+      continue;
+    }
+
+    // 불릿 / 번호 목록 (들여쓴 하위 항목 포함)
+    if (bullet.hasMatch(trimmed)) {
+      final items = <_BulletItem>[];
+      var ordered = false;
+      while (i < lines.length) {
+        final current = lines[i];
+        final currentTrimmed = current.trim();
+        final match = bullet.firstMatch(currentTrimmed);
+        if (match != null) {
+          if (RegExp(r'^\d').hasMatch(match.group(1)!)) ordered = true;
+          final indent = current.length - current.trimLeft().length;
+          items.add(
+            _BulletItem(match.group(2)!.trim(), sub: indent >= 2),
+          );
+          i++;
+          continue;
+        }
+        // 목록 안에서 줄바꿈된 이어지는 문장
+        if (currentTrimmed.isNotEmpty &&
+            !currentTrimmed.startsWith('#') &&
+            !currentTrimmed.startsWith('|') &&
+            !currentTrimmed.startsWith('>') &&
+            items.isNotEmpty) {
+          final last = items.last;
+          items[items.length - 1] = _BulletItem(
+            '${last.text} $currentTrimmed',
+            sub: last.sub,
+          );
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (items.isNotEmpty) widgets.add(_buildList(items, ordered));
+      continue;
+    }
+
+    // 문단: 빈 줄이나 다른 요소가 시작되기 전까지 모읍니다.
+    final buffer = <String>[];
+    while (i < lines.length) {
+      final current = lines[i].trim();
+      if (current.isEmpty ||
+          current.startsWith('#') ||
+          current.startsWith('|') ||
+          current.startsWith('>') ||
+          divider.hasMatch(current) ||
+          bullet.hasMatch(current)) {
+        break;
+      }
+      buffer.add(current);
+      i++;
+    }
+    if (buffer.isNotEmpty) {
+      widgets.add(_paragraph(buffer.join(' ')));
+    } else {
+      // 어떤 분기에도 걸리지 않은 줄 — 글이 사라지지 않도록 그대로 남깁니다.
+      widgets.add(_paragraph(trimmed));
+      i++;
+    }
+  }
+
+  return widgets;
+}
+
+class _BulletItem {
+  const _BulletItem(this.text, {this.sub = false});
+
+  final String text;
+  final bool sub;
+}
+
+Widget _paragraph(String text) {
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Text.rich(
+      inlineSpans(
+        text,
+        base: const TextStyle(
+          color: AppColors.ink,
+          fontSize: 14.5,
+          height: 1.66,
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _quote(String text) {
+  return Container(
+    margin: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+    decoration: const BoxDecoration(
+      color: AppColors.surfaceAlt,
+      borderRadius: BorderRadius.only(
+        topRight: Radius.circular(10),
+        bottomRight: Radius.circular(10),
+      ),
+      border: Border(left: BorderSide(color: AppColors.borderStrong, width: 3)),
+    ),
+    child: Text.rich(
+      inlineSpans(
+        text,
+        base: const TextStyle(color: AppColors.ink2, fontSize: 13.5, height: 1.6),
+      ),
+    ),
+  );
+}
+
+Widget _buildList(List<_BulletItem> items, bool ordered) {
+  final children = <Widget>[];
+  for (var i = 0; i < items.length; i++) {
+    final item = items[i];
+    children.add(
+      Padding(
+        padding: EdgeInsets.only(
+          left: item.sub ? 14 : 0,
+          bottom: i == items.length - 1 ? 8 : 7,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 7, right: 8),
+              child: Container(
+                width: item.sub ? 4 : 5,
+                height: item.sub ? 4 : 5,
+                decoration: BoxDecoration(
+                  color: ordered ? AppColors.primary : AppColors.inkDisabled,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text.rich(
+                inlineSpans(
+                  item.text,
+                  base: TextStyle(
+                    color: AppColors.ink,
+                    fontSize: item.sub ? 13.5 : 14.5,
+                    height: 1.62,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+  return Column(crossAxisAlignment: CrossAxisAlignment.start, children: children);
+}
+
+/// 표 — 칸을 잘라내지 않도록 행마다 '라벨: 값' 카드로 보여 줍니다.
+Widget _buildTable(List<List<String>> rows) {
+  final headers = rows.first;
+  final body = rows.length > 1 ? rows.sublist(1) : rows;
+  return Container(
+    margin: const EdgeInsets.only(bottom: 10),
+    decoration: BoxDecoration(
+      color: AppColors.surfaceAlt,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: AppColors.border),
+    ),
+    child: Column(
+      children: [
+        for (var r = 0; r < body.length; r++)
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: BoxDecoration(
+              border: r == 0
+                  ? null
+                  : const Border(top: BorderSide(color: AppColors.border)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var c = 0; c < body[r].length; c++)
+                  if (body[r][c].trim().isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(
+                        bottom: c == body[r].length - 1 ? 0 : 4,
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (headers.length > 1)
+                            SizedBox(
+                              width: 74,
+                              child: Text(
+                                c < headers.length && headers[c].isNotEmpty
+                                    ? headers[c]
+                                    : '항목',
+                                style: const TextStyle(
+                                  color: AppColors.ink3,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                          Expanded(
+                            child: Text.rich(
+                              inlineSpans(
+                                body[r][c],
+                                base: TextStyle(
+                                  color: AppColors.ink,
+                                  fontSize: 13,
+                                  height: 1.55,
+                                  fontWeight: c == 0
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
+}
 
 /// 브리핑 본문에 섞여 읽기를 방해하는 마크다운 잔재를 정리합니다.
 String sanitizeReportMarkdown(String raw) {
@@ -572,9 +684,9 @@ String sanitizeReportMarkdown(String raw) {
   text = text.replaceAll(RegExp(r'【[^】]{0,24}】'), '');
   text = text.replaceAll(RegExp(r'\[\d+\]'), '');
 
-  // 표 구분선(|:--|--:|)은 파서가 처리하므로 그대로 두고, 남은 파이프만 있는 줄 제거
+  // 표 구분선(|:--|--:|)·구분선(---)만 있는 줄은 지웁니다.
   text = text.replaceAll(
-    RegExp(r'^\s*\|?[\s:\-|]{3,}\|?\s*$', multiLine: true),
+    RegExp(r'^[ \t]*\|?[ \t:\-|]{3,}\|?[ \t]*$', multiLine: true),
     '',
   );
 
@@ -594,53 +706,47 @@ String sanitizeReportMarkdown(String raw) {
   return text.trim();
 }
 
-/// 마크다운 본문을 화면 블록으로 나눕니다.
+/// 마크다운 본문을 블록으로 나눕니다(테스트·다른 화면 호환용).
 List<BriefingBlock> parseBriefingBlocks(String text) {
   final blocks = <BriefingBlock>[];
-  final lines = text.split('\n');
+  for (final section in splitBriefingSections(text)) {
+    final title = section.title;
+    if (title != null) {
+      blocks.add(BriefingHeading(level: section.level, text: title));
+    }
+    blocks.addAll(_parseLinesToBlocks(section.lines));
+  }
+  return blocks;
+}
+
+List<BriefingBlock> _parseLinesToBlocks(List<String> lines) {
+  final blocks = <BriefingBlock>[];
+  final bullet = RegExp(r'^([-*•·▪◦]|\d{1,2}[.)])\s+(.*)$');
   var i = 0;
-
   while (i < lines.length) {
-    final line = lines[i];
-    final trimmed = line.trim();
-
+    final trimmed = lines[i].trim();
     if (trimmed.isEmpty) {
       i++;
       continue;
     }
-
-    // 제목
-    final heading = RegExp(r'^(#{1,6})\s*(.+)$').firstMatch(trimmed);
-    if (heading != null) {
-      blocks.add(
-        BriefingHeading(
-          level: heading.group(1)!.length,
-          text: _stripTrailingColon(heading.group(2)!.trim()),
-        ),
-      );
-      i++;
-      continue;
-    }
-
-    // 표: | 로 시작하는 연속 줄
     if (trimmed.startsWith('|')) {
       final tableLines = <String>[];
       while (i < lines.length && lines[i].trim().startsWith('|')) {
         tableLines.add(lines[i].trim());
         i++;
       }
-      final table = _parseTable(tableLines);
-      if (table != null) blocks.add(table);
+      final rows = _parseTable(tableLines);
+      if (rows != null) {
+        blocks.add(
+          BriefingTable(headers: rows.first, rows: rows.sublist(1)),
+        );
+      }
       continue;
     }
-
-    // 구분선
     if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
       i++;
       continue;
     }
-
-    // 인용
     if (trimmed.startsWith('>')) {
       final buffer = <String>[];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
@@ -651,9 +757,6 @@ List<BriefingBlock> parseBriefingBlocks(String text) {
       if (quote.isNotEmpty) blocks.add(BriefingQuote(quote));
       continue;
     }
-
-    // 불릿 / 번호 목록
-    final bullet = RegExp(r'^([-*•·▪◦]|\d{1,2}[.)])\s+(.*)$');
     if (bullet.hasMatch(trimmed)) {
       final items = <String>[];
       var ordered = false;
@@ -666,10 +769,10 @@ List<BriefingBlock> parseBriefingBlocks(String text) {
           i++;
           continue;
         }
-        // 목록 안에서 줄바꿈된 이어지는 문장
         if (current.isNotEmpty &&
             !current.startsWith('#') &&
             !current.startsWith('|') &&
+            !current.startsWith('>') &&
             items.isNotEmpty) {
           items[items.length - 1] = '${items.last} $current';
           i++;
@@ -680,8 +783,6 @@ List<BriefingBlock> parseBriefingBlocks(String text) {
       blocks.add(BriefingList(items: items, ordered: ordered));
       continue;
     }
-
-    // 문단: 빈 줄이나 다른 블록 시작 전까지 모읍니다.
     final buffer = <String>[];
     while (i < lines.length) {
       final current = lines[i].trim();
@@ -697,13 +798,16 @@ List<BriefingBlock> parseBriefingBlocks(String text) {
     }
     if (buffer.isNotEmpty) {
       blocks.add(BriefingParagraph(buffer.join(' ')));
+    } else {
+      blocks.add(BriefingParagraph(trimmed));
+      i++;
     }
   }
-
   return blocks;
 }
 
-BriefingTable? _parseTable(List<String> lines) {
+/// 파이프 표를 행/칸으로 나눕니다. 구분선 행은 버립니다.
+List<List<String>>? _parseTable(List<String> lines) {
   final rows = <List<String>>[];
   for (final line in lines) {
     final cells = line
@@ -712,7 +816,6 @@ BriefingTable? _parseTable(List<String> lines) {
         .split('|')
         .map((cell) => cell.trim())
         .toList();
-    // 구분선 행(| --- | :--: |)은 건너뜁니다.
     if (cells.every((cell) => RegExp(r'^:?-{2,}:?$').hasMatch(cell))) {
       continue;
     }
@@ -720,12 +823,9 @@ BriefingTable? _parseTable(List<String> lines) {
   }
   if (rows.isEmpty) return null;
   final width = rows.map((row) => row.length).reduce((a, b) => a > b ? a : b);
-  final normalized = rows
+  return rows
       .map((row) => [...row, ...List<String>.filled(width - row.length, '')])
       .toList();
-  final headers = normalized.first;
-  final body = normalized.length > 1 ? normalized.sublist(1) : normalized;
-  return BriefingTable(headers: headers, rows: body);
 }
 
 String _stripTrailingColon(String value) {

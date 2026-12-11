@@ -15,8 +15,9 @@
 
 v2(검증·모니터링)에서 추가된 것
 - 이벤트별 쿨타임(`EVENT_COOLDOWNS`): 같은 이벤트의 연속 지급을 거절합니다.
-- 일일 출석(`checkin`): KST 기준 하루 1회, 10P. 출석 수와 지급 총합은
-  `app/services/ledger_audit.py`가 대조합니다.
+- 일일 출석(`checkin`): KST 기준 하루 1회. 2026-12-11부터 리워드 포인트 대신
+  **게임 칩 10칩**(`app/services/chips.py:CHECKIN_CHIPS`)을 지급합니다. 출석 수와
+  지급 총합은 `app/services/ledger_audit.py`가 옛 포인트 원장 기록과 대조합니다.
 - 이상 적립 상한: 일일/한 건/게임 지급 상한을 넘으면 `flagged`(지급 보류)로
   기록하고 잔액에서 제외합니다. 극단값은 계정을 `blocked`로 차단합니다.
 - `blocked` 계정은 적립·사용이 모두 거절됩니다(`AccountBlocked` → HTTP 403).
@@ -55,7 +56,10 @@ GAME_ACTIONS: frozenset[str] = frozenset({"slot_spin", "dropball", "runner"})
 # v2 보안·이상 징후 정책
 # ---------------------------------------------------------------------------
 CHECKIN_ACTION = "checkin"
-CHECKIN_POINTS = 10
+# 2026-12-11 기태님 지시: 출석 보상은 리워드 포인트가 아니라 **게임 칩**으로 지급합니다
+# (`app/services/chips.py:CHECKIN_CHIPS`). 포인트 원장 쪽 상수는 옛 기록·감사
+# (`ledger_audit.reconcile_checkin`) 호환을 위해 0으로 남겨 둡니다.
+CHECKIN_POINTS = 0
 KST = timezone(timedelta(hours=9))
 
 ENTRY_POSTED = "posted"
@@ -435,6 +439,13 @@ def enforcement_mode() -> str:
     return "ledger" if ledger_features()["entry_status"] else "disabled"
 
 
+def _checkin_chips() -> int:
+    """출석 1회 지급 칩(정책 노출용). 순환 import를 피해 함수 안에서 읽습니다."""
+    from app.services import chips as chip_service
+
+    return chip_service.CHECKIN_CHIPS
+
+
 def security_overview() -> dict[str, Any]:
     features = ledger_features()
     return {
@@ -444,7 +455,8 @@ def security_overview() -> dict[str, Any]:
         "enforcement": enforcement_mode(),
         "checkin": {
             "action": CHECKIN_ACTION,
-            "points": CHECKIN_POINTS,
+            "currency": "chips",
+            "chips": _checkin_chips(),
             "cooldown": "until_kst_midnight",
             "timezone": "Asia/Seoul",
         },
@@ -1332,88 +1344,45 @@ def award_points(account: Account, action: str, dedupe_key: str | None = None) -
 
 
 def checkin_status(account: Account, day: date | None = None) -> dict[str, Any]:
-    """해당 KST 날짜의 출석 상태를 돌려줍니다."""
-    target = day or _kst_today()
-    entries: list[dict[str, Any]] = []
-    if storage_mode() == MODE_LEDGER:
-        columns = (
-            "id,delta,action,created_at,status"
-            if ledger_features()["entry_status"]
-            else "id,delta,action,created_at"
-        )
-        try:
-            rows = _ledger_rows(account.key, columns)
-        except Exception:  # noqa: BLE001
-            rows = []
-        for row in rows:
-            if str(row.get("action") or "") != CHECKIN_ACTION:
-                continue
-            if _to_kst_date(row.get("created_at")) != target:
-                continue
-            if str(row.get("status") or ENTRY_POSTED) == ENTRY_REVERSED:
-                continue
-            entries.append(row)
-        amount = sum(max(0, int(row.get("delta") or 0)) for row in entries)
-    else:
-        for row in _legacy_rewards(account.nickname):
-            if str(row.get("action") or "") != CHECKIN_ACTION:
-                continue
-            if str(row.get("status") or ENTRY_POSTED) == ENTRY_REVERSED:
-                continue
-            if _to_kst_date(row.get("created_at")) != target:
-                continue
-            entries.append(row)
-        amount = sum(max(0, int(row.get("points") or 0)) for row in entries)
+    """해당 KST 날짜의 출석 상태를 돌려줍니다.
 
-    statuses = [str(row.get("status") or ENTRY_POSTED) for row in entries]
-    held = any(status == ENTRY_FLAGGED for status in statuses)
-    return {
-        "date": target.isoformat(),
-        "timezone": "Asia/Seoul",
-        "points_per_checkin": CHECKIN_POINTS,
-        "checked_in": bool(entries),
-        "entries": len(entries),
-        "points": amount,
-        "held": held,
-        "status": ENTRY_FLAGGED if held else ENTRY_POSTED,
-    }
+    2026-12-11부터 출석 보상은 리워드 포인트가 아니라 **게임 칩**입니다.
+    상태도 칩 원장(`chip_ledger`)을 봅니다 — `app/services/chips.py`.
+    """
+    from app.services import chips as chip_service
+
+    return chip_service.checkin_status(account, day)
 
 
 def checkin(account: Account) -> dict[str, Any]:
-    """KST 하루 1회 출석 포인트를 지급합니다.
+    """KST 하루 1회 출석 **칩**을 지급합니다.
 
     같은 날 두 번째 요청은 `AlreadyCheckedIn`, 차단 계정은 `AccountBlocked`를
-    던집니다. 쿨타임은 다음 KST 자정까지라 날짜가 바뀌면 자연히 열립니다.
+    던집니다. 쿨타임은 칩 원장의 dedupe_key(`chip_checkin:<계정>:<날짜>`)라
+    날짜가 바뀌면 자연히 열립니다.
     """
     require_active(account)
+    from app.services import chips as chip_service
+
     day = _kst_today()
-    dedupe_key = f"checkin:{account.key}:{day.isoformat()}"
     try:
-        outcome = append_points(
-            account,
-            CHECKIN_POINTS,
-            CHECKIN_ACTION,
-            reason="일일 출석 체크",
-            dedupe_key=dedupe_key,
-            metadata={"checkin_date": day.isoformat(), "timezone": "Asia/Seoul"},
-            cooldown_seconds=_seconds_until_kst_midnight(),
-            max_daily_earn=CHECKIN_POINTS,
-            max_single_award=CHECKIN_POINTS,
-        )
-    except (DuplicateEntry, CooldownActive) as exc:
+        result = chip_service.checkin(account, day)
+    except chip_service.DuplicateChipEntry as exc:
         raise AlreadyCheckedIn(day.isoformat()) from exc
 
-    held = outcome.held
     return {
         "date": day.isoformat(),
         "timezone": "Asia/Seoul",
-        "awarded": 0 if held else CHECKIN_POINTS,
-        "held": held,
-        "entry_status": outcome.status,
-        "entry_id": outcome.entry_id,
-        "hold_reason": outcome.status_reason,
-        "hold_message": hold_reason_text(outcome.status_reason) if held else None,
-        "profile": profile(account, outcome.balance),
+        "currency": "chips",
+        "awarded": result["awarded"],
+        "awarded_chips": result["awarded"],
+        "chips": result["balance"],
+        "held": False,
+        "entry_status": ENTRY_POSTED,
+        "entry_id": result.get("entry_id"),
+        "hold_reason": None,
+        "hold_message": None,
+        "profile": profile(account),
     }
 
 

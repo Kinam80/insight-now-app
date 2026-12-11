@@ -9,10 +9,11 @@
 
 가격과 근거
 -----------
-- 기본 **500P / 30일** (`REPORT_PASS_POINT_COST`, `REPORT_PASS_DAYS`로 조정).
+- 기본 **1,000P / 30일** (`REPORT_PASS_POINT_COST`, `REPORT_PASS_DAYS`로 조정).
 - 일일 레포트는 10P이고 하루 3회(장전·장중·장마감)이므로 한 달 30일이면 900P입니다.
-  500P는 그 56% 수준이라 "꾸준히 출석·광고를 하면 한 달치를 미리 사 두는" 동기가
-  생깁니다. (하루 최대 적립은 출석 10 + 광고 25 + 커뮤니티 60 + 라운지 40 ≈ 135P)
+  1,000P는 그보다 조금 높게 잡아 "매일 한 건씩 열어 보는 것보다 한 달을 통째로"
+  사 두는 쪽이 단순하다는 인상을 줍니다(2026-12-11 기태님 지시로 500P → 1,000P).
+  하루 최대 적립은 출석 10 + 광고 25 + 커뮤니티 60 + 라운지 40 ≈ 135P입니다.
 
 저장 방식 (새 테이블·컬럼 없이 동작)
 -----------------------------------
@@ -47,7 +48,7 @@ PASS_PLAN = "report_month_pass"
 
 COST_ENV = "REPORT_PASS_POINT_COST"
 DAYS_ENV = "REPORT_PASS_DAYS"
-DEFAULT_COST = 500
+DEFAULT_COST = 1000
 DEFAULT_DAYS = 30
 MIN_COST = 1
 MAX_COST = 100_000

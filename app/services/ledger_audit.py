@@ -107,8 +107,14 @@ def _within(rows: Iterable[dict[str, Any]], start: date, end: date, action: str 
     return selected
 
 
+#: 출석 포인트 원장이 쓰이던 시절(2026-12-11 이전)의 1건당 지급액.
+#: 지금은 출석 보상이 게임 칩(`app/services/chips.py`)으로 옮겨 갔지만, 그 전에
+#: 쌓인 원장 기록을 계속 같은 기준으로 대조하기 위해 값을 고정해 둡니다.
+LEGACY_CHECKIN_POINTS = 10
+
+
 def reconcile_checkin(day: date | None = None, rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """하루(KST)의 출석 수와 출석 포인트 지급 총합을 대조합니다."""
+    """하루(KST)의 출석 수와 출석 포인트 지급 총합을 대조합니다(옛 포인트 원장 기준)."""
     target = day or points.today_kst()
     source = rows if rows is not None else entries()
     selected = [
@@ -122,19 +128,19 @@ def reconcile_checkin(day: date | None = None, rows: list[dict[str, Any]] | None
     held = [row for row in selected if str(row.get("status") or "") == points.ENTRY_FLAGGED]
     points_recorded = sum(max(0, int(row.get("delta") or 0)) for row in selected)
     points_credited = sum(max(0, int(row.get("delta") or 0)) for row in posted)
-    expected = len(accounts) * points.CHECKIN_POINTS
+    expected = len(accounts) * LEGACY_CHECKIN_POINTS
 
     problems: list[str] = []
     duplicate_entries = attendance_count - len(accounts)
     if duplicate_entries > 0:
         problems.append(f"같은 계정의 출석 기록이 {duplicate_entries}건 중복되었습니다.")
-    wrong_amounts = [row for row in selected if int(row.get("delta") or 0) != points.CHECKIN_POINTS]
+    wrong_amounts = [row for row in selected if int(row.get("delta") or 0) != LEGACY_CHECKIN_POINTS]
     if wrong_amounts:
-        problems.append(f"출석 1건당 {points.CHECKIN_POINTS}P가 아닌 기록이 {len(wrong_amounts)}건 있습니다.")
+        problems.append(f"출석 1건당 {LEGACY_CHECKIN_POINTS}P가 아닌 기록이 {len(wrong_amounts)}건 있습니다.")
     if points_recorded != expected:
         problems.append(
             f"지급 총합 {points_recorded}P가 출석 인원 {len(accounts)}명 × "
-            f"{points.CHECKIN_POINTS}P = {expected}P와 다릅니다."
+            f"{LEGACY_CHECKIN_POINTS}P = {expected}P와 다릅니다."
         )
     if points_credited != expected and not held:
         problems.append(f"잔액 반영분 {points_credited}P가 기대값 {expected}P와 다릅니다.")

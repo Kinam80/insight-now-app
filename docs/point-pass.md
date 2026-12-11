@@ -13,11 +13,12 @@
 
 | 항목 | 기본값 | 환경변수 |
 | --- | --- | --- |
-| 가격 | 500P | `REPORT_PASS_POINT_COST` |
+| 가격 | 1,000P | `REPORT_PASS_POINT_COST` |
 | 기간 | 30일 | `REPORT_PASS_DAYS` (1~90) |
 
 근거: 일일 레포트는 10P이고 하루 3회(장전·장중·장마감)이므로 30일이면 900P입니다.
-500P는 그 56% 수준이라 "꾸준히 모아 한 달치를 미리 사 두는" 동기가 생깁니다.
+1,000P는 그보다 조금 높게 잡아 "매일 한 건씩 여는 것보다 한 달을 통째로" 사 두는
+쪽이 단순하다는 인상을 줍니다(2026-12-11 500P → 1,000P 인상).
 하루 최대 적립은 출석 10P + 광고 25P + 커뮤니티 60P + 라운지 40P ≈ 135P입니다.
 
 ## API
@@ -30,7 +31,7 @@
   "status": "success",
   "plan": "report_month_pass",
   "active": true,
-  "cost": 500,
+  "cost": 1000,
   "days": 30,
   "expires_at": "2027-01-10T03:00:00+00:00",
   "days_left": 30,
@@ -49,9 +50,9 @@
 
 | 상황 | 응답 |
 | --- | --- |
-| 구매 성공 | 200 `{"status":"purchased","charged":500,"balance":700,"pass":{…}}` |
+| 구매 성공 | 200 `{"status":"purchased","charged":1000,"balance":700,"pass":{…}}` |
 | 이미 산 요청(더블 클릭·연타) | 200 `{"status":"already_active","charged":0,"pass":{…}}` |
-| 잔액 부족 | 402 `detail={"code":"INSUFFICIENT_POINTS","required_points":500,"balance":..,"shortage":..}` |
+| 잔액 부족 | 402 `detail={"code":"INSUFFICIENT_POINTS","required_points":1000,"balance":..,"shortage":..}` |
 | 차단 계정 | 403 |
 | 비로그인 | 401 |
 
@@ -60,7 +61,7 @@
 (비로그인은 `null`). 홈 카드에서 "패스 사용 중 · 30일 남음"을 그릴 때 씁니다.
 
 ```json
-"point_pass": {"active": true, "plan": "report_month_pass", "cost": 500, "days": 30,
+"point_pass": {"active": true, "plan": "report_month_pass", "cost": 1000, "days": 30,
                "expires_at": "…", "days_left": 30, "can_purchase": true, "shortage": 0}
 ```
 
@@ -81,7 +82,7 @@
 - 홈(지수) 탭 → 일일 레포트의 **'일일 브리핑' 바로 위** `PointEarnCard`
   (`insight_now_app/lib/widgets/point_earn_card.dart`)에 배지와 구매 버튼이 있습니다.
   - `home-point-pass-button`: `POST /api/payments/point-pass` (402면 안내 문구 표시)
-  - 배지: 활성 `이용 중 · N일 남음` / 비활성 `500P / 30일`
+  - 배지: 활성 `이용 중 · N일 남음` / 비활성 `1,000P / 30일`
 - 같은 카드에서 **출석 체크**(하루 10P)와 **보상형 광고**(회당 5P)를 함께 처리하므로
   웹(`kIsWeb`, 광고 SDK 없음)에서도 포인트 적립 → 패스 구매 흐름을 시험할 수 있습니다.
 - 머니톡 탭에서는 같은 카드를 중복해 그리지 않습니다(카드는 홈으로 이동).

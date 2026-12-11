@@ -58,6 +58,104 @@ void main() {
     });
   });
 
+  group('정부 보고서 본문(2026-12-11 회귀)', () {
+    // 실제 운영 API(`GET /api/gov-stats?limit=5`)가 내려주는 KDI 보고서와 같은 모양.
+    const kdi = '''# KDI 월간 경제동향
+
+**발행일:** December 08, 2026
+
+## 핵심 경제 브리핑
+
+- 한 줄 핵심 진단: 한국 경제는 AI 인프라 투자 연계 산업을 중심으로 확장세를 이어가고 있으나 부문별 양극화가 지속되고 있습니다.
+- 주요 실물경제·수출·소비·물가·금융 포인트:
+  - 수출 및 설비투자 호조: 반도체 수출의 견고한 증가세가 이어지고 있습니다.
+  - 소비 회복세 약화: 실질임금 상승세 둔화로 소매판매 감소폭이 확대되었습니다.
+- 불확실성 또는 유의할 위험 요인: 내수 회복세 제약이 이어질 수 있습니다.
+
+---
+
+원문: [KDI Monthly Economic Trends](https://www.kdi.re.kr/eng/research/monTrends)''';
+
+    test('제목마다 섹션이 생기고 본문 줄이 버려지지 않는다', () {
+      final sections = splitBriefingSections(sanitizeReportMarkdown(kdi));
+
+      expect(sections.length, 2);
+      expect(sections[0].title, 'KDI 월간 경제동향');
+      expect(sections[0].lines.join(' '), contains('발행일'));
+      expect(sections[1].title, '핵심 경제 브리핑');
+      expect(sections[1].lines.join(' '), contains('한 줄 핵심 진단'));
+      expect(sections[1].lines.join(' '), contains('불확실성'));
+    });
+
+    testWidgets('카드 안에 본문 전체가 실제로 그려진다(제목만 보이던 버그)', (tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 1200 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              padding: EdgeInsets.all(16),
+              child: BriefingBody(markdown: kdi),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      // 제목만 남고 본문이 사라지면 이 검사가 실패합니다.
+      expect(find.textContaining('발행일'), findsOneWidget);
+      expect(find.textContaining('한 줄 핵심 진단'), findsOneWidget);
+      expect(find.textContaining('수출 및 설비투자 호조'), findsOneWidget);
+      expect(find.textContaining('불확실성'), findsOneWidget);
+      expect(find.textContaining('KDI Monthly Economic Trends'), findsOneWidget);
+      expect(find.textContaining('---'), findsNothing);
+    });
+
+    testWidgets('본문 모든 줄의 글자가 화면 텍스트에 남는다', (tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 2400 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: const Scaffold(
+            body: SingleChildScrollView(child: BriefingBody(markdown: kdi)),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final shown = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((text) => text.data ?? text.textSpan?.toPlainText() ?? '')
+          .join('\n');
+
+      for (final line in kdi.split('\n')) {
+        final trimmed = line.trim();
+        if (trimmed.isEmpty || trimmed == '---' || trimmed.startsWith('#')) {
+          continue;
+        }
+        final probe = trimmed
+            .replaceAll('**', '')
+            .replaceAll(RegExp(r'^[-*•]\s*'), '')
+            .trim();
+        final head = probe.length <= 10 ? probe : probe.substring(0, 10);
+        expect(
+          shown.replaceAll('**', ''),
+          contains(head),
+          reason: '빠진 줄: $trimmed',
+        );
+      }
+    });
+  });
+
   group('BriefingBody 렌더링', () {
     testWidgets('좁은 화면에서 표·긴 문장이 넘치지 않고 그대로 보인다', (tester) async {
       tester.view.physicalSize = const Size(360 * 3, 800 * 3);
