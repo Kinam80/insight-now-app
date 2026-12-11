@@ -267,7 +267,7 @@ pre.sample{background:#f6f8fc;border:1px solid var(--line);border-radius:11px;pa
           <button id="vreset">원본</button>
         </div>
       </div>
-      <p class="hint" id="photoHint" style="margin:9px 0 0">두 손가락으로 확대, 한 손가락으로 이동, 두 번 탭하면 확대/원본 전환.</p>
+      <p class="hint hidden" id="photoHint" style="margin:9px 0 0">두 손가락으로 확대, 한 손가락으로 이동, 두 번 탭하면 확대/원본 전환.</p>
       <button class="btn primary big" id="btnParse" style="margin-top:11px">⚡ 한 번에 분석해서 추가</button>
       <div class="btnrow" style="margin-top:8px">
         <button class="btn line sm grow" id="btnOcr">📷 사진에서 자동 읽기</button>
@@ -1902,12 +1902,18 @@ var SL = (function () {
     strip.innerHTML = photos.map(function (p, i) {
       return '<img src="' + p.url + '" data-i="' + i + '" class="' + (i === photoIdx ? 'on' : '') + '" alt="사진 ' + (i + 1) + '">';
     }).join('');
-    if (!photos.length) { vw.classList.add('hidden'); $('#photoHint').textContent = '사진을 추가하면 여기에 크게 떠서 보면서 입력할 수 있어요.'; return; }
+    if (!photos.length) {
+      vw.classList.add('hidden');
+      var ph = $('#photoHint');
+      if (ph) { ph.classList.add('hidden'); ph.textContent = '사진을 추가하면 여기에 크게 떠서 보면서 입력할 수 있어요.'; }
+      return;
+    }
     vw.classList.remove('hidden');
     if (photoIdx >= photos.length) photoIdx = photos.length - 1;
     $('#vimg').src = photos[photoIdx].url;
     $('#vcount').textContent = (photoIdx + 1) + '/' + photos.length;
-    $('#photoHint').textContent = '두 손가락 확대 · 한 손가락 이동 · 두 번 탭 확대/원본';
+    var hintEl = $('#photoHint');
+    if (hintEl) { hintEl.classList.remove('hidden'); hintEl.textContent = '두 손가락 확대 · 한 손가락 이동 · 두 번 탭 확대/원본'; }
     resetZoom();
   }
   $('#thumbStrip').addEventListener('click', function (e) {
