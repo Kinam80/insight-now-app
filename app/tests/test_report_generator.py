@@ -506,7 +506,7 @@ def test_groq_retired_model_falls_through_to_next(monkeypatch):
         "openai/gpt-oss-120b",
     ]
     # gpt-oss 계열은 추론 모델이라 max_completion_tokens 를 씁니다.
-    assert payloads[1]["max_completion_tokens"] == 4096
+    assert payloads[1]["max_completion_tokens"] == 6144
     assert "max_tokens" not in payloads[1]
     assert diagnostics["groq_status"] == "success"
 

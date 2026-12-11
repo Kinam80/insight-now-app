@@ -28,9 +28,14 @@ from app.services.etf_service import (
     update_etf_data_by_ticker,
 )
 from app.services.gov_report_service import (
-    refresh_existing_korean_gov_reports,
+    list_reports as list_gov_reports,
+    point_cost as gov_report_point_cost,
     refresh_government_reports,
+    unlock_report as unlock_gov_report,
 )
+from app.core.auth import get_active_account, get_optional_account
+from app.services import points
+from app.services.points import Account
 
 # 내부 모듈 임포트
 from app.routers import auth, news, posts, payments, admin, chat
@@ -237,37 +242,34 @@ async def refresh_etfs_in_background():
 
 
 async def refresh_gov_reports_in_background():
-    """KDI 새 보고서 수집과 기존 영문 브리핑 한국어화를 독립적으로 실행합니다."""
+    """KDI 새 보고서 1건을 수집합니다(과거 카드는 다시 쓰지 않음).
+
+    예전에는 `refresh_existing_korean_gov_reports`로 기존 카드 본문을 다시 만들어
+    넣었는데, 그 경로가 본문을 자기 입력으로 되돌려 넣어 중접 카드를 만들었습니다.
+    (`docs/MISTAKES.md` 5-1) 지금은 **새 보고서만** 새 파이프라인(한국어 브리핑 +
+    투자자 관점 주석 + 3P 발행)으로 만들고, 과거 데이터는 손대지 않습니다.
+    """
     _set_automation_status("government_reports", "running")
-    latest_status = "unavailable"
-    latest_error = None
     try:
         result = await asyncio.to_thread(refresh_government_reports)
-        latest_status = result.get("status", "unknown")
-    except Exception as exc:
-        # 원문 사이트의 일시 지연은 기존 카드 번역 작업을 막지 않습니다.
-        latest_error = type(exc).__name__
-        print(f"⚠️ KDI 신규 보고서 수집 지연: {latest_error}")
-
-    try:
-        translated_existing = await asyncio.to_thread(
-            refresh_existing_korean_gov_reports, 10
-        )
         _set_automation_status(
             "government_reports",
             "success",
-            result=latest_status,
-            translated_existing=translated_existing,
-            latest_fetch_error=latest_error,
+            result=result.get("status", "unknown"),
+            report_key=result.get("report_key"),
+            point_cost=result.get("point_cost"),
+            annotation=(result.get("annotation") or {}).get("status"),
+            annotation_model=(result.get("annotation") or {}).get("model"),
         )
         print(
-            f"🏛️ 정부 경제보고서 갱신 완료: 최신={latest_status}, 기존 한국어화 {translated_existing}건"
+            f"🏛️ 정부 경제보고서 갱신 완료: {result.get('status')}"
+            f" (키 {result.get('report_key')}, 주석 {(result.get('annotation') or {}).get('status')})"
         )
     except Exception as exc:
         _set_automation_status(
             "government_reports", "failed", error_type=type(exc).__name__
         )
-        print(f"⚠️ 기존 정부 보고서 한국어화 실패: {type(exc).__name__}")
+        print(f"⚠️ 정부 보고서 갱신 실패: {type(exc).__name__}")
 
 
 def fetch_market_data():
@@ -617,25 +619,66 @@ async def create_gov_stats(data: GovStatsUpdate, _: dict = Depends(admin.require
 
 
 @app.get("/api/gov-stats")
-async def get_gov_stats(limit: int = 20):
-    """정부 경제 정밀분석 보고서를 최신순으로 반환합니다."""
+async def get_gov_stats(limit: int = 20, authorization: str | None = Header(default=None)):
+    """정부 경제 정밀분석 보고서를 최신순으로 반환합니다.
+
+    새 파이프라인으로 발행된 보고서는 **3P 잠금** 상태로 나갑니다. 잠긴 보고서는
+    본문 대신 `teaser`(핵심 요약)만 담기므로, 앱은 제목·맛보기·가격으로 카드를 그리고
+    `POST /api/gov-stats/{id}/unlock`으로 엽니다. 과거 카드는 표식이 없어 계속 무료입니다.
+    """
     try:
-        response = supabase.table("gov_stats").select("*").order(
-            "created_at", desc=True
-        ).limit(min(max(limit, 1), 50)).execute()
-        return {"status": "success", "reports": response.data}
+        account = get_optional_account(authorization)
+        result = await asyncio.to_thread(list_gov_reports, limit, account)
+        result["point_cost"] = gov_report_point_cost()
+        return result
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.post("/api/gov-stats/{report_id}/unlock")
+async def unlock_gov_stats(
+    report_id: str, account: Account = Depends(get_active_account)
+):
+    """포인트(기본 3P)로 정부 보고서를 엽니다. 잔액이 모자라면 402.
+
+    한 번 연 보고서는 다시 열어도 차감하지 않습니다(`point_ledger` dedupe_key).
+    """
+    try:
+        result = await asyncio.to_thread(unlock_gov_report, account, report_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="보고서를 찾을 수 없습니다.")
+    except points.AccountBlocked:
+        raise HTTPException(
+            status_code=403,
+            detail="포인트 이용이 제한된 계정입니다. 고객센터에 문의해 주세요.",
+        )
+    except points.InsufficientPoints:
+        from app.services import gov_report_service as _gov
+
+        cost = _gov.point_cost()
+        balance = points.balance(account)
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "INSUFFICIENT_POINTS",
+                "message": f"포인트가 부족합니다. {cost}P가 필요하고 현재 {balance}P입니다.",
+                "required_points": cost,
+                "balance": balance,
+                "shortage": max(0, cost - balance),
+            },
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return result
+
+
 @app.post("/api/admin/refresh-gov-stats")
 async def trigger_gov_stats_refresh(_: dict = Depends(admin.require_admin)):
-    """KDI 최신 월간 경제동향을 즉시 동기화합니다."""
+    """KDI 최신 월간 경제동향을 지금 동기화합니다(새 보고서 1건)."""
     result = await asyncio.to_thread(refresh_government_reports)
-    translated_existing = await asyncio.to_thread(refresh_existing_korean_gov_reports, 10)
     return {
         "message": "정부 경제보고서 자동 동기화 완료",
         "details": result,
-        "translated_existing": translated_existing,
+        "past_reports_untouched": True,
     }
 

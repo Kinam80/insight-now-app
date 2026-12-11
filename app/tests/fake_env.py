@@ -28,9 +28,11 @@ from app.services import (  # noqa: E402
     chips,
     entitlements,
     giftcard_provider,
+    gov_report_service,
     highlow,
     honor,
     leaderboard,
+    point_pass,
     points,
     rewards,
 )
@@ -48,6 +50,10 @@ entitlements.supabase = DB
 auth_module.supabase = DB
 admin_module.supabase = DB
 payments_module.supabase = DB
+# 포인트 월 패스·정부 보고서도 같은 메모리 저장소를 봐야 합니다(안 하면 실제
+# Supabase 주소로 요청해 테스트가 느려지거나 멈춤).
+point_pass.supabase = DB
+gov_report_service.supabase = DB
 
 
 def reset() -> None:
@@ -61,4 +67,5 @@ def reset() -> None:
     highlow.reset_sessions()
     arena.reset_runtime_state()
     giftcard_provider.reset_cache()
+    gov_report_service.reset_column_probe()
     auth_module.reset_token_cache()

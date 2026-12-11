@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel
 from typing import Optional
-from app.core.auth import get_current_account
+from app.core.auth import get_active_account, get_current_account
 from app.database import supabase
 from app.core.security import decode_access_token
 from app.services import entitlements as entitlements_service
+from app.services import point_pass, points
 from app.services.points import Account
 import httpx
 import os
@@ -147,3 +148,50 @@ def get_my_payments(authorization: Optional[str] = Header(default=None)):
         .execute()
 
     return {"payments": result.data}
+
+# ---------------------------------------------------------------------------
+# 포인트 월 패스 (인앱 포인트로 30일 일일 레포트 열람 — 현금 결제 아님)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/point-pass")
+def get_point_pass(account: Account = Depends(get_active_account)):
+    """내 월 패스 상태(활성 여부·만료일·가격·잔액·구매 가능 여부).
+
+    앱 화면은 이 응답 하나로 "패스 사용 중(12/31까지)" 배지와
+    "500P로 30일 열기" 버튼을 함께 그립니다.
+    """
+    state = point_pass.status(account)
+    return {"status": "success", **state}
+
+
+@router.post("/point-pass")
+def buy_point_pass(account: Account = Depends(get_active_account)):
+    """포인트를 차감해 30일 패스를 삽니다(잔액 부족 402, 이미 산 요청은 추가 차감 없음).
+
+    - 차감은 `point_ledger` 1건(`action="report_month_pass"`, 음수 델타)으로 기록됩니다.
+    - 패스가 살아 있는 동안 사면 **현재 만료일부터** 연장됩니다.
+    """
+    try:
+        result = point_pass.purchase(account)
+    except points.InsufficientPoints:
+        state = point_pass.status(account)
+        cost = int(state.get("cost") or 0)
+        balance = int(state.get("balance") or 0)
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "INSUFFICIENT_POINTS",
+                "message": f"포인트가 부족합니다. {cost}P가 필요하고 현재 {balance}P입니다.",
+                "required_points": cost,
+                "balance": balance,
+                "shortage": max(0, cost - balance),
+                "earn_hint": "출석 체크(하루 10P)와 보상형 광고(회당 5P)로 모을 수 있습니다.",
+            },
+        )
+    except points.AccountBlocked:
+        raise HTTPException(
+            status_code=403,
+            detail="포인트 이용이 제한된 계정입니다. 고객센터에 문의해 주세요.",
+        )
+    return {"status": "success", **result}

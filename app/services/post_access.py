@@ -36,7 +36,7 @@ import time
 from typing import Any, Iterable, Mapping
 
 from app.database import supabase_admin as supabase
-from app.services import points
+from app.services import point_pass, points
 from app.services.points import Account
 
 ACCESS_FREE = "free"
@@ -164,6 +164,22 @@ def premium_allowed(account: Account | None) -> bool:
     if account is None:
         return False
     return _text(getattr(account, "role", "")).lower() in PREMIUM_ROLES
+
+
+def pass_allowed(account: Account | None, pass_active: bool | None = None) -> bool:
+    """포인트로 산 **월 패스**가 살아 있는지 봅니다.
+
+    목록처럼 여러 글을 한 번에 계산하는 곳에서는 `pass_active`를 미리 구해 넘겨
+    원장 조회를 한 번으로 줄입니다(`app/services/point_pass.py`).
+    """
+    if account is None:
+        return False
+    if pass_active is not None:
+        return bool(pass_active)
+    try:
+        return point_pass.is_active(account)
+    except Exception:  # noqa: BLE001 - 패스 조회 실패가 열람 판정을 막지 않도록 합니다.
+        return False
 
 
 def unlock_key(account_key: str, post_id: str) -> str:
@@ -294,30 +310,44 @@ def public_fields(
     post: Mapping[str, Any],
     account: Account | None = None,
     unlocked: set[str] | None = None,
+    pass_active: bool | None = None,
 ) -> dict[str, Any]:
     """목록·피드용 접근 정보(가격·잠금·열람 여부).
 
-    목록에서는 `unlocked_post_ids()`를 한 번만 구해 `unlocked`로 넘기세요.
+    목록에서는 `unlocked_post_ids()`와 `point_pass.is_active()`를 한 번만 구해
+    `unlocked`·`pass_active`로 넘기세요.
     """
     access = effective_access(post)
     payload: dict[str, Any] = {"access_type": access}
     if access == ACCESS_POINTS:
+        unlocked_by: str | None = None
         if premium_allowed(account):
-            is_unlocked = True
+            is_unlocked, unlocked_by = True, "premium"
+        elif pass_allowed(account, pass_active):
+            is_unlocked, unlocked_by = True, "point_pass"
         else:
             ids = unlocked if unlocked is not None else unlocked_post_ids(account)
             is_unlocked = _text(post.get("id")) in ids
+            unlocked_by = "points" if is_unlocked else None
         payload.update(
             {
                 POINT_COST_COLUMN: cost_for(post),
                 "is_locked": not is_unlocked,
                 "is_unlocked": bool(is_unlocked),
+                "unlocked_by": unlocked_by,
+                "pass_covered": bool(
+                    is_unlocked and unlocked_by in ("point_pass", "premium")
+                ),
             }
         )
     return payload
 
 
-def view_for(post: dict[str, Any], account: Account | None = None) -> dict[str, Any]:
+def view_for(
+    post: dict[str, Any],
+    account: Account | None = None,
+    pass_active: bool | None = None,
+) -> dict[str, Any]:
     """상세 응답용: 접근 권한을 계산해 본문 노출 여부를 정합니다."""
     access = effective_access(post)
     base = dict(post)
@@ -366,6 +396,14 @@ def view_for(post: dict[str, Any], account: Account | None = None) -> dict[str, 
             "is_unlocked": True,
             "unlocked_by": "premium",
         }
+    if pass_allowed(account, pass_active):
+        return {
+            **base,
+            POINT_COST_COLUMN: cost,
+            "is_locked": False,
+            "is_unlocked": True,
+            "unlocked_by": "point_pass",
+        }
     if account is not None and post.get("id") in unlocked_post_ids(account):
         return {
             **base,
@@ -391,11 +429,14 @@ def view_for(post: dict[str, Any], account: Account | None = None) -> dict[str, 
     }
 
 
-def unlock(account: Account, post: dict[str, Any]) -> dict[str, Any]:
+def unlock(
+    account: Account, post: dict[str, Any], pass_active: bool | None = None
+) -> dict[str, Any]:
     """포인트로 브리핑을 엽니다(이미 열었으면 차감 없이 통과).
 
     반환: `{"charged": int, "balance": int, "post": {...}, "status": str}`
     잔액 부족은 `points.InsufficientPoints`, 동시 요청 중복은 흡수합니다.
+    월 패스가 살아 있으면 차감 없이 `status="point_pass"`로 통과합니다.
     """
     post_id = _text(post.get("id"))
     cost = cost_for(post)
@@ -406,6 +447,14 @@ def unlock(account: Account, post: dict[str, Any]) -> dict[str, Any]:
             "charged": 0,
             "balance": points.balance(account),
             "post": view_for(post, account),
+        }
+
+    if pass_allowed(account, pass_active):
+        return {
+            "status": "point_pass",
+            "charged": 0,
+            "balance": points.balance(account),
+            "post": view_for(post, account, pass_active=True),
         }
 
     if post_id and post_id in unlocked_post_ids(account):
