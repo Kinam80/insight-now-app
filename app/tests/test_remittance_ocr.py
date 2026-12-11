@@ -319,6 +319,35 @@ def test_cors_preflight_allows_file_origin(client):
     assert "content-type" in res.headers.get("access-control-allow-headers", "").lower()
 
 
+@pytest.mark.parametrize("origin", [
+    "https://hancum12.github.io",
+    "https://kinam80.github.io",
+])
+def test_cors_allows_github_pages_origins(client, origin):
+    """PWA 를 GitHub Pages 에서 열어도 OCR API 를 부를 수 있어야 합니다.
+
+    main.py 의 CORS 는 `allow_origins=["*"]`(자격증명 미사용)이므로 두 오리진 모두 허용됩니다.
+    설정을 바꾸지 않고도 통과해야 하며, 나중에 누가 범위를 좁히면 이 테스트가 먼저 깨집니다.
+    """
+    preflight = client.options(
+        "/api/remittance/ocr",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == "*"
+
+    post = client.post(
+        "/api/remittance/ocr",
+        json={},
+        headers={"Origin": origin},
+    )
+    assert post.headers.get("access-control-allow-origin") == "*"
+
+
 def test_ocr_info_reports_capability_without_keys(client, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
