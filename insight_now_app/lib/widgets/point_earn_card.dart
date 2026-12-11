@@ -429,6 +429,14 @@ class _PointEarnCardState extends State<PointEarnCard> {
         return;
       }
 
+      if (response.statusCode == 404) {
+        // 1순위 서버(사무실 PC)가 아직 새 백엔드를 받지 않았을 때 나옵니다
+        // (docs/MISTAKES.md 규칙 3: 새 API는 두 서버 모두에 반영해야 합니다).
+        setState(() {
+          _notice = '포인트 월 패스가 서버에 아직 반영되지 않았습니다. 서버 업데이트 후 다시 시도해 주세요.';
+        });
+        return;
+      }
       setState(() {
         _notice = _detailMessage(decoded) ?? '월 패스를 열지 못했습니다.';
       });

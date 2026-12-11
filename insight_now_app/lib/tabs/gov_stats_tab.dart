@@ -169,6 +169,12 @@ class _GovStatsTabState extends State<GovStatsTab> {
         return;
       }
 
+      if (response.statusCode == 404) {
+        setState(() => _unlockingId = null);
+        _say('보고서를 찾지 못했거나 열람 기능이 서버에 아직 반영되지 않았습니다.');
+        return;
+      }
+
       var message = '보고서를 열지 못했습니다.';
       if (decoded is Map) {
         final detail = decoded['detail'];
