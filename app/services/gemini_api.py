@@ -282,3 +282,53 @@ def generate_text(
     reason = blocking_reason(data)
     _record(endpoint, model, reason)
     raise GeminiError(400, reason, reason)
+
+
+def generate_with_image(
+    prompt: str,
+    *,
+    image_base64: str,
+    mime_type: str,
+    api_key: str,
+    model: str,
+    endpoint: str,
+    timeout: float,
+    temperature: float = 0.0,
+    max_output_tokens: int | None = None,
+    response_mime_type: str | None = "application/json",
+) -> str:
+    """이미지 1장 + 프롬프트로 한 번 호출합니다(멀티모달 · 비전).
+
+    `generate_text` 와 같은 주소·모델 선택 규칙을 쓰되, `inline_data` 파트를
+    하나 더 넣습니다. 구글 REST(v1beta) 예제와 같은 snake_case 필드를 씁니다.
+    이미지 본문은 base64 문자열로만 받고, 어떤 로그에도 남기지 않습니다.
+    """
+    generation: dict[str, Any] = {
+        "temperature": temperature,
+        "maxOutputTokens": max_output_tokens or output_budget(model),
+    }
+    if response_mime_type:
+        generation["responseMimeType"] = response_mime_type
+    payload: dict[str, Any] = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"inline_data": {"mime_type": mime_type, "data": image_base64}},
+                {"text": prompt},
+            ],
+        }],
+        "generationConfig": generation,
+    }
+    url = TEMPLATES[endpoint].format(model=model)
+    try:
+        data = post_json(url, payload, api_key, timeout=timeout)
+    except GeminiError as exc:
+        _record(endpoint, model, exc.note)
+        raise
+    text = text_of(data)
+    if text.strip():
+        _record(endpoint, model, "ok")
+        return text
+    reason = blocking_reason(data)
+    _record(endpoint, model, reason)
+    raise GeminiError(400, reason, reason)

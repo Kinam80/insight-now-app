@@ -38,7 +38,7 @@ from app.services import points
 from app.services.points import Account
 
 # 내부 모듈 임포트
-from app.routers import auth, news, posts, payments, admin, chat
+from app.routers import auth, news, posts, payments, admin, chat, remittance
 from app.news_service import fetch_and_save_news
 from app.services.report_generator import generate_and_upload_report
 from app.services.briefing_repair import repair_duplicate_closed_day_titles
@@ -98,6 +98,7 @@ app.include_router(posts.router, prefix="/api")
 app.include_router(payments.router, prefix="/api")
 app.include_router(admin.router, prefix="/api") 
 app.include_router(chat.router, prefix="/api")
+app.include_router(remittance.router, prefix="/api")
 
 # 현재 main.py가 위치한 폴더의 경로를 기준으로 설정
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
