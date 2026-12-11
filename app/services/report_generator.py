@@ -284,12 +284,16 @@ TRANSIENT_MESSAGE_HINTS = (
 
 
 def _supabase_client() -> Client:
-    url = os.getenv("SUPABASE_URL")
-    key = (
-        os.getenv("SUPABASE_SECRET_KEY")
-        or os.getenv("SUPABASE_ANON_KEY")
-        or os.getenv("SUPABASE_KEY")
-    )
+    """서버 전용 키로 만드는 Supabase 클라이언트.
+
+    키 이름 해석은 `app.database` 한 곳에서만 합니다. 여기에 anon 키 폴백을 따로 두면
+    배포 환경마다 키 이름이 달라질 때(예: 사무실 서버의 SUPABASE_SERVICE_ROLE_KEY)
+    조용히 공개 키로 붙어 RLS 잠금 뒤 42501 로 실패합니다.
+    """
+    from app import database as database_module
+
+    url = database_module.SUPABASE_URL
+    key = database_module.SUPABASE_ADMIN_KEY
     if not url or not key:
         raise RuntimeError("SUPABASE_URL 및 Supabase 서버 키가 필요합니다.")
     return create_client(url, key)

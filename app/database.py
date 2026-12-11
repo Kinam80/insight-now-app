@@ -21,7 +21,9 @@ HTTP/2 클라이언트를 그대로 썼는데, HTTP/2 연결 하나를 여러 �
 
 from __future__ import annotations
 
+import base64
 import errno
+import json
 import logging
 import os
 import random
@@ -37,27 +39,94 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-SUPABASE_URL = os.getenv("SUPABASE_URL")
-# 기존 배포 설정과의 호환성을 위해 두 이름을 모두 지원합니다.
-SUPABASE_KEY = (
-    os.getenv("SUPABASE_KEY")
-    or os.getenv("SUPABASE_ANON_KEY")
-    or os.getenv("SUPABASE_SECRET_KEY")
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").strip()
+
+# 키 이름 후보 — 배포 환경마다 서버 전용 키를 다른 이름으로 넣습니다.
+#   · Render·GitHub Actions : SUPABASE_SECRET_KEY
+#   · 사무실 PC(office-server-v2) 키 보관함 : SUPABASE_SERVICE_ROLE_KEY
+# 이름이 다르면 서버 전용 키를 찾지 못해 anon 키로 폴백되고, RLS 전면 잠금
+# (supabase_rls_lockdown.sql) 뒤에는 `permission denied for table …`(42501) → 500 이 납니다.
+# 2026-12-12 사무실 서버 1순위가 정확히 이 이유로 500 을 냈습니다.
+PUBLIC_KEY_ENV_NAMES = (
+    "SUPABASE_KEY",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_SECRET_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
 )
+ADMIN_KEY_ENV_NAMES = (
+    "SUPABASE_SECRET_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_KEY",
+    "SUPABASE_ANON_KEY",
+)
+
+
+def _first_env_with_name(*names: str) -> tuple[str, str]:
+    """여러 환경변수 이름 중 처음으로 값이 있는 것의 (이름, 값).
+
+    앞뒤 공백은 잘라 냅니다(대시보드·키 보관함에 붙여넣을 때 섞이는 공백 방지).
+    없는 경우 ("", "")입니다.
+    """
+    for name in names:
+        value = (os.getenv(name) or "").strip()
+        if value:
+            return name, value
+    return "", ""
+
+
+# 기존 배포 설정과의 호환성을 위해 이름들을 모두 지원합니다.
+SUPABASE_KEY_ENV, SUPABASE_KEY = _first_env_with_name(*PUBLIC_KEY_ENV_NAMES)
 # 인증 fallback에서 사용할 공개 키를 명시적으로 노출합니다.
 # 별도의 ANON 키가 있으면 반드시 그것을 우선 사용하고,
 # 구형 배포 환경에서는 기존 SUPABASE_KEY로 호환합니다.
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY") or SUPABASE_KEY
-# 뉴스 수집·관리 작업처럼 쓰기 권한이 필요한 서버 작업용 키입니다.
-# Secret key가 없으면 anon key를 사용하되, Supabase RLS에 따라 쓰기가 거부될 수 있습니다.
-SUPABASE_ADMIN_KEY = (
-    os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_KEY") or SUPABASE_KEY
-)
+SUPABASE_ANON_KEY = (os.getenv("SUPABASE_ANON_KEY") or "").strip() or SUPABASE_KEY
+# 뉴스 수집·관리 작업처럼 RLS 를 통과해야 하는 서버 작업용 키입니다.
+# 서버 전용 키(Secret / Service role)가 없으면 anon 키로 폴백되며, 그 경우 RLS 잠금 뒤
+# 읽기·쓰기가 42501 로 거부될 수 있습니다 — 아래 로그로 어느 이름을 썼는지 남깁니다.
+SUPABASE_ADMIN_KEY_ENV, SUPABASE_ADMIN_KEY = _first_env_with_name(*ADMIN_KEY_ENV_NAMES)
+if not SUPABASE_ADMIN_KEY:
+    SUPABASE_ADMIN_KEY_ENV, SUPABASE_ADMIN_KEY = SUPABASE_KEY_ENV, SUPABASE_KEY
+
+
+def key_role(key: str) -> str:
+    """키가 어떤 역할의 키인지 **이름만** 알아냅니다(키 값은 돌려주지 않음).
+
+    새 키 형식(`sb_secret_…` = 서버 전용, `sb_publishable_…` = 공개)과
+    구 형식 JWT(`role` 클레임)를 모두 봅니다. 진단 로그·상태 확인용입니다.
+    """
+    text = (key or "").strip()
+    if not text:
+        return "none"
+    if text.startswith("sb_secret_"):
+        return "service_role"
+    if text.startswith("sb_publishable_"):
+        return "anon"
+    parts = text.split(".")
+    if len(parts) == 3:
+        try:
+            payload = parts[1] + "=" * (-len(parts[1]) % 4)
+            data = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+            return str(data.get("role") or "unknown")
+        except Exception:  # noqa: BLE001 - 형식이 다르면 unknown
+            return "unknown"
+    return "unknown"
+
+
+#: 지금 서버 전용 작업에 쓰이는 키의 역할(`service_role` 이어야 RLS 를 통과합니다).
+SUPABASE_ADMIN_KEY_ROLE = key_role(SUPABASE_ADMIN_KEY)
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError(
         "Supabase 환경변수가 없습니다. SUPABASE_URL과 "
-        "SUPABASE_SECRET_KEY 또는 SUPABASE_ANON_KEY를 설정하세요."
+        "SUPABASE_SECRET_KEY(또는 SUPABASE_SERVICE_ROLE_KEY·SUPABASE_ANON_KEY)를 설정하세요."
+    )
+
+if SUPABASE_ADMIN_KEY_ROLE in ("anon", "publishable"):
+    logger.warning(
+        "서버 전용 Supabase 키가 없어 %s 의 공개 키로 동작합니다 — RLS 잠금 뒤 "
+        "읽기·쓰기가 42501(permission denied)로 실패할 수 있습니다. "
+        "SUPABASE_SECRET_KEY 또는 SUPABASE_SERVICE_ROLE_KEY 를 넣어 주세요.",
+        SUPABASE_ADMIN_KEY_ENV or "(미설정)",
     )
 
 # ---------------------------------------------------------------------------
@@ -290,6 +359,9 @@ def retry_stats() -> dict[str, Any]:
             "max_keepalive": HTTP_MAX_KEEPALIVE,
             "timeout_seconds": HTTP_TIMEOUT_SECONDS,
             "clients": sorted(_clients),
+            # 어느 이름의 키로 서버 작업을 하는지(값 아님) — 배포 환경 진단용입니다.
+            "admin_key_env": SUPABASE_ADMIN_KEY_ENV or "(미설정)",
+            "admin_key_role": SUPABASE_ADMIN_KEY_ROLE,
         }
     )
     return snapshot
